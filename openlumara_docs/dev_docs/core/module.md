@@ -70,6 +70,7 @@ Modules can register custom commands that bypass the AI entirely.
 - **`name`**: The command name (auto-converted to lowercase).
 - **`help`**: A string description or dict for subcommand help. Falls back to the first line of the function's docstring if not provided.
 - **`send_to_ai`**: If `False` (default), the command is marked as "temporary" and won't be sent to the AI. If `True`, the command is persistent.
+- **`raw_args`**: If `True`, the handler receives everything after the command name as one string, exactly as typed (newlines and quotes intact), instead of a shell-split list. Use it for commands that take free text, like `/identity set`.
 - Command handlers are automatically discovered via `__init_subclass__()` and registered in `_command_registry`.
 
 Helper functions:

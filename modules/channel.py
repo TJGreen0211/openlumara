@@ -1,3 +1,5 @@
+import textwrap
+
 import core
 
 class Channel(core.module.Module):
@@ -14,6 +16,9 @@ class Channel(core.module.Module):
         }
     }
 
+    # enabled channels the AI can't hold a conversation through (log sinks etc.)
+    non_chat_channels = {"logger"}
+
     instructions = {
         "discord": """
             Type `/help` for help. Type `/restart` to restart openlumara. Discord bot can tell who is talking to it if the `enable group chat` setting is turned on, and can show reasoning/thinking if the `show reasoning` setting is turned on.
@@ -23,40 +28,16 @@ class Channel(core.module.Module):
         """,
         "webui":
         """
-        Desktop & Mobile:
-        - Input bar (at bottom):
-            - Press send button or press enter to send message to AI
-            - Press upload button to upload a file for the AI to read
-        - Top of chat window:
-            - Press gear icon to open settings
-            - Press icon with arrow down to export chat history
-            - Press trashcan icon to clear chat
-        - Chat list (hidden behind swipe gesture on mobile, always visible on the left on desktop)
-            - Type into search box to search chats within current category
-            - Press page icon to search within full content instead of just name
-            - Press tag icon to filter by tags
-        - Ask AI to rename, tag, or categorize chat (if `chats` module enabled) to auto-sort a chat
-
-        Desktop exclusive:
-        - Top of chat window:
-            - Click folder icon at top of chat window to open storage editor which lets user view and edit all of openlumara's data files
-            - Click keyboard icon or press Ctrl+/ for list of keyboard shortcuts
-            - Press Ctrl+Space for Global Search (searches across all chats)
-        - Sidebar:
-            - Can be hidden using Ctrl+B
-            - Split into two columns:
-                - Right side (chat list)
-                - Left side (category list)
-                    - Click category to switch to it
-                    - Ask AI to sort chat into a new category to create a new category
-                    - Drag and drop a chat from the chat list onto a category to sort it
-            - Border between chat list and category list can be clicked to show/hide category list
-        - Input bar (at bottom):
-            - Press Ctrl+Up and Ctrl+Down to navigate input history
-            - You can paste media like photos and screenshots into the input field
-
-        Mobile exclusive:
-        - Swipe from left to open menu that contains all previous chats. Tap a chat to switch to it. Tap menu's header to see chat category list.
+        - Input bar: Send button sends (Enter also sends on desktop; Shift+Enter adds a new line). The paperclip attaches files; files can also be dragged onto the chat or pasted (images, screenshots). The mic button dictates when voice is enabled.
+        - The ⋮ (More) menu at the top right of the chat holds Export chat, Clear chat, Convert to meeting room, and Settings.
+        - Settings has sections for Modules, Channels, Appearance, Audio, Memories, System Prompt, and System Logs.
+        - Each message has buttons to copy, edit, regenerate, delete, and read aloud.
+        - Sidebar: categories on the left, chats on the right. Click a category to switch to it, "+" creates one, and dragging a chat onto a category moves it. The search box searches chat titles in the current category. Ctrl+B hides the sidebar.
+        - Ctrl+Space opens Global Search across all chats, with an option to search message content.
+        - "Record a meeting" in the chat header records and transcribes a meeting, then writes notes.
+        - When the AI builds a website, a preview panel opens next to the chat.
+        - Mobile: the ☰ button opens the chat list; tap its header to see categories.
+        - The user can ask the AI to rename, tag, or categorize the current chat.
         """
     }
 
@@ -75,14 +56,15 @@ class Channel(core.module.Module):
             "matrix": "Matrix"
         }
 
+        # fall back to the raw channel name when there's no display name for it
         chan_display = chan_transl.get(chan, chan)
-        # wow confusing syntax lol. return channel name if couldnt get translation by using name as key
 
         output.append(f"Current channel: {chan_display}")
 
-        chan_display = chan_transl.get(chan, chan)
-        # wow confusing syntax lol. return channel name if couldnt get translation by using name as key
-        available_chans = core.config.get("channels", "enabled", default=[])
+        available_chans = [
+            c for c in core.config.get("channels", "enabled", default=[])
+            if c not in self.non_chat_channels
+        ]
 
         if chan in ("cli", "matrix"):
             output.append(f"**DO NOT USE MARKDOWN IN YOUR MESSAGES**.")
@@ -92,6 +74,7 @@ class Channel(core.module.Module):
         if self.config.get("enable_tutorial_prompts") and chan in self.instructions:
             output.append("")
             output.append("Instructions for the user:")
-            output.append(self.instructions.get(chan).strip())
+            # the instruction strings are indented to match this file; strip that so it doesn't reach the prompt
+            output.append(textwrap.dedent(self.instructions.get(chan)).strip())
 
         return "\n".join(output)

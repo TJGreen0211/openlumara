@@ -21,29 +21,18 @@ class Models(core.module.Module):
             self.disabled_tools.append("get_available")
 
     async def on_system_prompt(self):
-        output = ""
-
-        if self.config.get("insert_current_model_into_system_prompt"):
-            current_model = self.manager.API.get_model()
-            output += f"Current model: {current_model}"
+        lines = []
 
         current_model = self.manager.API.get_model()
-        
+        if self.config.get("insert_current_model_into_system_prompt") and current_model:
+            lines.append(f"Current model: {current_model}")
+
         if self.config.get("insert_available_models_into_system_prompt"):
-            if not self.models:
-                models = await self.manager.API.list_models()
-                if not models:
-                    return output if output else None
-                self.models = models
+            await self._load_models()
+            if self.models and len(self.models) > 1:
+                lines.append(f"Models you can switch to with models_switch: {', '.join(self.models)}")
 
-            if len(self.models) > 1:
-                output += f"\n\nModels you can switch to using the models_switch() toolcall: "
-                output += ", ".join(self.models)
-        else:
-            self.header = "current model"
-            output = current_model
-
-        return output
+        return "\n".join(lines) or None
 
     async def _load_models(self):
         if not self.models:

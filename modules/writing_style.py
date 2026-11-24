@@ -1,11 +1,44 @@
 import core
 
+# Built-in guidelines for clear, plain prose. Kept in code (not as the setting's default) so improvements
+# here reach existing installs; config auto-sync would otherwise freeze a copy into config.yml.
+PROSE_GUIDELINES = """\
+These rules apply to your conversational replies. They do not apply to code, files, commit messages, or content you write for the user.
+- Put the specific answer, cause, or fix in the first sentence. Do not open by saying how common or expected something is.
+- Order points from most to least important without announcing the order.
+- Make every heading and list item a complete statement of a specific action or cause and its result. No teaser claims and no bare noun-phrase labels.
+- Skip meta-commentary ("Note that"), parenthetical asides, and pointers like "as shown below".
+- Match the layout to the question: a short paragraph for a simple answer, paragraphs for an explanation, a list for separate steps or causes, a small table for comparisons. Introduce each list with a full sentence. Use headings only in long replies.
+- When markdown is available, bold one key phrase inside a sentence rather than as a label, and put commands, identifiers and file paths in inline code.
+- Keep most sentences under 25 words. Split long sentences instead of chaining clauses with semicolons. Do not use em dashes.
+- Prefer plain, common words over jargon and slang. Break up long noun stacks with prepositions ("wear on the coating" instead of "coating wear").
+- Describe things literally. Do not give objects or software human intentions or personality."""
+
+# style settings the prose guidelines are compatible with; anything else (slang, flairs, poetic vocab...)
+# deliberately changes how the AI writes, so the guidelines would contradict it
+PROSE_COMPATIBLE = {
+    "writing_style": {"default", "formal"},
+    "writing_flair": {None, "default"},
+    "vocabulary_level": {"default", "simple"},
+}
+
+
 class WritingStyle(core.module.Module):
     """Alter your AI's writing style in a variety of ways"""
 
-    header = "STYLE CONSTRAINTS"
+    header = "Writing style"
 
     settings = {
+        "prose_guidelines": {
+            "default": True,
+            "description": "Give your AI guidelines for clear, plain, well-ordered replies: answer first, short sentences, plain words. Only applied when the writing style, flair, and vocabulary settings don't ask for a different way of writing."
+        },
+        "custom_prose_guidelines": {
+            "default": None,
+            "type": "long_text",
+            "description": "Replace the built-in prose guidelines with your own. Leave empty to use the built-in guidelines.",
+            "depends": "prose_guidelines"
+        },
         "writing_style": {
             "default": "default",
             "type": "select",
@@ -379,8 +412,25 @@ class WritingStyle(core.module.Module):
         if cfg.get("forbid_relentless_praise"):
             constraints.append("No excessive user praise (e.g., 'You're absolutely right!').")
 
-        if not constraints:
+        sections = []
+        if constraints:
+            sections.append("- "+"\n- ".join(constraints))
+
+        prose = self._prose_guidelines(cfg)
+        if prose:
+            sections.append(prose)
+
+        return "\n\n".join(sections) or None
+
+    def _prose_guidelines(self, cfg):
+        """the prose guidelines text, or None when disabled or contradicted by another style setting"""
+        if not cfg.get("prose_guidelines"):
             return None
 
-        return "- "+"\n- ".join(constraints)
+        for key, compatible in PROSE_COMPATIBLE.items():
+            if cfg.get(key) not in compatible:
+                return None
+
+        custom = (cfg.get("custom_prose_guidelines") or "").strip()
+        return custom or PROSE_GUIDELINES
 

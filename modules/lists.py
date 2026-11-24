@@ -8,10 +8,11 @@ class Lists(core.module.Module):
 
     settings = {
         "insert_system_prompt": {
-            "description": "Whether to put pinned lists in the system prompt. This will make your AI aware of pinned lists and their content at all times! So you can simply ask your AI to pin one of your lists, and then it will always know what's in it. Careful though, this can blow up context size fast, depending on the list!",
-            "default": True
+            "description": "Whether to put pinned lists in the system prompt. This makes your AI aware of pinned lists and their content at all times, but every item is sent with every message, so large lists blow up context size fast. When this is off, the AI looks lists up with its tools only when a conversation needs them.",
+            "default": False
         },
         "max_pinned_lists": {
+            "description": "Maximum number of pinned lists whose content is put in the system prompt.",
             "default": 10,
             "depends": "insert_system_prompt"
         }
@@ -30,29 +31,31 @@ class Lists(core.module.Module):
             return None
 
         output = ""
-        pinned_by_cat, unpinned_by_cat = {}, {}
-        count = 1
+        pinned_by_cat, other_by_cat = {}, {}
+        max_pinned = self.config.get("max_pinned_lists") or 0
+        pinned_count = 0
 
         for cat, lists in reversed(self.data.items()):
             for name, lst in lists.items():
-                if count > self.config.get("max_pinned_lists"):
-                    break
-
-                count += 1
-                if not lst.get("items"): continue
-                if lst.get("pinned"): pinned_by_cat.setdefault(cat, []).append((name, lst["items"]))
-                else: unpinned_by_cat.setdefault(cat, []).append(name)
+                if not lst.get("items"):
+                    continue
+                # only pinned lists count towards the cap; pinned lists past the cap are listed by name only
+                if lst.get("pinned") and pinned_count < max_pinned:
+                    pinned_by_cat.setdefault(cat, []).append((name, lst["items"]))
+                    pinned_count += 1
+                else:
+                    other_by_cat.setdefault(cat, []).append(name)
 
         for cat, items in pinned_by_cat.items():
             output += f"## {cat}\n"
             for name, lst_items in items:
                 output += f"### {name}\n" + "\n".join(f"- {it}" for it in lst_items) + "\n"
-        if unpinned_by_cat:
-            output += "---\nlists that aren't pinned:\n"
-            for cat, names in unpinned_by_cat.items():
+        if other_by_cat:
+            output += "---\nOther lists (read them with lists_get):\n"
+            for cat, names in other_by_cat.items():
                 output += f"{cat}: {', '.join(names)}\n"
 
-        return output
+        return output or None
 
     def _verify_target(self, category, list_name):
         if category not in self.data:
@@ -114,7 +117,7 @@ class Lists(core.module.Module):
         return self.result("list deleted!")
 
     async def pin(self, category: str, list_name: str):
-        """Pins a list to the top of your context."""
+        """Pins a list. Pinned lists are shown in your system prompt only when the lists module's insert_system_prompt setting is on."""
         if not self._verify_target(category, list_name):
             return self.result("that list doesn't exist")
 
@@ -150,9 +153,31 @@ class Lists(core.module.Module):
     #
     #     return self.result(output)
 
+    def _index(self):
+        """{category: ["name (N items, pinned)", ...]} for every list the user has."""
+        index = {}
+        for cat, lists in self.data.items():
+            entries = []
+            for name, lst in lists.items():
+                count = len(lst.get("items") or [])
+                pinned = ", pinned" if lst.get("pinned") else ""
+                entries.append(f"{name} ({count} item{'' if count == 1 else 's'}{pinned})")
+            if entries:
+                index[cat] = entries
+        return index
+
+    async def index(self):
+        """Lists every list the user has, grouped by category, with item counts. Call this first when the user mentions a list and you don't know its exact category and name."""
+        index = self._index()
+        if not index:
+            return self.result("the user has no lists yet")
+        return self.result(index)
+
     async def get(self, category: str, list_name: str):
+        """Returns the items in a list. Needs the exact category and list name; call lists_index first if you don't know them."""
         if not self._verify_target(category, list_name):
-            return self.result("that list doesn't exist")
+            # hand back what does exist so the model can retry without another round trip
+            return self.result({"error": "that list doesn't exist", "available_lists": self._index()}, False)
 
         return self.result(self.data[category][list_name].get("items"))
 

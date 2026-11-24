@@ -174,15 +174,25 @@ class Commands:
         if not message_content.startswith(cmd_prefix):
             return None, None, []
         
+        body = message_content[len(cmd_prefix):]
         try:
-            cmd_full = shlex.split(message_content[len(cmd_prefix):])
-            args = cmd_full[1:]
+            cmd_full = shlex.split(body)
+        except ValueError:
+            # unbalanced quotes, usually an apostrophe ("don't"): fall back to plain whitespace splitting
+            # instead of dropping the command and sending it to the AI as a normal message
+            cmd_full = body.split()
 
-            cmd = cmd_full[0] if len(cmd_full)>0 else ""
+        args = cmd_full[1:]
+        cmd = cmd_full[0] if len(cmd_full) > 0 else ""
 
-            return (cmd_prefix, cmd, args)
-        except ValueError as e:
-            return None, None, []
+        return (cmd_prefix, cmd, args)
+
+    def _raw_args(self, message_text):
+        """everything after the command name, exactly as typed (newlines and quotes intact)"""
+        cmd_prefix = core.config.get("core").get("cmd_prefix", "/")
+        body = message_text.strip()[len(cmd_prefix):]
+        parts = body.split(None, 1)
+        return parts[1] if len(parts) > 1 else ""
 
     async def process_input(self, content: str, authorized=False):
         """wrapper around the real _process_input, handles insertion of context"""
@@ -242,8 +252,10 @@ class Commands:
                         if isinstance(module_inst, registered_cls):
                             # Bind the method to the instance and call it
                             bound_method = method.__get__(module_inst, registered_cls)
+                            # raw_args commands get the untouched text instead of the shell-split list
+                            call_args = self._raw_args(content) if getattr(method, "_raw_args", False) else args
                             try:
-                                return await bound_method(args)
+                                return await bound_method(call_args)
                             except Exception as e:
                                 self.channel.log_error("error while executing command", e)
 

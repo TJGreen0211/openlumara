@@ -145,11 +145,16 @@ class Coder(core.module.Module):
         self.disabled_tools.append("file_outline")
 
     async def on_system_prompt(self):
+        # keep this short: it's sent with every message, coding or not. detailed guidance (live preview,
+        # site media) lives in the tool docstrings, which the AI only sees once the coder tools are loaded
         final_output = []
+
+        if core.config.get("model", "dynamic_tool_loading", default=True):
+            final_output.append('Use the coder tools to write code and build websites. Load them with tools_load("coder").')
 
         templates = await self._get_templates()
         if templates:
-            output_str = "## Templates you can read using read_template:\n"
+            output_str = "## Templates you can read using coder_read_template:\n"
             output_str += "\n".join([f"- {template}" for template in templates])
             final_output.append(output_str)
 
@@ -190,24 +195,7 @@ class Coder(core.module.Module):
             final_output.append(f"## Coding Guidelines\nYOU MUST ALWAYS follow these guidelines while using the coder:\n{self.config.get('coding_prompt')}")
 
         if self.config.get("show_preview_hint") and not self.config.get("read-only"):
-            final_output.append(
-                "## Live Preview\nAfter building an HTML site the user should see, call open_preview with the entry "
-                "HTML file (e.g. index.html) so it renders in the WebUI's preview panel. The user will then ask for "
-                "changes in plain language - apply them with the file tools, then call open_preview again.\n"
-                "Give every separate site its own folder (e.g. `bakery/index.html`, `portfolio/index.html`); pages of "
-                "the same site live in that folder.\n\n"
-                "## Site Media\n"
-                f"- A site keeps its images and videos in a `{self.media_folder}/` folder next to its entry HTML "
-                f"file. Reference them with relative paths (`{self.media_folder}/hero.jpg`, or "
-                f"`../{self.media_folder}/hero.jpg` from a page in a sub-folder). Never start the path with `/` - "
-                "that points at the WebUI, not the site.\n"
-                "- Files the user attaches are saved into that folder automatically; their message tells you the "
-                "paths.\n"
-                "- When the site needs an image the user hasn't provided, call media_placeholder and use the path it "
-                "returns. Style images with `object-fit: cover` so a real photo of another shape fits later. Never "
-                "hotlink stock photos or external placeholder services.\n"
-                "- When the user gives you an image or video URL, call media_import_url and use the path it returns."
-            )
+            final_output.append("After building a website the user should see in the WebUI, show it with coder_open_preview.")
 
         if self.config.get("read-only"):
             final_output.append("## IMPORTANT: Read-Only Mode\nYour coder module is in read-only mode and you cannot write to files. Provide output code to the user directly in your messages.")
@@ -675,11 +663,17 @@ class Coder(core.module.Module):
             folder_path = core.get_path(folder)
 
             try:
-                templates = os.listdir(folder_path)
+                entries = os.listdir(folder_path)
             except Exception as e:
-                return self.result(str(e), success=False)
+                # a missing/unreadable template folder shouldn't break the system prompt; skip it
+                self.log("coder", f"could not list template folder {folder}: {e}")
+                continue
 
-            all_templates.extend(templates)
+            # only real template files: no subfolders (__pycache__) or hidden files
+            all_templates.extend(
+                entry for entry in entries
+                if not entry.startswith(".") and os.path.isfile(os.path.join(folder_path, entry))
+            )
 
         return all_templates
 
@@ -810,7 +804,8 @@ class Coder(core.module.Module):
     # tools: file management
     # ----------------------
     async def file_create(self, sandbox: str, path: str, content: str):
-        """creates new file. auto-creates parent dirs in path"""
+        """creates new file. auto-creates parent dirs in path. For a website, give each separate site its own
+        folder (e.g. bakery/index.html, portfolio/index.html); pages of the same site share that folder."""
         target_path = await self._get_sandbox_subpath(sandbox, path)
 
         # first, check for syntax errors
@@ -1073,7 +1068,8 @@ class Coder(core.module.Module):
     async def open_preview(self, sandbox: str, path: str):
         """Opens the given file in the WebUI's live preview panel. Call this after creating or
         editing an HTML file (or site) the user should see. For multi-page sites, use the entry
-        HTML file (e.g. index.html). The user can then tell you to change things in plain words."""
+        HTML file (e.g. index.html). The user can then tell you to change things in plain words:
+        apply the changes with the file tools, then call open_preview again."""
         target_path = await self._get_sandbox_subpath(sandbox, path)
         if not os.path.isfile(target_path):
             return self.result("That file does not exist yet. Create it first, then call open_preview.", success=False)
@@ -1084,7 +1080,13 @@ class Coder(core.module.Module):
         """Creates a placeholder image (SVG) in the site's media folder for an image the user hasn't provided
         yet, e.g. name 'hero' or 'team-1'. site_folder is the folder holding the site's entry HTML file,
         relative to the sandbox ('' for the sandbox root). Use the returned path (relative to site_folder)
-        in the HTML/CSS. The user can later swap it for a real photo from the preview panel."""
+        in the HTML/CSS. The user can later swap it for a real photo from the preview panel.
+        A site keeps its images and videos in a media/ folder next to its entry HTML file. Reference them
+        with relative paths (media/hero.jpg, or ../media/hero.jpg from a page in a sub-folder); never start
+        the path with '/', which points at the WebUI instead of the site. Files the user attaches are saved
+        into that folder automatically, and their message gives the paths. Style images with
+        object-fit: cover so a real photo of another shape fits later. Never hotlink stock photos or
+        external placeholder services."""
         width = max(16, min(int(width), 4000))
         height = max(16, min(int(height), 4000))
         slug = self._media_slug(name, fallback="image")
@@ -1102,9 +1104,10 @@ class Coder(core.module.Module):
 
     async def media_import_url(self, sandbox: str, site_folder: str, url: str, filename: str = None):
         """Downloads an image or video from a public http(s) URL into the site's media folder, so the site
-        doesn't hotlink it. site_folder is the folder holding the site's entry HTML file, relative to the
-        sandbox ('' for the sandbox root). Optional filename (without extension) names the saved file.
-        Use the returned path (relative to site_folder) in the HTML/CSS."""
+        doesn't hotlink it. Use this whenever the user gives you an image or video URL for a site.
+        site_folder is the folder holding the site's entry HTML file, relative to the sandbox ('' for the
+        sandbox root). Optional filename (without extension) names the saved file. Use the returned path
+        (relative to site_folder) in the HTML/CSS; never start it with '/'."""
         try:
             saved = await self._import_site_media(sandbox, site_folder, url, filename)
         except Exception as e:

@@ -236,15 +236,18 @@ class Module:
 # Registry format: {"command_name": [(class_type, method), ...]}
 _command_registry = {}
 
-def command(name, help=None, send_to_ai=True):
+def command(name, help=None, send_to_ai=True, raw_args=False):
     """
     Decorator to register a method as a command handler.
     Accepts a string description or a dictionary for subcommand help.
     If not provided, falls back to the function's docstring (first line).
+    With raw_args=True the handler receives everything after the command name as one string,
+    exactly as typed (newlines and quotes intact), instead of a shell-split list of args.
     """
     def decorator(func):
         func._is_command = True
         func._is_temporary = (not send_to_ai)
+        func._raw_args = raw_args
         func._command_name = name.lower().strip()
 
         desc = help

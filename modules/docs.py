@@ -44,10 +44,19 @@ class Docs(core.module.Module):
                 return core.get_path(os.path.expanduser(f)).rstrip(os.path.sep)
 
     async def on_system_prompt(self):
+        if not self.config.get("insert_system_prompt"):
+            return None
+
         folders = await self._get_folder_names()
         if not folders:
             return None
-        return f"## Documentation can be fetched from these folders:\n{', '.join(folders)}"
+
+        lines = [f"Documentation folders you can browse with docs_list and read with docs_read: {', '.join(folders)}"]
+        if core.config.get("model", "dynamic_tool_loading", default=True):
+            lines.append('Load these tools with tools_load("docs").')
+        if "openlumara_docs" in folders:
+            lines.append("For questions about OpenLumara itself, check openlumara_docs before answering.")
+        return "\n".join(lines)
 
     async def get_topics(self):
         return self.result(await self._get_folder_names())

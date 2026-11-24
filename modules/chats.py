@@ -20,7 +20,13 @@ class Chats(core.module.Module):
             return None
 
         cats = await self._get_categories()
-        return f"Available categories to categorise chat into: {', '.join(cats)}" if len(cats) > 1 else None
+        if len(cats) <= 1:
+            return None
+        return (
+            f"Chat categories: {', '.join(cats)}\n"
+            "When the user asks you to organize this chat, use chats_organize with one of these categories. "
+            "Create a new category only when none of these fits."
+        )
 
     async def _get_categories(self):
         cats = [c for c in self.channel.context.chat.get_categories() if len(c.split(":")) == 1 and c]
