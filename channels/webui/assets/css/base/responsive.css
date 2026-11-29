@@ -148,13 +148,13 @@
         }
 
         .btn, .menu-btn {
-            width: 44px;
-            height: 44px;
+            width: 42px;
+            height: 42px;
             padding: 0;
 
             svg {
-                width: 20px;
-                height: 20px;
+                width: 19px;
+                height: 19px;
             }
         }
     }

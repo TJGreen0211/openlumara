@@ -44,8 +44,8 @@ header {
 
     /* icon-only controls with a visible, theme-derived surface */
     .btn, .menu-btn {
-        width: 40px;
-        height: 40px;
+        width: 38px;
+        height: 38px;
         padding: 0;
         background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-primary));
         border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
@@ -63,8 +63,8 @@ header {
                     transform 0.1s ease;
 
         svg {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
         }
 
         &:hover:not(:disabled) {
@@ -110,8 +110,8 @@ header {
         &#record-meet-btn svg,
         &#new-meet-btn svg,
         &#preview-toggle-btn svg {
-            width: 20px;
-            height: 20px;
+            width: 19px;
+            height: 19px;
         }
     }
 
