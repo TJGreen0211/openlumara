@@ -27,6 +27,11 @@
     transition: stroke-dashoffset 0.4s ease, stroke 0.2s ease;
   }
 
+  /* colour starts shifting before the numeric chip appears at 75% */
+  &.warm .fill {
+    stroke: color-mix(in srgb, #f59e0b 45%, var(--text-secondary));
+  }
+
   &.caution .fill {
     stroke: #f59e0b;
   }

@@ -10,9 +10,13 @@
     get label() {
         if (!this.max) return 'Context size unknown';
         return `${$store.chat.currentTokenUsage.toLocaleString()} / ${this.max.toLocaleString()} tokens (${this.percentage.toFixed(1)}%)`;
+    },
+    get circumference() {
+        return 2 * Math.PI * 48;
     }
 }"
     :class="{
+        'warm': percentage >= 50 && percentage < 75,
         'caution': percentage >= 75,
         'danger': percentage >= 90,
         'busy': $store.stream.state !== 'idle'
@@ -24,12 +28,12 @@
     aria-valuemax="100"
     :aria-valuetext="label"
 >
-    <!-- circle matches the send button; pathLength=100 makes the dash offset the percentage directly -->
+    <!-- circle matches the send button; dash values use its real circumference -->
     <svg viewBox="0 0 100 100" aria-hidden="true">
-        <circle class="fill" cx="50" cy="50" r="48" pathLength="100"
+        <circle class="fill" cx="50" cy="50" r="48"
             transform="rotate(-90 50 50)" vector-effect="non-scaling-stroke"
-            stroke-dasharray="100"
-            :stroke-dashoffset="100 - percentage"></circle>
+            :stroke-dasharray="circumference"
+            :stroke-dashoffset="circumference * (1 - percentage / 100)"></circle>
     </svg>
     <span class="usage-chip" x-show="percentage >= 75" x-cloak
         x-text="Math.round(percentage) + '%'" aria-hidden="true"></span>
