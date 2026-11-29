@@ -1,17 +1,20 @@
 {% from 'chat/meet_attendees.html' import people_button, attendee_field %}
+{% set assistant_title = config.get('title') or 'the assistant' %}
 <!-- the composer: one rounded box holding attach, the text field and mic -->
 <div class="composer">
 <button id="upload" @click="$refs['file-input'].click()" title="Attach files or paste images (Ctrl+V)" aria-label="Attach files or paste images (Ctrl+V)" :disabled="$store.stream.state != 'idle'">
     {% include 'svg/paperclip.svg' %}
 </button>
-<input type="file" x-ref="file-input" @change="$store.upload.addFile($event)" x-show="false" x-cloak aria-hidden="true" multiple>
+<input type="file" id="file-input" x-ref="file-input" @change="$store.upload.addFile($event)" x-show="false" x-cloak aria-hidden="true" multiple>
 
 <div id="input-wrapper">
 <textarea 
     id="user-input" 
     x-ref="user-input"
     x-model="$store.chat.user_input"
-    placeholder="Message {{ config.get('title') or 'the assistant' }}…" 
+    placeholder="Message {{ assistant_title }}…"
+    :placeholder="$store.ui.isNewChat ? 'Ask anything…' : $el.dataset.assistantPlaceholder"
+    data-assistant-placeholder="Message {{ assistant_title }}…"
     x-effect="
         // not while the meeting attendee field is open: the notes reply finishing
         // would otherwise pull focus out of it mid-edit
@@ -82,7 +85,13 @@
     "
     x-show="$store.stream.state === 'idle'"
     :disabled="!$store.chat.user_input?.trim() && !$store.upload.files.length && !($store.voice.recording && !$store.meets.active)"
->Send</button>
+>
+    <span class="send-text">Send</span>
+    <svg class="send-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="5" y1="12" x2="19" y2="12"/>
+        <polyline points="13 6 19 12 13 18"/>
+    </svg>
+</button>
 
 <button id="stop" aria-label="Stop generation" x-show="$store.stream.state != 'idle'" x-cloak @click="
 await simpleSocketSend({

@@ -330,6 +330,8 @@ CHAT_STORE = {
     },
 
     async newChat() {
+        // memory may have changed since page load; refresh the greeting name
+        Alpine.store('ui').loadGreetingName(true);
         // the open chat is already a blank one in this category: reuse it
         // instead of piling up empty "New chat" entries
         if (
@@ -488,6 +490,17 @@ CHAT_STORE = {
         // store the last user input for use in things like placeholder message bubbles
         this.last_user_input = this.user_input;
         this.user_input = '';
+    },
+
+    usePrompt(text) {
+        // used by the new-chat suggestion cards: prefill the composer and put
+        // the caret at the end so the user can add their own details
+        this.user_input = text;
+        const input = document.getElementById('user-input');
+        if (!input) { return; }
+        input.style.height = '48px';
+        input.focus();
+        input.setSelectionRange(text.length, text.length);
     },
 
 

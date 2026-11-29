@@ -73,6 +73,10 @@ const MEMORIES_STORE = {
         this.loading = false;
     },
 
+    refreshGreeting() {
+        Alpine.store('ui')?.loadGreetingName?.(true);
+    },
+
     onQuery() {
         clearTimeout(this._searchTimer);
         this.searchIds = null;
@@ -98,6 +102,7 @@ const MEMORIES_STORE = {
             await this._send('POST', '/api/memories', { content });
             this.newContent = '';
             await this.load();
+            this.refreshGreeting();
         });
     },
 
@@ -121,6 +126,7 @@ const MEMORIES_STORE = {
         if (Object.keys(changes).length) {
             await this._try(async () => {
                 Object.assign(memory, await this._send('PATCH', `/api/memories/${encodeURIComponent(memory.id)}`, changes));
+                this.refreshGreeting();
             });
         }
         this.editingId = null;
@@ -131,6 +137,7 @@ const MEMORIES_STORE = {
             await this._send('PATCH', `/api/memories/${encodeURIComponent(memory.id)}`, { pinned: !memory.pinned });
             // pinned memories are listed first
             await this.load();
+            this.refreshGreeting();
         });
     },
 
@@ -141,6 +148,7 @@ const MEMORIES_STORE = {
             this.forgotten = memory;
             clearTimeout(this._forgottenTimer);
             this._forgottenTimer = setTimeout(() => { this.forgotten = null; }, 8000);
+            this.refreshGreeting();
         });
     },
 
@@ -152,6 +160,7 @@ const MEMORIES_STORE = {
         await this._try(async () => {
             await this._send('POST', `/api/memories/${encodeURIComponent(memory.id)}/restore`);
             await this.load();
+            this.refreshGreeting();
         });
     }
 };

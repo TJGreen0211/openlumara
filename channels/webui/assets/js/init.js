@@ -64,6 +64,8 @@ document.addEventListener('alpine:init', async () => {
         Alpine.store('system').loadData(),
         // load settings for feature flags (voice_enabled, etc)
         Alpine.store('settings').init(),
+        // pull the user's name from memory once for the new-chat greeting
+        Alpine.store('ui').loadGreetingName(),
         // initialize users store (sets isAdmin flag)
         Alpine.store('users')?.init(),
     ]);

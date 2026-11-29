@@ -39,6 +39,10 @@
         just like what the webUI uses here!
     -->
 
+    <!-- first-message welcome. hidden with display:none outside the empty
+         state, so the normal message list keeps its own layout and scrolling -->
+    {% include 'chat/welcome.html' %}
+
     <!-- loading skeleton while switching to a chat that isn't cached yet
          (it fades in after a moment, so a fast load never flashes it) -->
     <template x-if="$store.chat.chatLoading">
@@ -141,6 +145,9 @@
 <div id="input">
     {% include 'chat/input.html' %}
 </div>
+
+<!-- prompt starters shown under the composer on a blank chat -->
+{% include 'chat/suggestions.html' %}
 
 <!-- "moved to category · undo" toast after dropping a chat on a category -->
 <div id="move-toast" role="status" x-cloak x-show="$store.chat.moveToast" x-transition.opacity>

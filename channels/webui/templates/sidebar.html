@@ -95,15 +95,6 @@
         </template>
     </div>
 
-    {% if login_enabled %}
-        <div class="buttons">
-            <!-- Logout button -->
-            <button class="sidebar-btn" @click="if(confirm('Log out?')) window.location.href='/logout'">
-                {% include 'svg/logout.svg' %}
-                <span>Logout</span>
-            </button>
-        </div>
-    {% endif %}
 </div>
 
 <!-- list of chats -->
@@ -113,7 +104,7 @@
     <button class="header-btn" x-text="$store.chat.selectedCategory === 'general' ? 'General' : $store.chat.selectedCategory" x-show="$store.ui.isMobile" x-cloak @click="$store.ui.toggleMobileSidebarView()"></button>
 
     <div class="search">
-        <input name="search" type="text" placeholder="Search chats" x-model="query">
+        <input name="search" type="text" placeholder="Search chats" x-model="query" aria-label="Search chats">
     </div>
 
     <div class="chats">
@@ -250,9 +241,11 @@
     </div>
 
     <div class="sidebar-bottom-actions">
-        <button class="sidebar-btn new-chat-btn" @click="$store.chat.newChat()" :disabled="$store.stream.state !== 'idle'">
+        <button class="new-chat-btn" type="button" title="New chat" aria-label="New chat"
+                @click="$store.chat.newChat(); if ($store.ui.isMobile) { $store.ui.showSidebar = false }"
+                :disabled="$store.stream.state !== 'idle'">
             {% include 'svg/add.svg' %}
-            New Chat
+            <span>New chat</span>
         </button>
     </div>
 </div>

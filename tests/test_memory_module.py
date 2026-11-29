@@ -770,7 +770,7 @@ class SystemPromptTests(ModuleTestCase):
     async def test_core_memories_are_capped(self):
         for i in range(30):
             self.store().add(f"Profile fact number {i} " + "x" * 150, category="profile")
-        self.mod._changed()
+        await self.mod._changed()
         prompt = await self.mod.on_system_prompt()
         lines = [line for line in prompt.splitlines() if line.startswith("[")]
         self.assertLessEqual(sum(len(line) for line in lines), mem_mod.MAX_CORE_PROMPT_CHARS + 400)

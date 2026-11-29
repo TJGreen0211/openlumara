@@ -20,6 +20,12 @@ const UPLOAD_STORE = {
         event.dataTransfer.dropEffect = 'copy';
     },
 
+    openPicker() {
+        // used by the new-chat "Bring a file" shortcut; the hidden input lives
+        // in the composer, so open it from here instead of duplicating markup
+        document.getElementById('file-input')?.click();
+    },
+
     handleDrop(event) {
         event.preventDefault();
         const droppedFiles = event.dataTransfer.files;

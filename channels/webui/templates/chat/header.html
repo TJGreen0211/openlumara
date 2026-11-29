@@ -6,7 +6,8 @@
             </svg>
         </button>
         {% if config.get("enable_title") %}
-            <h1>{{ config.get("title") }}</h1>
+            <h1 data-app-title="{{ config.get('title') }}"
+                x-text="$store.ui.isNewChat || !$store.chat.chat?.title ? $el.dataset.appTitle : $store.chat.chat.title">{{ config.get('title') }}</h1>
         {% endif %}
         <!-- backend connection indicator -->
         <span class="status-dot"
@@ -123,6 +124,11 @@
                     <button @click="pick(() => $store.ui.openModal('settings'))">
                         {% include 'svg/gear.svg' %}<span>Settings</span>
                     </button>
+                    {% if login_enabled %}
+                        <button @click="pick(() => { if (confirm('Log out?')) window.location.href = '/logout' })">
+                            {% include 'svg/logout.svg' %}<span>Logout</span>
+                        </button>
+                    {% endif %}
                 </div>
             </template>
         </div>

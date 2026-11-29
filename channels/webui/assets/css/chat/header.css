@@ -21,7 +21,7 @@ header {
     }
 
     h1 {
-        font-family: var(--font-display);
+        font-family: var(--font-family);
         font-size: var(--text-xl);
         font-weight: 700;
         letter-spacing: -0.02em;

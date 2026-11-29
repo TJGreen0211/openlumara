@@ -416,18 +416,21 @@ class MemoryStore:
                     self._conn.execute("DELETE FROM memories_vec WHERE rowid=?", (row["pk"],))
             return _row_to_dict(self._get_row(id))
 
-    def soft_delete(self, id: str) -> bool:
+    def soft_delete(self, id: str):
         """hide a memory from everything (recall, search, lists) but keep it so it
-        can be restored. its embedding is dropped and recreated on restore"""
+        can be restored. its embedding is dropped and recreated on restore.
+        Returns the deleted memory, or None when it was already hidden.
+        """
         with self._lock:
             row = self._get_row(id)
             if row is None:
-                return False
+                return None
+            deleted = _row_to_dict(row)
             with self._conn:
                 self._conn.execute("UPDATE memories SET deleted_at=? WHERE pk=?", (_now(), row["pk"]))
                 if self._vec_table_exists():
                     self._conn.execute("DELETE FROM memories_vec WHERE rowid=?", (row["pk"],))
-            return True
+            return deleted
 
     def restore(self, id: str):
         """undo a soft delete. returns the restored memory or None"""

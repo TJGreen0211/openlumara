@@ -1797,6 +1797,11 @@ async def create_fastapi(channel):
         """Lists the current user's memories"""
         return await _memory_call(request, "_panel_list")
 
+    @app.get("/api/greeting-name")
+    async def greeting_name(request: fastapi.Request):
+        """Best name to use in the new-chat greeting, from the user's memories"""
+        return await _memory_call(request, "_panel_greeting_name")
+
     @app.get("/api/memories/search")
     async def memories_search(request: fastapi.Request, q: str = ""):
         """Ids of the current user's memories that match q by keyword or meaning"""
@@ -2640,4 +2645,3 @@ class WebSocketManager:
             self.streams[ws_username] = entry
         except Exception as e:
             channel.log(channel.name, f"Background stream error: {core.detail_error(e)}")
-

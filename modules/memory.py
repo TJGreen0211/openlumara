@@ -4,7 +4,9 @@ import core.memory_store
 import asyncio
 import hashlib
 import json
+import os
 import re
+import tempfile
 import time
 
 import json_repair
@@ -275,6 +277,74 @@ def _panel_item(memory: dict) -> dict:
     return {key: memory[key] for key in ("id", "content", "category", "pinned", "updated_at")}
 
 
+_SHORT_NAME_CAPTURE = r"([A-Za-zÀ-ÿ][\w'’\-]*)"
+_FULL_NAME_CAPTURE = r"([A-Za-zÀ-ÿ][\w'’\-]*(?:\s+[A-Za-zÀ-ÿ][\w'’\-]*){0,2})"
+
+# ranked from most explicit to least. the first matching pattern on the most
+# important memory wins, so "name is TJ" beats a full name or a name embedded
+# in an unrelated fact, and a pinned name beats an older unpinned one.
+_USER_NAME_PATTERNS = (
+    (0, re.compile(r"(?i)\b(?:the\s+)?user(?:'s)?\s+name\s+is\s+" + _SHORT_NAME_CAPTURE), False),
+    (0, re.compile(r"(?i)\b(?:the\s+)?user\s+(?:is\s+)?called\s+" + _SHORT_NAME_CAPTURE), False),
+    (0, re.compile(r"(?i)\b(?:the\s+)?user\s+goes\s+by\s+" + _SHORT_NAME_CAPTURE), False),
+    (1, re.compile(r"(?i)\b(?:the\s+)?user(?:'s)?\s+full\s+name\s+is\s+" + _FULL_NAME_CAPTURE), True),
+    (2, re.compile(r"(?i)\b(?:the\s+)?user\s+(?:is|was)\b.{0,40}?\bnamed\s+" + _FULL_NAME_CAPTURE), True),
+    (0, re.compile(r"(?i)\b(?:me\s+)?llamo\s+" + _SHORT_NAME_CAPTURE), False),
+    (1, re.compile(r"(?i)\b(?:el\s+)?nombre\s+del\s+usuario\s+(?:es|sería|seria)\s+" + _FULL_NAME_CAPTURE), True),
+    (0, re.compile(r"(?i)\b(?:el\s+)?usuario\s+se\s+llama\s+" + _SHORT_NAME_CAPTURE), False),
+)
+_NAME_STOPWORDS = frozenset(("the", "a", "an", "my", "user", "name", "unknown", "none"))
+
+# a known name is read from this per-user file on every greeting request, so
+# memory scanning happens once, not on every chat or every page load.
+GREETING_CACHE_FILE = "greeting.json"
+# if no name was found, look again after a day: the AI may learn one later
+GREETING_RECHECK_SECONDS = 24 * 60 * 60
+
+
+def _extract_user_name_entry(memories: list) -> tuple:
+    """(short name, source memory id) for the greeting, or ("", None).
+
+    Pure regex extraction over existing memories: no model call, and nothing is
+    written back. Anchoring on the user keeps "the user's cat is named Piper"
+    from becoming the greeting name.
+    """
+    best = None
+    for memory in memories or []:
+        content = str((memory or {}).get("content") or "")
+        for rank, pattern, first_word_only in _USER_NAME_PATTERNS:
+            match = pattern.search(content)
+            if not match:
+                continue
+            name = re.sub(r"\s+", " ", match.group(1)).strip(" \t\r\n.,;:!?\"'’")
+            if first_word_only:
+                name = name.split(" ", 1)[0]
+            if not (2 <= len(name) <= 30) or name.lower() in _NAME_STOPWORDS:
+                continue
+            key = (
+                1 if memory.get("pinned") else 0,
+                -rank,
+                memory.get("importance") or 0,
+                memory.get("updated_at") or "",
+            )
+            if best is None or key > best[0]:
+                best = (key, name, memory.get("id"))
+    return (best[1], best[2]) if best else ("", None)
+
+
+def _is_name_memory(content: str) -> bool:
+    """True when a memory could change the greeting name."""
+    text = str(content or "")
+    return any(pattern.search(text) for _, pattern, _ in _USER_NAME_PATTERNS)
+
+
+def _is_name_relevant(value) -> bool:
+    """True when any supplied content could affect the greeting name."""
+    if isinstance(value, (list, tuple)):
+        return any(_is_name_relevant(item) for item in value)
+    return bool(value) and _is_name_memory(str(value))
+
+
 class Memory(core.module.Module):
     """Gives your AI a long-term memory of you that carries across chats and sessions. It picks up facts and preferences from your conversations automatically, and you can also ask it to remember or forget things."""
 
@@ -341,6 +411,10 @@ class Memory(core.module.Module):
         self._model_retry_delay = MODEL_RETRY_FIRST_SECONDS
         # user -> counter bumped on every memory change; part of the recall cache key
         self._revisions = {}
+        # user -> greeting cache kept in memory for temporary sessions
+        self._greeting_cache = {}
+        # serializes greeting cache reads, scans and writes per user
+        self._greeting_locks = {}
         # user -> ((chat_id, message hash, revision), prompt text): the end prompt is
         # built several times per turn (token counting etc), recall runs once
         self._recall_cache = {}
@@ -356,10 +430,68 @@ class Memory(core.module.Module):
     def character_safe(self, value):
         pass  # set by the base class; ours always follows the setting
 
-    def _changed(self):
-        """note that the current user's memories changed (invalidates cached recall)"""
+    async def _changed(self, name_relevant=None):
+        """note that the current user's memories changed (invalidates cached recall)
+
+        Only name-shaped changes mark the greeting cache stale, so ordinary
+        memories never cause another extraction.
+        """
         user = core.current_user.get()
         self._revisions[user] = self._revisions.get(user, 0) + 1
+        if _is_name_relevant(name_relevant):
+            await self._mark_greeting_stale()
+
+    def _greeting_cache_path(self):
+        """per-user greeting cache (core.get_data_path uses current_user)"""
+        return core.get_data_path(GREETING_CACHE_FILE)
+
+    def _read_greeting_cache(self) -> dict:
+        user = core.current_user.get()
+        if core.storage.TEMPORARY:
+            return dict(self._greeting_cache.get(user, {}))
+        try:
+            with open(self._greeting_cache_path(), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_greeting_cache(self, data: dict):
+        user = core.current_user.get()
+        if core.storage.TEMPORARY:
+            self._greeting_cache[user] = dict(data)
+            return
+        # best-effort: losing the cache only costs one later extraction
+        tmp = None
+        try:
+            path = self._greeting_cache_path()
+            directory = os.path.dirname(path)
+            os.makedirs(directory, exist_ok=True)
+            # unique temp file: greetings for different users can be written
+            # concurrently from worker threads without sharing a temp path
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory,
+                                             prefix=".greeting-", suffix=".tmp", delete=False) as f:
+                json.dump(data, f)
+                tmp = f.name
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    def _greeting_lock(self, user):
+        return self._greeting_locks.setdefault(user, asyncio.Lock())
+
+    async def _mark_greeting_stale(self):
+        user = core.current_user.get()
+        async with self._greeting_lock(user):
+            cache = await self._run(self._read_greeting_cache)
+            cache["stale"] = True
+            await self._run(self._write_greeting_cache, cache)
 
     async def on_shutdown(self):
         for task in list(getattr(self, "_tasks", {})):
@@ -391,6 +523,8 @@ class Memory(core.module.Module):
         self._extract_locks.pop(username, None)
         self._revisions.pop(username, None)
         self._recall_cache.pop(username, None)
+        self._greeting_cache.pop(username, None)
+        self._greeting_locks.pop(username, None)
         for key in [k for k in self._dirty if k[0] == username]:
             self._dirty.pop(key, None)
 
@@ -487,14 +621,18 @@ class Memory(core.module.Module):
 
         memory = await self._run(store.add, content, category=category, importance=importance, pinned=pinned,
                                  source=source, source_chat=source_chat)
-        self._changed()
+        await self._changed(name_relevant=content)
         if vector is not None:
             await self._run(store.set_embedding, memory["id"], vector)
         return memory, True
 
     async def _update_content(self, store, memory_id, content):
+        old = await self._run(store.get, memory_id)
         memory = await self._run(store.update, memory_id, content=content)
-        self._changed()
+        await self._changed(name_relevant=(
+            old.get("content") if old else None,
+            content,
+        ))
         engine = core.embeddings.get()
         if memory and engine.ready:
             vector = (await engine.embed_passages([memory["content"]]))[0]
@@ -665,8 +803,9 @@ class Memory(core.module.Module):
                     if await self._update_content(store, op["id"], content):
                         updated += 1
                 elif kind == "delete" and op.get("id"):
-                    if await self._run(store.soft_delete, op["id"]):
-                        self._changed()
+                    old = await self._run(store.soft_delete, op["id"])
+                    if old:
+                        await self._changed(name_relevant=old.get("content"))
                         deleted += 1
             except ValueError:
                 continue
@@ -835,9 +974,10 @@ class Memory(core.module.Module):
         if sub == "forget":
             if not rest:
                 return "usage: /memory forget <id>"
-            if not await self._run(store.soft_delete, rest):
+            old = await self._run(store.soft_delete, rest)
+            if not old:
                 return "No memory with that id."
-            self._changed()
+            await self._changed(name_relevant=old.get("content"))
             return "Forgotten. Use /memory undo to bring it back."
 
         if sub == "undo":
@@ -845,7 +985,7 @@ class Memory(core.module.Module):
             if not memory:
                 return "There's nothing to bring back."
             restored = await self._run(store.restore, memory["id"])
-            self._changed()
+            await self._changed(name_relevant=restored.get("content") if restored else None)
             await self._embed_missing(store)
             return f"Restored: {format_memory(restored)}"
 
@@ -888,6 +1028,41 @@ class Memory(core.module.Module):
             else "",
         }
 
+    async def _panel_greeting_name(self) -> dict:
+        """A name for the WebUI greeting, cached per user.
+
+        A known name is returned straight from data/{user}/greeting.json. Only
+        a cache miss, a name-shaped memory change, or the daily retry for an
+        unresolved user reads the memory database.
+        """
+        user = core.current_user.get()
+        # hold the per-user lock across read, scan and write so a concurrent
+        # memory change cannot have its invalidation overwritten here
+        async with self._greeting_lock(user):
+            cache = await self._run(self._read_greeting_cache)
+            name = str(cache.get("name") or "")
+            stale = bool(cache.get("stale"))
+            checked_at = cache.get("checked_at")
+
+            if name and not stale:
+                return {"name": name}
+            if not name and not stale and checked_at:
+                try:
+                    if time.time() - float(checked_at) < GREETING_RECHECK_SECONDS:
+                        return {"name": ""}
+                except (TypeError, ValueError):
+                    pass
+
+            memories = await self._run(self._store().list, limit=1000)
+            name, source_id = _extract_user_name_entry(memories)
+            await self._run(self._write_greeting_cache, {
+                "name": name,
+                "source_memory_id": source_id,
+                "checked_at": time.time(),
+                "stale": False,
+            })
+            return {"name": name}
+
     async def _panel_search(self, query: str) -> list:
         """ids of memories that match query by keyword or clearly by meaning. the panel
         does its own substring filtering, so this only adds what that can't find"""
@@ -919,15 +1094,17 @@ class Memory(core.module.Module):
             raise ValueError("No memory with that id")
         if category is not None or pinned is not None:
             memory = await self._run(store.update, memory_id, category=category, pinned=pinned)
-            self._changed()
+            await self._changed(name_relevant=memory.get("content") if memory else None)
         if content is not None and content != memory["content"]:
             memory = await self._update_content(store, memory_id, content)
         return _panel_item(memory)
 
     async def _panel_forget(self, memory_id: str) -> bool:
-        if not await self._run(self._store().soft_delete, memory_id):
+        store = self._store()
+        deleted = await self._run(store.soft_delete, memory_id)
+        if not deleted:
             raise ValueError("No memory with that id")
-        self._changed()
+        await self._changed(name_relevant=deleted.get("content"))
         return True
 
     async def _panel_restore(self, memory_id: str) -> dict:
@@ -935,7 +1112,7 @@ class Memory(core.module.Module):
         memory = await self._run(store.restore, memory_id)
         if memory is None:
             raise ValueError("That memory can't be brought back")
-        self._changed()
+        await self._changed(name_relevant=memory.get("content"))
         await self._embed_missing(store)
         return _panel_item(memory)
 
@@ -999,12 +1176,14 @@ class Memory(core.module.Module):
             id: the memory's id
         """
         try:
-            ok = await self._run(self._store().soft_delete, id)
+            store = self._store()
+            deleted = await self._run(store.soft_delete, id)
         except core.memory_store.MemoryStoreError as e:
             return self.result(f"couldn't forget the memory: {e}", success=False)
-        if ok:
-            self._changed()
-        return self.result(f"memory {id} forgotten" if ok else "memory with that id not found!", success=ok)
+        if deleted:
+            await self._changed(name_relevant=deleted.get("content"))
+        message = f"memory {id} forgotten" if deleted else "memory with that id not found!"
+        return self.result(message, success=bool(deleted))
 
     async def pin(self, id: str):
         """Pins a memory so it is always in view. Use sparingly, for the most important facts and instructions.
@@ -1029,7 +1208,7 @@ class Memory(core.module.Module):
             return self.result(f"couldn't change the memory: {e}", success=False)
         if not memory:
             return self.result("memory with that id not found!", success=False)
-        self._changed()
+        await self._changed(name_relevant=memory.get("content"))
         return self.result(f"{'pinned' if pinned else 'unpinned'}: {format_memory(memory)}")
 
     async def list(self, category: str = ""):

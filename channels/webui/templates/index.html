@@ -88,6 +88,13 @@
             }
         ">
             <section id="main-wrapper">
+                {% if login_enabled and not config.get('enable_chat_header') %}
+                    <button class="minimal-logout" type="button" title="Log out" aria-label="Log out"
+                            onclick="if (confirm('Log out?')) window.location.href='/logout'">
+                        {% include 'svg/logout.svg' %}
+                        <span>Logout</span>
+                    </button>
+                {% endif %}
                 {% if config.get("enable_sidebar") %}
                     <section id="sidebar" 
                         x-show="$store.ui.showSidebar"
@@ -104,6 +111,7 @@
                 {% endif %}
 
                 <section id="chat-window"
+                    :class="{ 'is-empty-chat': $store.ui.isNewChat }"
                     @dragenter.prevent="$store.upload.dragEnter()"
                     @dragover.prevent="$store.upload.dragOver()"
                     @dragleave="$store.upload.dragLeave($event, $el)"

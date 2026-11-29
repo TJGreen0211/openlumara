@@ -6,6 +6,16 @@ UI_STORE = {
     // 'connected' | 'disconnected' - drives the status dot in the chat header
     connectionState: 'disconnected',
 
+    // filled once at startup from the user's memories (no model call)
+    greetingName: '',
+    _greetingLoaded: false,
+    welcomePhrases: [
+        'Welcome back.',
+        'What can I help with?',
+        'What’s next?',
+        'Ready when you are.',
+    ],
+
     shouldScroll: true,
     scrollToTurnIndex: null,
 
@@ -17,6 +27,48 @@ UI_STORE = {
     showChatList: true,
 
     expandReasoning: true,
+
+    // true only for a blank chat that is ready for its first message.
+    // drives the centered welcome layout; streaming, meetings and loading
+    // chats all keep the normal bottom-composer layout.
+    get isNewChat() {
+        const chat = Alpine.store('chat');
+        const stream = Alpine.store('stream');
+        const meets = Alpine.store('meets');
+        return chat.turnHistory?.length === 0 &&
+            !chat.chatLoading &&
+            stream.state === 'idle' &&
+            !meets.active;
+    },
+
+    // "Good evening, TJ." - headline carries only the time and name.
+    get welcomeTitle() {
+        const now = new Date();
+        const hour = now.getHours();
+        const time = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+        const name = (this.greetingName || '').trim();
+        return name ? `${time}, ${name}.` : `${time}.`;
+    },
+
+    // the rotating phrase moves to the subtitle, keeping the headline short.
+    // keyed to the local calendar day so it doesn't flicker on re-renders
+    get welcomeSubtitle() {
+        const now = new Date();
+        const day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
+        return this.welcomePhrases[day % this.welcomePhrases.length];
+    },
+
+    async loadGreetingName(force = false) {
+        if (this._greetingLoaded && !force) return;
+        this._greetingLoaded = true;
+        try {
+            const data = await simpleApiFetch('/api/greeting-name');
+            this.greetingName = data?.name || '';
+        } catch (err) {
+            // memory is optional; the neutral greeting is the fallback
+            this.greetingName = '';
+        }
+    },
 
     async init() {
         // check if this is a phone

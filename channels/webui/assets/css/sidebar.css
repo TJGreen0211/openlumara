@@ -467,7 +467,6 @@
         position: relative;
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
 
         input {
             width: 100%;
@@ -491,46 +490,50 @@
             box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
         }
     }
+
 }
 
-
-
-/* New Chat Button - Modern Style */
-.sidebar-btn {
-    width: 100%;
-    min-height: 46px;
-    padding: 0.75rem;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border, #333);
-    color: var(--text-primary, #eee);
-    border-radius: 6px;
-    cursor: pointer;
-    margin-top: auto;  /* Pushes button to bottom of flex container */
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-
-    &:hover {
-        background: var(--bg-tertiary, #2a2a2a);
-    }
-}
-
-/* Bottom action row pinned to the bottom of the chat list */
+/* full-width primary action pinned to the bottom of the chat list */
 .sidebar-bottom-actions {
     display: flex;
     align-items: stretch;
     gap: var(--gap);
-    margin-top: auto;  /* pins the row to the bottom of the flex column */
-
-    .sidebar-btn { margin-top: 0; }  /* the row owns the auto margin now */
+    margin-top: auto;
+    /* no side padding: line up with the full-width chat cards above */
+    padding: 10px 0 0;
+    border-top: 1px solid var(--border-sidebar);
 
     .new-chat-btn {
         flex: 1 1 auto;
-        width: auto;
-        min-width: 0;
+        width: 100%;
+        min-height: 46px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-md);
+        color: var(--text-primary);
+        font-size: var(--text-sm);
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+
+        svg {
+            width: 16px;
+            height: 16px;
+            color: var(--text-secondary);
+        }
+
+        &:hover:not(:disabled) {
+            background: var(--bg-tertiary);
+            border-color: color-mix(in srgb, var(--accent) 40%, var(--border-color));
+        }
     }
 }
+
 
 /* while a chat is being dragged every other category is outlined as a valid
    drop target; the one under the cursor gets the strong highlight */
