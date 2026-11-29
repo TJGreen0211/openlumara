@@ -1,7 +1,8 @@
 header {
-    padding: 7px 14px;
-    background: linear-gradient(180deg, var(--bg-tertiary) 0%, var(--bg-primary) 100%);
-    border-bottom: 1px solid var(--border-color);
+    min-height: 56px;
+    padding: 8px 16px;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border-sidebar);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -11,14 +12,14 @@ header {
     .left {
         display: flex;
         align-items: center;
-        gap: 14px;
+        gap: 10px;
         flex: 1 1 auto;
         min-width: 0;
     }
     .right {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 4px;
         flex: 0 0 auto;
     }
 
@@ -41,84 +42,79 @@ header {
         text-overflow: ellipsis;
     }
 
-    .btn {
-        padding: 8px 12px;
-        background: var(--bg-tertiary);
-        border: 1px solid var(--border-color);
+    /* icon-only controls with a visible, theme-derived surface */
+    .btn, .menu-btn {
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-primary));
+        border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
         border-radius: var(--radius-md);
         color: var(--text-secondary);
-        font-size: var(--text-sm);
         cursor: pointer;
-        transition: all 0.2s ease;
         display: flex;
         align-items: center;
-        gap: 6px;
+        justify-content: center;
+        flex-shrink: 0;
+        box-sizing: border-box;
+        transition: background-color 0.15s ease,
+                    color 0.15s ease,
+                    border-color 0.15s ease,
+                    transform 0.1s ease;
 
-        &:hover {
+        svg {
+            width: 18px;
+            height: 18px;
+        }
+
+        &:hover:not(:disabled) {
             background: var(--bg-secondary);
             color: var(--text-primary);
-            border-color: var(--accent);
-            transform: translateY(-1px);
+            border-color: color-mix(in srgb, var(--accent) 35%, var(--border-color));
         }
-        &:active {
-            transform: translateY(0);
+
+        &:active:not(:disabled) {
+            transform: scale(0.94);
         }
+
         &:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-            transform: none;
+            cursor: default;
         }
-        &:disabled:hover {
-            background: var(--bg-tertiary);
+
+        &:hover:disabled {
+            background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-primary));
             color: var(--text-secondary);
-            border-color: var(--border-color);
-            transform: none;
+            border-color: color-mix(in srgb, var(--border-color) 65%, transparent);
         }
 
-        svg {
-            width: 16px;
-            height: 16px;
-        }
-    }
-
-    .menu-btn {
-        flex-shrink: 0;
-        padding: 8px;
-        background: transparent;
-        border: 1px solid var(--border-color);
-        border-radius: var(--radius-md);
-        color: var(--text-secondary);
-        cursor: pointer;
-        transition: all 0.2s ease;
-
-        &:hover {
-            background: var(--bg-tertiary);
-            color: var(--text-primary);
-            border-color: var(--accent);
+        &.active {
+            background: color-mix(in srgb, var(--accent) 10%, transparent);
+            border-color: color-mix(in srgb, var(--accent) 28%, var(--border-color));
+            color: var(--accent);
         }
 
-        svg {
+        /* only tinted when the backend needs attention; the menu row explains why */
+        &.connection-warning {
+            background: color-mix(in srgb, var(--important) 8%, var(--bg-tertiary));
+            border-color: color-mix(in srgb, var(--important) 25%, var(--border-color));
+            color: var(--important);
+
+            &:hover:not(:disabled) {
+                background: color-mix(in srgb, var(--important) 14%, var(--bg-tertiary));
+                border-color: color-mix(in srgb, var(--important) 42%, var(--border-color));
+                color: var(--important);
+            }
+        }
+
+        &.active svg,
+        &#record-meet-btn svg,
+        &#new-meet-btn svg,
+        &#preview-toggle-btn svg {
             width: 20px;
             height: 20px;
         }
     }
 
-    .status-dot {
-        flex: 0 0 10px;
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        transition: all 0.3s ease;
-
-        &.connected {
-            background: #4ade80;
-            box-shadow: 0 0 8px rgba(74, 222, 128, 0.6);
-        }
-        &.disconnected {
-            background: #f87171;
-            box-shadow: 0 0 8px rgba(248, 113, 113, 0.6);
-        }
-    }
 }
 
 /* kebab overflow menu. the button lives in the header, but the menu and backdrop
@@ -130,10 +126,8 @@ header {
     align-items: center;
 }
 
-#kebab-btn.active {
-    color: var(--text-primary);
-    border-color: var(--accent);
-    background: var(--bg-secondary);
+#kebab-btn.active:not(.connection-warning) {
+    color: var(--accent);
 }
 
 .kebab-backdrop {
@@ -146,15 +140,47 @@ header {
 .kebab-menu {
     position: fixed;
     z-index: 10000;
-    min-width: 200px;
-    padding: 6px;
+    min-width: 210px;
+    padding: 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    background: var(--bg-secondary);
+    background: color-mix(in srgb, var(--bg-secondary) 96%, var(--bg-primary));
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+
+    /* informational row: no hover state, separated from the actions */
+    .kebab-status {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px 10px;
+        margin-bottom: 4px;
+        border-bottom: 1px solid var(--border-color);
+        color: var(--text-muted);
+        font-size: var(--text-xs);
+        line-height: 1.4;
+        cursor: default;
+        user-select: none;
+
+        .status-dot {
+            flex: 0 0 6px;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--text-muted);
+        }
+
+        &.warning {
+            color: var(--important);
+
+            .status-dot {
+                background: var(--important);
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--important) 14%, transparent);
+            }
+        }
+    }
 
     button {
         display: flex;

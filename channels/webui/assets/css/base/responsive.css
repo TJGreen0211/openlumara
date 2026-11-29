@@ -147,13 +147,14 @@
             font-size: var(--text-md);
         }
 
-        .btn {
-            padding: 6px 8px;
-            font-size: var(--text-xs);
+        .btn, .menu-btn {
+            width: 34px;
+            height: 34px;
+            padding: 0;
 
             svg {
-                width: 14px;
-                height: 14px;
+                width: 17px;
+                height: 17px;
             }
         }
     }

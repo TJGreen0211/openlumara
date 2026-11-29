@@ -9,13 +9,6 @@
             <h1 data-app-title="{{ config.get('title') }}"
                 x-text="$store.ui.isNewChat || !$store.chat.chat?.title ? $el.dataset.appTitle : $store.chat.chat.title">{{ config.get('title') }}</h1>
         {% endif %}
-        <!-- backend connection indicator -->
-        <span class="status-dot"
-              :class="{'connected': $store.ui.connectionState === 'connected',
-                        'disconnected': $store.ui.connectionState !== 'connected'}"
-              :title="$store.ui.connectionState === 'connected' ? 'Connected to backend'
-                       : 'Not connected to backend - retrying'"
-              x-cloak></span>
     </div>
     <div class="right">
         <!-- TODO: global search
@@ -100,8 +93,11 @@
                 await $store.chat.reloadChats();
             }
         }">
-            <button class="btn" id="kebab-btn" x-ref="btn" title="More"
-                :class="{'active': open}" @click="toggle()">
+            <button class="btn" id="kebab-btn" x-ref="btn"
+                :class="{'active': open, 'connection-warning': $store.ui.connectionState !== 'connected'}"
+                :title="$store.ui.connectionState === 'connected' ? 'More' : 'More - backend reconnecting'"
+                :aria-label="$store.ui.connectionState === 'connected' ? 'More' : 'More - backend reconnecting'"
+                @click="toggle()">
                 {% include 'svg/kebab.svg' %}
             </button>
 
@@ -112,6 +108,12 @@
             <template x-teleport="body">
                 <div class="kebab-menu" x-show="open" x-cloak
                     :style="{ top: pos.top + 'px', left: pos.left + 'px' }">
+                    <div class="kebab-status"
+                        :class="{'warning': $store.ui.connectionState !== 'connected'}"
+                        :title="$store.ui.connectionState === 'connected' ? 'Connected to backend' : 'Not connected to backend - retrying'">
+                        <span class="status-dot" aria-hidden="true"></span>
+                        <span x-text="$store.ui.connectionState === 'connected' ? 'Backend connected' : 'Reconnecting...'"></span>
+                    </div>
                     <button @click="pick(() => $store.chat.export())">
                         {% include 'svg/download.svg' %}<span>Export chat</span>
                     </button>

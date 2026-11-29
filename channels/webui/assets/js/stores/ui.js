@@ -3,7 +3,7 @@ UI_STORE = {
     errors: [],
     currentModal: null,
     notice: null,
-    // 'connected' | 'disconnected' - drives the status dot in the chat header
+    // 'connected' | 'disconnected' - drives the status row and More-button tint
     connectionState: 'disconnected',
 
     // filled once at startup from the user's memories (no model call)
