@@ -147,6 +147,10 @@
             font-size: var(--text-md);
         }
 
+        .app-title.with-chat-title h1 {
+            font-size: var(--text-sm);
+        }
+
         .btn, .menu-btn {
             width: 42px;
             height: 42px;

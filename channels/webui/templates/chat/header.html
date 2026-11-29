@@ -6,8 +6,12 @@
             </svg>
         </button>
         {% if config.get("enable_title") %}
-            <h1 data-app-title="{{ config.get('title') }}"
-                x-text="$store.ui.isNewChat || !$store.chat.chat?.title ? $el.dataset.appTitle : $store.chat.chat.title">{{ config.get('title') }}</h1>
+            <div class="app-title" :class="{ 'with-chat-title': !$store.ui.isNewChat && !!$store.chat.chat?.title }">
+                <h1>{{ config.get('title') }}</h1>
+                <span class="chat-title-subtitle" x-cloak
+                      x-show="!$store.ui.isNewChat && $store.chat.chat?.title"
+                      x-text="$store.chat.chat.title"></span>
+            </div>
         {% endif %}
     </div>
     <div class="right">
