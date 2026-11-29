@@ -513,6 +513,14 @@ CHAT_STORE = {
         input.setSelectionRange(text.length, text.length);
     },
 
+    focusComposer(input) {
+        // kept in the store so x-effect stays a single Alpine expression
+        if (Alpine.store('stream').state !== 'idle' || Alpine.store('meets').attendeesOpen) {
+            return;
+        }
+        Alpine.nextTick(() => input?.focus());
+    },
+
 
     async send(text) {
         const stream = Alpine.store('stream');

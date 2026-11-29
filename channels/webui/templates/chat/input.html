@@ -15,13 +15,7 @@
     placeholder="Message {{ assistant_title }}…"
     :placeholder="$store.ui.isNewChat ? 'Ask anything…' : $el.dataset.assistantPlaceholder"
     data-assistant-placeholder="Message {{ assistant_title }}…"
-    x-effect="
-        // not while the meeting attendee field is open: the notes reply finishing
-        // would otherwise pull focus out of it mid-edit
-        if ($store.stream.state === 'idle' && !$store.meets.attendeesOpen) {
-            $nextTick(() => $refs['user-input'].focus());
-        }
-    "
+    x-effect="$store.chat.focusComposer($refs['user-input'])"
     rows="1"
     x-autosize
     aria-label="Message input"
