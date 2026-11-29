@@ -317,55 +317,28 @@
         margin-inline: auto;
     }
 
-    /* when the keyboard opens, the message column grows into the freed space
-       while the greeting and quick starts fade/collapse. the composer then
-       settles at the bottom without a layout jump. */
-    #chat-window.is-empty-chat #messages {
-        overflow: hidden;
-        transition: flex-grow 260ms cubic-bezier(0.4, 0, 0.2, 1),
-                    padding-top 260ms ease;
-    }
-
-    #chat-window.is-empty-chat #messages::before {
-        opacity: 1;
-        transition: opacity 180ms ease;
+    /* the keyboard overlays the page, so lift the composer with a transform
+       instead of reflowing the layout; fade the decorative content separately */
+    #chat-window.is-empty-chat #input {
+        transform: translateY(var(--composer-lift, 0px));
+        transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     #chat-window.is-empty-chat .welcome,
-    #chat-window.is-empty-chat .new-chat-suggestions {
-        max-height: 140px;
-        transition: opacity 160ms ease,
-                    max-height 260ms cubic-bezier(0.4, 0, 0.2, 1),
-                    padding 260ms ease;
+    #chat-window.is-empty-chat .new-chat-suggestions,
+    #chat-window.is-empty-chat #messages::before {
+        transition: opacity 200ms ease;
     }
 
-    #chat-window.is-empty-chat #input {
-        transition: padding-bottom 260ms ease;
-    }
-
-    html.composer-keyboard #chat-window.is-empty-chat #messages {
-        flex-grow: 1;
-        padding-top: 0 !important;
-    }
-
-    html.composer-keyboard #chat-window.is-empty-chat #messages::before {
-        opacity: 0;
+    html.composer-keyboard {
+        scroll-behavior: auto;
     }
 
     html.composer-keyboard #chat-window.is-empty-chat .welcome,
-    html.composer-keyboard #chat-window.is-empty-chat .new-chat-suggestions {
-        max-height: 0;
+    html.composer-keyboard #chat-window.is-empty-chat .new-chat-suggestions,
+    html.composer-keyboard #chat-window.is-empty-chat #messages::before {
         opacity: 0;
-    }
-
-    html.composer-keyboard #chat-window.is-empty-chat .new-chat-suggestions {
-        padding-top: 0;
-        padding-bottom: 0;
         pointer-events: none;
-    }
-
-    html.composer-keyboard #chat-window.is-empty-chat #input {
-        padding-bottom: calc(9px + env(safe-area-inset-bottom, 0px));
     }
 
     .welcome__title {

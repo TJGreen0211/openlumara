@@ -21,10 +21,11 @@ UI_STORE = {
 
     windowWidth: window.innerWidth,
     isMobile: false,
-    _restingViewportHeight: window.visualViewport?.height || window.innerHeight,
+    _layoutHeight: window.innerHeight,
     _composerFocused: false,
     _composerKeyboardOpen: false,
     _keyboardCloseTimer: null,
+    _lastGestureAt: 0,
 
     showSidebar: true,
     showCategories: true,
@@ -88,7 +89,8 @@ UI_STORE = {
         this.showCategories = this.isMobile ? history.state?.uiNav === 'categories' : true;
         this.showChatList = !this.showCategories;
 
-        // keep the composer visible when the on-screen keyboard resizes the viewport
+        // track viewport height for the mobile layout; the keyboard collapse is
+        // driven by the tap that focuses the composer, not by this resize
         this._updateViewportHeight();
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', () => this._updateViewportHeight());
@@ -96,17 +98,31 @@ UI_STORE = {
         } else {
             window.addEventListener('resize', () => this._updateViewportHeight());
         }
+        for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
+            document.addEventListener(type, () => { this._lastGestureAt = Date.now(); },
+                { capture: true, passive: true });
+        }
+        window.addEventListener('orientationchange', () => {
+            this._layoutHeight = window.innerHeight;
+            this._updateViewportHeight();
+        });
         document.addEventListener('focusin', (event) => {
             if (event.target?.id !== 'user-input') return;
             this._composerFocused = true;
-            this._updateViewportHeight();
+            // collapse on the tap that raises the keyboard, before it resizes
+            // the viewport, so the two movements never stack into a bounce
+            if (this.isMobile && Date.now() - this._lastGestureAt < 1200) {
+                this._setComposerKeyboard(true);
+                this._updateViewportHeight();
+            }
         });
         document.addEventListener('focusout', (event) => {
             if (event.target?.id !== 'user-input') return;
             setTimeout(() => {
                 if (document.activeElement?.id === 'user-input') return;
                 this._composerFocused = false;
-                this._updateViewportHeight();
+                clearTimeout(this._keyboardCloseTimer);
+                this._keyboardCloseTimer = setTimeout(() => this._setComposerKeyboard(false), 320);
             }, 0);
         });
         window.addEventListener('popstate', (event) => {
@@ -122,34 +138,29 @@ UI_STORE = {
     },
 
     _updateViewportHeight() {
-        const height = window.visualViewport?.height || window.innerHeight;
-        document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`);
+        // a browser that ignores overlays-content may shrink innerHeight when
+        // the keyboard opens; keep the resting height so the page never reflows
+        this._layoutHeight = Math.max(this._layoutHeight, window.innerHeight);
+        const layoutHeight = this._layoutHeight;
+        document.documentElement.style.setProperty('--visual-viewport-height', `${layoutHeight}px`);
 
-        // grow the baseline when the URL bar hides or the device rotates, but
-        // never while a keyboard is open or the shrunken height would stick
-        if (height > this._restingViewportHeight) this._restingViewportHeight = height;
-        if (!this.isMobile) {
-            this._setComposerKeyboard(false);
-            return;
+        // with overlays-content the layout stays put while the keyboard covers
+        // part of it; lift the composer just enough to stay above that overlay
+        let lift = 0;
+        const input = document.getElementById('user-input');
+        if (this.isMobile && this._composerKeyboardOpen && input) {
+            const viewport = window.visualViewport;
+            const visibleBottom = (viewport?.offsetTop || 0) +
+                (viewport?.height || layoutHeight);
+            const rootStyle = getComputedStyle(document.documentElement);
+            const currentLift = parseFloat(rootStyle.getPropertyValue('--composer-lift')) || 0;
+            const untransformedBottom = input.getBoundingClientRect().bottom - currentLift;
+            lift = Math.min(0, Math.round(visibleBottom - untransformedBottom));
         }
+        document.documentElement.style.setProperty('--composer-lift', `${lift}px`);
 
-        // focus alone is not enough: the app focuses the composer on load, but
-        // that does not raise the keyboard. only a real viewport shrink counts.
-        const keyboardOpen = this._composerFocused &&
-            height < this._restingViewportHeight - 120;
-
-        if (keyboardOpen) {
-            clearTimeout(this._keyboardCloseTimer);
-            this._keyboardCloseTimer = null;
-            document.documentElement.classList.add('composer-keyboard');
-            this._composerKeyboardOpen = true;
-        } else if (this._composerKeyboardOpen) {
-            // let the keyboard finish shrinking before the greeting expands;
-            // otherwise the composer bounces as the viewport grows underneath it
-            clearTimeout(this._keyboardCloseTimer);
-            this._keyboardCloseTimer = setTimeout(() => this._setComposerKeyboard(false), 300);
-        } else {
-            document.documentElement.classList.remove('composer-keyboard');
+        if (!this.isMobile && this._composerKeyboardOpen) {
+            this._setComposerKeyboard(false);
         }
     },
 
