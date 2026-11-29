@@ -24,6 +24,7 @@ UI_STORE = {
     _restingViewportHeight: window.visualViewport?.height || window.innerHeight,
     _composerFocused: false,
     _composerKeyboardOpen: false,
+    _keyboardCloseTimer: null,
 
     showSidebar: true,
     showCategories: true,
@@ -105,7 +106,7 @@ UI_STORE = {
             setTimeout(() => {
                 if (document.activeElement?.id === 'user-input') return;
                 this._composerFocused = false;
-                this._setComposerKeyboard(false);
+                this._updateViewportHeight();
             }, 0);
         });
         window.addEventListener('popstate', (event) => {
@@ -136,19 +137,25 @@ UI_STORE = {
         // that does not raise the keyboard. only a real viewport shrink counts.
         const keyboardOpen = this._composerFocused &&
             height < this._restingViewportHeight - 120;
-        const changed = keyboardOpen !== this._composerKeyboardOpen;
-        document.documentElement.classList.toggle('composer-keyboard', keyboardOpen);
-        this._composerKeyboardOpen = keyboardOpen;
 
-        if (keyboardOpen && changed && this.isNewChat) {
-            requestAnimationFrame(() => {
-                window.scrollTo(0, 0);
-                window.visualViewport?.scrollTo?.(0, 0);
-            });
+        if (keyboardOpen) {
+            clearTimeout(this._keyboardCloseTimer);
+            this._keyboardCloseTimer = null;
+            document.documentElement.classList.add('composer-keyboard');
+            this._composerKeyboardOpen = true;
+        } else if (this._composerKeyboardOpen) {
+            // let the keyboard finish shrinking before the greeting expands;
+            // otherwise the composer bounces as the viewport grows underneath it
+            clearTimeout(this._keyboardCloseTimer);
+            this._keyboardCloseTimer = setTimeout(() => this._setComposerKeyboard(false), 300);
+        } else {
+            document.documentElement.classList.remove('composer-keyboard');
         }
     },
 
     _setComposerKeyboard(open) {
+        clearTimeout(this._keyboardCloseTimer);
+        this._keyboardCloseTimer = null;
         this._composerKeyboardOpen = open;
         document.documentElement.classList.toggle('composer-keyboard', open);
     },
