@@ -1,0 +1,69 @@
+#update-notice {
+    position: fixed;
+    right: 24px;
+    bottom: 110px; /* clear of the composer, same reasoning as #move-toast */
+    z-index: 150; /* same level as the move toast, below full modals */
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    max-width: min(380px, calc(100vw - 32px));
+    padding: 10px 10px 10px 16px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+
+    span {
+        flex: 1;
+        line-height: 1.4;
+    }
+
+    button {
+        flex-shrink: 0;
+        border: none;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+        font: inherit;
+        transition: background-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .refresh {
+        padding: 6px 12px;
+        background: var(--accent);
+        color: var(--accent-contrast, var(--bg-primary));
+        font-weight: 600;
+
+        &:hover {
+            opacity: 0.85;
+        }
+    }
+
+    .dismiss {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: var(--text-md);
+        line-height: 1;
+
+        &:hover {
+            background: var(--bg-tertiary);
+            color: var(--text-primary);
+        }
+    }
+}
+
+/* keep clear of the header on phones instead of sitting over the composer */
+@media (max-width: 900px) {
+    #update-notice {
+        top: calc(70px + env(safe-area-inset-top, 0px));
+        right: 12px;
+        bottom: auto;
+        left: 12px;
+        max-width: none;
+    }
+}

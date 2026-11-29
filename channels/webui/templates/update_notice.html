@@ -1,0 +1,7 @@
+<!-- small non-blocking prompt for tabs that were open before an update -->
+<div id="update-notice" role="status" aria-live="polite"
+     x-cloak x-show="$store.update.available" x-transition.opacity>
+    <span>App updated. Refresh to get the latest version.</span>
+    <button type="button" class="refresh" @click="$store.update.refresh()">Refresh</button>
+    <button type="button" class="dismiss" @click="$store.update.dismiss()" aria-label="Dismiss">&times;</button>
+</div>

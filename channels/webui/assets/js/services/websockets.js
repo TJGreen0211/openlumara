@@ -460,6 +460,10 @@ async function handleWebSocketMessage(data) {
 
             // reload the system data from the backend
             await sys.loadData();
+
+            // a ready message also arrives after a restart, which is when an
+            // update can change the served assets under an open tab
+            Alpine.store('update').check();
             break;
         }
 

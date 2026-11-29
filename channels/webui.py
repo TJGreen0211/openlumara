@@ -1855,6 +1855,15 @@ async def create_fastapi(channel):
         }
 
         return api_result(data)
+
+    @app.get("/api/system/version")
+    async def system_version():
+        """returns the hash of the served WebUI files, so open tabs can detect an update"""
+        return fastapi.responses.JSONResponse(
+            content=api_result({"version": channel._sw_version}),
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/system/logs")
     async def get_logs(request: fastapi.Request):
         """returns the channel log history (admin only in multi-user mode,
