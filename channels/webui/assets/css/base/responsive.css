@@ -327,12 +327,11 @@
         height: 40px;
     }
 
-    .chat-title-text {
+    #chat-title-text {
         font-size: var(--text-sm);
-        max-width: 200px;
     }
 
-    .chat-title-rename {
+    .chat-title-bar .rename {
         opacity: 1;
     }
 }

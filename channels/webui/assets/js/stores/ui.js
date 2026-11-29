@@ -21,6 +21,9 @@ UI_STORE = {
 
     windowWidth: window.innerWidth,
     isMobile: false,
+    _restingViewportHeight: window.visualViewport?.height || window.innerHeight,
+    _composerFocused: false,
+    _composerKeyboardOpen: false,
 
     showSidebar: true,
     showCategories: true,
@@ -92,6 +95,19 @@ UI_STORE = {
         } else {
             window.addEventListener('resize', () => this._updateViewportHeight());
         }
+        document.addEventListener('focusin', (event) => {
+            if (event.target?.id !== 'user-input') return;
+            this._composerFocused = true;
+            this._updateViewportHeight();
+        });
+        document.addEventListener('focusout', (event) => {
+            if (event.target?.id !== 'user-input') return;
+            setTimeout(() => {
+                if (document.activeElement?.id === 'user-input') return;
+                this._composerFocused = false;
+                this._setComposerKeyboard(false);
+            }, 0);
+        });
         window.addEventListener('popstate', (event) => {
             if (!this.isMobile) return;
             const depth = Number(event.state?.uiNavDepth) || 0;
@@ -107,6 +123,34 @@ UI_STORE = {
     _updateViewportHeight() {
         const height = window.visualViewport?.height || window.innerHeight;
         document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`);
+
+        // grow the baseline when the URL bar hides or the device rotates, but
+        // never while a keyboard is open or the shrunken height would stick
+        if (height > this._restingViewportHeight) this._restingViewportHeight = height;
+        if (!this.isMobile) {
+            this._setComposerKeyboard(false);
+            return;
+        }
+
+        // focus alone is not enough: the app focuses the composer on load, but
+        // that does not raise the keyboard. only a real viewport shrink counts.
+        const keyboardOpen = this._composerFocused &&
+            height < this._restingViewportHeight - 120;
+        const changed = keyboardOpen !== this._composerKeyboardOpen;
+        document.documentElement.classList.toggle('composer-keyboard', keyboardOpen);
+        this._composerKeyboardOpen = keyboardOpen;
+
+        if (keyboardOpen && changed && this.isNewChat) {
+            requestAnimationFrame(() => {
+                window.scrollTo(0, 0);
+                window.visualViewport?.scrollTo?.(0, 0);
+            });
+        }
+    },
+
+    _setComposerKeyboard(open) {
+        this._composerKeyboardOpen = open;
+        document.documentElement.classList.toggle('composer-keyboard', open);
     },
 
     async openSidebar() {

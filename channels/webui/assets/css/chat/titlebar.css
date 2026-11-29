@@ -12,7 +12,7 @@
     height: 44px;
     max-height: 44px;
     position: relative;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
 
     &:hover {
         background: var(--bg-secondary);
@@ -31,9 +31,17 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 600px;
         text-align: center;
-        flex-shrink: 1;
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1 1 auto;
+        max-width: 600px;
         min-width: 0;
     }
 
@@ -41,8 +49,9 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        max-width: 100%;
+        flex: 1 1 auto;
         overflow: hidden;
+        min-width: 0;
     }
 
     .rename-input {
@@ -71,8 +80,6 @@
         justify-content: center;
         opacity: 0;
         flex-shrink: 0;
-        position: absolute;
-        right: 16px;
 
         &:active {
             transform: scale(0.95);
@@ -123,7 +130,7 @@
 /* Ensure title text can contain edit input */
 #chat-title-text {
     min-width: 0;
-    flex: 1;
+    flex: 1 1 auto;
     line-height: 24px;
     height: 24px;
 }
@@ -262,4 +269,3 @@
     border-radius: 3px;
     padding: 1px 4px;
 }
-

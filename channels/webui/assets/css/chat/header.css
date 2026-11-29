@@ -12,12 +12,14 @@ header {
         display: flex;
         align-items: center;
         gap: 14px;
+        flex: 1 1 auto;
         min-width: 0;
     }
     .right {
         display: flex;
         align-items: center;
         gap: 8px;
+        flex: 0 0 auto;
     }
 
     h1 {
@@ -32,6 +34,7 @@ header {
 
         /* keep the title on a single line and let it shrink + ellipsize so the
            action buttons on the right never get pushed off-screen */
+        flex: 0 1 auto;
         min-width: 0;
         white-space: nowrap;
         overflow: hidden;
@@ -79,6 +82,7 @@ header {
     }
 
     .menu-btn {
+        flex-shrink: 0;
         padding: 8px;
         background: transparent;
         border: 1px solid var(--border-color);
@@ -100,6 +104,7 @@ header {
     }
 
     .status-dot {
+        flex: 0 0 10px;
         width: 10px;
         height: 10px;
         border-radius: 50%;

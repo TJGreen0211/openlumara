@@ -297,12 +297,37 @@
 }
 
 @media (max-width: 768px) {
+    #chat-window.is-empty-chat {
+        --new-chat-gutter: 12px;
+    }
+
     #chat-window.is-empty-chat #messages {
         padding-top: 20px;
     }
 
     #chat-window.is-empty-chat #input {
         margin-top: 20px;
+        width: calc(100% - var(--new-chat-gutter) - var(--new-chat-gutter));
+    }
+
+    /* the composer is its own card on a blank chat; give it and the shortcut
+       row the same inset so their edges line up on small screens */
+    #chat-window.is-empty-chat .new-chat-suggestions {
+        width: calc(100% - var(--new-chat-gutter) - var(--new-chat-gutter));
+        margin-inline: auto;
+    }
+
+    /* the greeting and quick starts do not fit alongside the keyboard; hide
+       them while typing so the composer stays at the bottom of the visible area */
+    html.composer-keyboard #chat-window.is-empty-chat #messages,
+    html.composer-keyboard #chat-window.is-empty-chat .new-chat-suggestions {
+        display: none !important;
+    }
+
+    html.composer-keyboard #chat-window.is-empty-chat #input {
+        margin-top: auto;
+        margin-bottom: 0;
+        padding-bottom: calc(9px + env(safe-area-inset-bottom, 0px));
     }
 
     .welcome__title {
