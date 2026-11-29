@@ -29,7 +29,7 @@ CHAT_STORE = {
     dragHoverCategory: null,
     categoryCounts: {},
 
-    // "moved to X · undo" toast shown after a chat is dropped on a category
+    // "moved to X · undo" toast shown after any chat category move
     moveToast: null,
     _moveToastTimer: null,
 
@@ -399,7 +399,6 @@ CHAT_STORE = {
 
     async moveChatToCategory(chatId, targetCategory) {
         if (chatId === null || targetCategory === null) return;
-        if (chatId && targetCategory && this.draggedChatCategory === targetCategory) return;
 
         await simpleApiPost(`/api/chat/category/${chatId}`, { category: targetCategory });
 
@@ -412,6 +411,21 @@ CHAT_STORE = {
         await this.reloadCategories();
     },
 
+    // shared entry point for drag/drop and the sidebar overflow menu; keeps the
+    // streaming guard and undo toast in one place
+    async requestMove(chatId, targetCategory, fromCategory = null) {
+        if (!chatId || !targetCategory) return false;
+        if (Alpine.store('stream').state !== 'idle') return false;
+
+        const listed = this.visibleChats.find(c => c.id === chatId);
+        const source = fromCategory ?? listed?.category ?? (this.selectedChat === chatId ? this.chat.category : null);
+        if (!source || source === targetCategory) return false;
+
+        await this.moveChatToCategory(chatId, targetCategory);
+        this.showMoveToast(chatId, source, targetCategory);
+        return true;
+    },
+
     async dropChatOnCategory(category) {
         const chatId = this.draggedChatId;
         const fromCategory = this.draggedChatCategory;
@@ -419,11 +433,7 @@ CHAT_STORE = {
         this.draggedChatCategory = null;
         this.dragHoverCategory = null;
 
-        if (!chatId || category === fromCategory) return;
-        if (Alpine.store('stream').state !== 'idle') return;
-
-        await this.moveChatToCategory(chatId, category);
-        this.showMoveToast(chatId, fromCategory, category);
+        await this.requestMove(chatId, category, fromCategory);
     },
 
     showMoveToast(chatId, fromCategory, toCategory) {

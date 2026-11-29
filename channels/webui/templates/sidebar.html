@@ -129,8 +129,48 @@
                             renaming: false,
                             renameValue: '',
                             menuOpen: false,
-                            startRename() {
+                            menuView: 'actions',
+                            menuPos: { top: 0, left: 0 },
+                            toggleMenu() {
+                                if (!this.menuOpen) {
+                                    this.menuView = 'actions';
+                                    this.positionMenu();
+                                }
+                                this.menuOpen = !this.menuOpen;
+                            },
+                            closeMenu() {
                                 this.menuOpen = false;
+                                this.menuView = 'actions';
+                            },
+                            positionMenu() {
+                                const rect = this.$refs.menuBtn?.getBoundingClientRect();
+                                if (!rect) return;
+                                const width = 210;
+                                const height = this.$refs.chatMenu?.offsetHeight ||
+                                    (this.menuView === 'categories' ? 280 : 140);
+                                let top = rect.bottom + 6;
+                                if (top + height > window.innerHeight - 8) {
+                                    top = Math.max(8, rect.top - height - 6);
+                                }
+                                this.menuPos = {
+                                    top: top,
+                                    left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
+                                };
+                            },
+                            showCategories() {
+                                this.menuView = 'categories';
+                                this.$nextTick(() => this.positionMenu());
+                            },
+                            showActions() {
+                                this.menuView = 'actions';
+                                this.$nextTick(() => this.positionMenu());
+                            },
+                            async moveTo(category) {
+                                this.closeMenu();
+                                await $store.chat.requestMove(chat.id, category, chat.category);
+                            },
+                            startRename() {
+                                this.closeMenu();
                                 this.renaming = true;
                                 this.renameValue = chat.title;
                                 // the input lives in its own x-if scope, so $refs can't see it from here
@@ -142,6 +182,7 @@
                             }
                         }"
                         @click.outside="menuOpen = false"
+                        @keydown.escape.window="if (menuOpen) closeMenu()"
                         :id="`chat-${chat.id}`"
                         class="item"
                         :class="{
@@ -176,35 +217,18 @@
                                             {% include 'svg/mic.svg' %}
                                         </span>
                                     </template>
-                                    <!-- pointer devices: rename/delete fade in on hover or keyboard focus -->
+                                    <!-- one menu button for every device; it fades in on hover/focus and is always visible on touch -->
                                     <div class="item-actions" @click.stop>
-                                        <button class="action-btn" @click="startRename()" title="Rename" aria-label="Rename chat">
-                                            {% include 'svg/edit.svg' %}
-                                        </button>
-                                        <button class="action-btn delete" @click="$store.chat.deleteChat(chat.id)" title="Delete" aria-label="Delete chat">
-                                            {% include 'svg/trash.svg' %}
+                                        <button class="action-btn item-menu-btn" x-ref="menuBtn" aria-haspopup="true"
+                                                :class="{ 'active': menuOpen }" :aria-expanded="menuOpen"
+                                                @click.stop="toggleMenu()" title="Chat actions" aria-label="Chat actions">
+                                            {% include 'svg/kebab.svg' %}
                                         </button>
                                     </div>
-                                    <!-- touch devices have no hover: one menu button opens labelled actions -->
-                                    <button class="action-btn item-menu-btn" @click.stop="menuOpen = !menuOpen" :aria-expanded="menuOpen" aria-label="Chat actions">
-                                        {% include 'svg/kebab.svg' %}
-                                    </button>
                                 </div>
                             </template>
 
                             <span class="date" x-show="!renaming" x-text="formatDate(chat.updated) || 'No date known'"></span>
-                            <template x-if="menuOpen && !renaming">
-                                <div class="item-menu" @click.stop>
-                                    <button @click="startRename()">
-                                        {% include 'svg/edit.svg' %}
-                                        <span>Rename</span>
-                                    </button>
-                                    <button class="delete" @click="menuOpen = false; $store.chat.deleteChat(chat.id)">
-                                        {% include 'svg/trash.svg' %}
-                                        <span>Delete</span>
-                                    </button>
-                                </div>
-                            </template>
                             <template x-if="renaming">
                                 <div class="rename-container">
                                     <input 
@@ -233,6 +257,67 @@
                                 </ul>
                             </template>
                         </div>
+
+                        <!-- teleported so the scrolling chat list can't clip the popover -->
+                        <template x-teleport="body">
+                            <div class="chat-item-menu-backdrop" x-show="menuOpen" x-cloak
+                                 @click="closeMenu()"></div>
+                        </template>
+                        <template x-teleport="body">
+                            <div class="chat-item-menu" x-show="menuOpen" x-cloak
+                                 x-ref="chatMenu"
+                                 :style="{ top: menuPos.top + 'px', left: menuPos.left + 'px' }"
+                                 @click.stop @keydown.escape="closeMenu()">
+                                <template x-if="menuView === 'actions'">
+                                    <div class="chat-item-menu-actions">
+                                        <button type="button" @click="startRename()">
+                                            {% include 'svg/edit.svg' %}
+                                            <span>Rename</span>
+                                        </button>
+                                        <button type="button" :disabled="$store.stream.state !== 'idle'"
+                                                @click="showCategories()">
+                                            {% include 'svg/folder.svg' %}
+                                            <span>Move to category</span>
+                                            <span class="menu-chevron">&gt;</span>
+                                        </button>
+                                        <button type="button" class="delete"
+                                                @click="closeMenu(); $store.chat.deleteChat(chat.id)">
+                                            {% include 'svg/trash.svg' %}
+                                            <span>Delete</span>
+                                        </button>
+                                    </div>
+                                </template>
+                                <template x-if="menuView === 'categories'">
+                                    <div class="chat-item-menu-categories">
+                                        <button type="button" class="menu-back" @click="showActions()">
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M15 18l-6-6 6-6"/>
+                                            </svg>
+                                            <span>Move to category</span>
+                                        </button>
+                                        <div class="menu-hint">Choose a destination</div>
+                                        <template x-for="category in $store.chat.categories" :key="category">
+                                            <button type="button" class="category-option"
+                                                    :class="{ 'current': category === chat.category }"
+                                                    :disabled="category === chat.category || $store.stream.state !== 'idle'"
+                                                    @click="moveTo(category)">
+                                                <template x-if="category === 'general'">
+                                                    {% include 'svg/home.svg' %}
+                                                </template>
+                                                <template x-if="category !== 'general'">
+                                                    {% include 'svg/folder.svg' %}
+                                                </template>
+                                                <span x-text="$store.chat.categoryLabel(category)"></span>
+                                                <template x-if="category === chat.category">
+                                                    <span class="current-label">Current</span>
+                                                </template>
+                                            </button>
+                                        </template>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
                     </div>
                 </template>
             </template>

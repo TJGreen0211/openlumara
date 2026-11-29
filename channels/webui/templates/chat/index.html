@@ -149,7 +149,7 @@
 <!-- prompt starters shown under the composer on a blank chat -->
 {% include 'chat/suggestions.html' %}
 
-<!-- "moved to category · undo" toast after dropping a chat on a category -->
+<!-- "moved to category · undo" toast after any chat category move -->
 <div id="move-toast" role="status" x-cloak x-show="$store.chat.moveToast" x-transition.opacity>
     <span>Moved to <strong x-text="$store.chat.categoryLabel($store.chat.moveToast?.toCategory)"></strong></span>
     <button @click="$store.chat.undoMove()" :disabled="$store.stream.state !== 'idle'">Undo</button>
