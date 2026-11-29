@@ -44,8 +44,8 @@ header {
 
     /* icon-only controls with a visible, theme-derived surface */
     .btn, .menu-btn {
-        width: 34px;
-        height: 34px;
+        width: 40px;
+        height: 40px;
         padding: 0;
         background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-primary));
         border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
