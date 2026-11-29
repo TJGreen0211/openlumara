@@ -7,54 +7,49 @@
         newCategoryName: '',
         saving: false,
         async save() {
-            if (!this.newCategoryName.trim()) { this.cancel(); return; }
+            const name = this.newCategoryName.trim();
+            // blur/Enter/click can all arrive in quick succession; only one
+            // request may create the category, or duplicate blank chats appear
+            if (this.saving || !this.creatingCategory || !name) return;
             this.saving = true;
-            await $store.chat.newCategory(this.newCategoryName.trim());
-            this.saving = false;
-            this.creatingCategory = false;
-            this.newCategoryName = '';
+            try {
+                await $store.chat.newCategory(name);
+                this.creatingCategory = false;
+                this.newCategoryName = '';
+            } finally {
+                this.saving = false;
+            }
         },
         cancel() {
             if (this.saving) return;
             this.creatingCategory = false;
             this.newCategoryName = '';
-        },
-        handleBlur() {
-            var self = this;
-            setTimeout(function() {
-                if (self.creatingCategory && self.newCategoryName.trim()) {
-                    self.save();
-                } else if (self.creatingCategory) {
-                    self.cancel();
-                }
-            }, 150);
         }
     }">
-        <button class="add-cat-btn" :disabled="$store.stream.state !== 'idle' || creatingCategory" @click="creatingCategory = true" title="New category">
+        <button class="add-cat-btn" :disabled="$store.stream.state !== 'idle' || creatingCategory" @click="creatingCategory = true" title="New category" aria-label="New category">
             {% include 'svg/add.svg' %}
+            <span class="label">New category</span>
         </button>
 
         <template x-if="creatingCategory">
-            <div class="item new-category-input">
-                <span class="icon">
-                    {% include 'svg/chat.svg' %}
-                </span>
+            <div class="new-category-input">
                 <input
                     x-ref="newCategoryInput"
                     type="text"
                     placeholder="Category name"
+                    aria-label="Category name"
                     x-model="newCategoryName"
                     @keydown.enter="save()"
                     @keydown.escape="cancel()"
-                    @blur="handleBlur()"
+                    :disabled="saving"
                     class="rename-input"
                     x-init="$nextTick(() => $refs.newCategoryInput?.focus())"
                 >
-                <span class="item-actions" style="opacity: 1;">
-                    <button @click="save()" class="action-btn save" title="Create">
+                <span class="item-actions">
+                    <button type="button" @click="save()" :disabled="saving" class="action-btn save" title="Create category" aria-label="Create category">
                         {% include 'svg/checkmark.svg' %}
                     </button>
-                    <button @click="cancel()" class="action-btn cancel" title="Cancel">
+                    <button type="button" @click="cancel()" :disabled="saving" class="action-btn cancel" title="Cancel" aria-label="Cancel">
                         {% include 'svg/cross.svg' %}
                     </button>
                 </span>

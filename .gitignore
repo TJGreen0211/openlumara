@@ -23,3 +23,4 @@ dev_run.sh
 .tiktoken_cache/
 .requirements_hash
 .kilo/
+.playwright-cli/

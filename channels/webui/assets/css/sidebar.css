@@ -571,34 +571,27 @@
 /* New category input in category list */
 #category-list .new-category-input {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
     background: var(--bg-tertiary);
     border: 1px solid var(--accent);
     border-radius: var(--radius-sm);
     margin-bottom: 4px;
 
-    .icon {
-        width: 18px;
-        height: 18px;
-        opacity: 0.9;
-        flex-shrink: 0;
-    }
-
     .rename-input {
-        flex: 1;
-        min-width: 0;
+        width: 100%;
+        box-sizing: border-box;
         background: var(--bg-secondary);
         border: 1px solid var(--accent);
         border-radius: var(--radius-sm);
         color: var(--text-primary);
-        padding: 4px 8px;
+        padding: 4px 10px;
         font-size: var(--text-sm);
         font-family: inherit;
         outline: none;
         transition: all 0.2s ease;
-        height: 28px;
+        height: 32px;
 
         &:focus {
             border-color: var(--accent);
@@ -608,14 +601,15 @@
 
     .item-actions {
         display: flex;
-        gap: 4px;
+        justify-content: flex-end;
+        gap: 6px;
 
         .action-btn {
             display: flex;
             align-items: center;
             justify-content: center;
-            width: 24px;
-            height: 24px;
+            width: 28px;
+            height: 28px;
             padding: 0;
             background: transparent;
             border: none;
@@ -625,8 +619,8 @@
             transition: all 0.15s ease;
 
             svg {
-                width: 12px;
-                height: 12px;
+                width: 14px;
+                height: 14px;
             }
 
             &.save {
@@ -666,6 +660,12 @@
         opacity: 0.9;
         flex-shrink: 0;
         stroke: currentColor;
+    }
+
+    .label {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     &:hover {
