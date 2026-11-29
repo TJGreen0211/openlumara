@@ -344,6 +344,9 @@
         display: flex;
         grid-template-columns: none;
         justify-content: flex-start;
+        /* centre the cards under the composer; "safe" keeps the first card
+           reachable by scrolling when they do not all fit */
+        justify-content: safe center;
         overflow-x: auto;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
