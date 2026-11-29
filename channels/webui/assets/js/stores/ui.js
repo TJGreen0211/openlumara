@@ -25,6 +25,8 @@ UI_STORE = {
     showSidebar: true,
     showCategories: true,
     showChatList: true,
+    // number of mobile navigation states pushed onto history (0, 1 or 2)
+    _navDepth: 0,
 
     expandReasoning: true,
 
@@ -75,18 +77,60 @@ UI_STORE = {
         this.windowWidth = window.innerWidth;
         this.isMobile = window.innerWidth <= 768;
 
-        // hide sidebar on mobile (in favor of a hamburger button)
-        this.showSidebar = !this.isMobile;
+        // restore any open mobile navigation from history after a reload
+        const navDepth = Number(history.state?.uiNavDepth) || 0;
+        this._navDepth = this.isMobile ? navDepth : 0;
+        this.showSidebar = this.isMobile ? navDepth > 0 : true;
+        this.showCategories = this.isMobile ? history.state?.uiNav === 'categories' : true;
+        this.showChatList = !this.showCategories;
 
-        // on mobile, the sidebar is a drill-down navigator rather than a two-column pane
-        this.showCategories = !this.isMobile;
-        this.showChatList = true;
+        // keep the composer visible when the on-screen keyboard resizes the viewport
+        this._updateViewportHeight();
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', () => this._updateViewportHeight());
+            window.visualViewport.addEventListener('scroll', () => this._updateViewportHeight());
+        } else {
+            window.addEventListener('resize', () => this._updateViewportHeight());
+        }
+        window.addEventListener('popstate', (event) => {
+            if (!this.isMobile) return;
+            const depth = Number(event.state?.uiNavDepth) || 0;
+            this._navDepth = depth;
+            this.showSidebar = depth > 0;
+            this.showCategories = event.state?.uiNav === 'categories';
+            this.showChatList = depth > 0 && !this.showCategories;
+        });
 
         this.expandReasoning = localStorage.getItem("expandReasoning") !== 'false';
     },
 
+    _updateViewportHeight() {
+        const height = window.visualViewport?.height || window.innerHeight;
+        document.documentElement.style.setProperty('--visual-viewport-height', `${height}px`);
+    },
+
+    async openSidebar() {
+        if (this.isMobile && !this.showSidebar) {
+            this._navDepth = 1;
+            history.pushState({ uiNav: 'chatlist', uiNavDepth: 1 }, '');
+        }
+        this.showSidebar = true;
+        this.showChatList = true;
+        this.showCategories = false;
+    },
+
+    async closeSidebar() {
+        if (!this.showSidebar) return;
+        this.showSidebar = false;
+        if (this.isMobile && this._navDepth > 0) {
+            history.go(-this._navDepth);
+            this._navDepth = 0;
+        }
+    },
+
     async toggleSidebar() {
-        this.showSidebar = !this.showSidebar;
+        if (this.showSidebar) await this.closeSidebar();
+        else await this.openSidebar();
     },
     async toggleCategories() {
         this.showCategories = !this.showCategories;
@@ -96,14 +140,24 @@ UI_STORE = {
     },
 
     async toggleMobileSidebarView() {
-        // toggles between the chatlist and the categories list
+        // toggles between the chat list and the categories list
         if (this.showChatList) {
+            this._navDepth = 2;
+            history.pushState({ uiNav: 'categories', uiNavDepth: 2 }, '');
             this.showChatList = false;
             this.showCategories = true;
         } else {
-            this.showChatList = true;
-            this.showCategories = false;
+            await this.backFromCategories();
         }
+    },
+
+    async backFromCategories() {
+        if (this._navDepth > 1) {
+            history.back();  // popstate restores the chat-list view
+            return;
+        }
+        this.showCategories = false;
+        this.showChatList = true;
     },
 
     async openModal(name) {

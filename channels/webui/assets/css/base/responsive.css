@@ -24,14 +24,23 @@
 @media (max-width: 768px) {
     /* Viewport height — 100vh clips on mobile with address bars */
     html, body {
-        height: 100dvh;
         height: -webkit-fill-available;
+        height: var(--visual-viewport-height, 100dvh);
     }
 
     /* main-wrapper was using 100vh, which clips on mobile */
     #main-wrapper {
-        height: 100dvh;
+        height: var(--visual-viewport-height, 100dvh);
         gap: 0;
+    }
+
+    /* tap-outside layer for the mobile sidebar */
+    .sidebar-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 90;
+        background: color-mix(in srgb, var(--bg-primary) 65%, transparent);
+        backdrop-filter: blur(2px);
     }
 
     /* Chat window takes full width when sidebar is hidden */
@@ -67,8 +76,9 @@
         bottom: 0;
         z-index: 100;
         box-shadow: var(--shadow-strong);
-        min-width: 50%;
-        width: 100% !important;
+        /* leave a tap strip for the backdrop on the right */
+        min-width: 0;
+        width: min(88vw, 360px) !important;
         overflow: hidden;
 
         /* Both panes stack full-width, slide relative to each other */
@@ -87,6 +97,9 @@
         .chat-leave-to   { transform: translateX(100%); }
 
         .header-btn {
+            display: flex;
+            align-items: center;
+            gap: 8px;
             width: 100%;
             padding: 14px 16px;
             background: transparent;
@@ -102,13 +115,33 @@
             &:hover {
                 background: var(--bg-tertiary);
             }
+
+            svg {
+                width: 16px;
+                height: 16px;
+                flex-shrink: 0;
+                color: var(--text-secondary);
+            }
+
+            .header-btn-category {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: var(--text-muted);
+                font-size: var(--text-sm);
+                font-weight: 400;
+            }
         }
     }
 
     /* Header — constrained so it doesn't push content off-screen */
     header {
-        max-height: 60px;
-        padding: 8px 12px;
+        max-height: calc(60px + env(safe-area-inset-top, 0px));
+        padding: calc(8px + env(safe-area-inset-top, 0px))
+                 calc(12px + env(safe-area-inset-right, 0px))
+                 8px
+                 calc(12px + env(safe-area-inset-left, 0px));
 
         h1 {
             font-size: var(--text-md);
@@ -127,7 +160,7 @@
 
     /* Input area */
     #input {
-        padding: 8px;
+        padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
         gap: 8px;
     }
 

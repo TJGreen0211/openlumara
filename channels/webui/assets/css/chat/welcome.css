@@ -313,6 +313,26 @@
         padding-top: 8px;
         padding-bottom: 14px;
     }
+
+    /* one scrollable row keeps the composer and messages visible on phones */
+    .new-chat-suggestions__grid {
+        display: flex;
+        grid-template-columns: none;
+        justify-content: flex-start;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 2px;
+    }
+
+    .new-chat-suggestions__grid::-webkit-scrollbar {
+        display: none;
+    }
+
+    .suggestion-card {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
 }
 
 @media (max-width: 420px) {

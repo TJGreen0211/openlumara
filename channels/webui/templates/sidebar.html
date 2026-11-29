@@ -74,7 +74,7 @@
 
                     $store.chat.selectCategory(category);
                     if ($store.ui.isMobile) {
-                        await $store.ui.toggleMobileSidebarView();
+                        await $store.ui.backFromCategories();
                     }
                 "
                 @dragover.stop.prevent="$store.chat.draggedChatId && category !== $store.chat.draggedChatCategory && ($store.chat.dragHoverCategory = category)"
@@ -101,7 +101,16 @@
 <div id="chat-list" x-ref="chat-list" x-data="{query: ''}"
     x-show="!$store.ui.isMobile || $store.ui.showChatList" x-cloak
 >
-    <button class="header-btn" x-text="$store.chat.selectedCategory === 'general' ? 'General' : $store.chat.selectedCategory" x-show="$store.ui.isMobile" x-cloak @click="$store.ui.toggleMobileSidebarView()"></button>
+    <button class="header-btn" x-show="$store.ui.isMobile" x-cloak
+            aria-label="Back to categories" @click="$store.ui.toggleMobileSidebarView()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6"/>
+        </svg>
+        <span>Categories</span>
+        <span class="header-btn-category"
+              x-text="$store.chat.selectedCategory === 'general' ? 'General' : $store.chat.selectedCategory"></span>
+    </button>
 
     <div class="search">
         <input name="search" type="text" placeholder="Search chats" x-model="query" aria-label="Search chats">

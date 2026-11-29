@@ -500,7 +500,7 @@
     gap: var(--gap);
     margin-top: auto;
     /* no side padding: line up with the full-width chat cards above */
-    padding: 10px 0 0;
+    padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--border-sidebar);
 
     .new-chat-btn {

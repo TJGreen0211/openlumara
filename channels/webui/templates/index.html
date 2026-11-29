@@ -31,7 +31,7 @@
 <html data-user-username="{{ request.session.get('username', '') }}" data-user-role="{{ request.session.get('role', 'user') }}" data-csrf-token="{{ request.session.get('_csrf', '') }}" data-login-enabled="{{ 'true' if config.get('require_login') else 'false' }}">
     <head>
         <title>{{ config.get('title') }}</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
         <link rel="manifest" href="/manifest.json" />
 
         <!-- 
@@ -78,16 +78,21 @@
             browsers fire resize when the on-screen keyboard or URL bar shows,
             which would otherwise close the sidebar mid-typing
         -->
-        <div id="main" x-data="{}" @resize.window="
+        <div id="main" x-data="{}"
+             @keydown.escape.window="if ($store.ui.isMobile && $store.ui.showSidebar && !$store.ui.currentModal) { $store.ui.closeSidebar() }"
+             @resize.window="
             $store.ui.windowWidth = window.innerWidth;
             const wasMobile = $store.ui.isMobile;
             $store.ui.isMobile = window.innerWidth <= 768;
 
             if ($store.ui.isMobile !== wasMobile) {
                 $store.ui.showSidebar = !$store.ui.isMobile;
+                $store.ui._navDepth = 0;
             }
         ">
             <section id="main-wrapper">
+                <div class="sidebar-backdrop" x-show="$store.ui.isMobile && $store.ui.showSidebar" x-cloak
+                     @click="$store.ui.closeSidebar()" aria-hidden="true"></div>
                 {% if login_enabled and not config.get('enable_chat_header') %}
                     <button class="minimal-logout" type="button" title="Log out" aria-label="Log out"
                             onclick="if (confirm('Log out?')) window.location.href='/logout'">
@@ -103,9 +108,6 @@
                         x-transition:leave="transition ease-in duration-150"
                         x-transition:leave-end="-translate-x-full"
                     >
-                        <!-- 
-                        @click.away="$store.ui.showSidebar = false"
-                        -->
                         {% include 'sidebar.html' %}
                     </section>
                 {% endif %}
