@@ -14,6 +14,10 @@ UI_STORE = {
         'What can I help with?',
         'What’s next?',
         'Ready when you are.',
+        'Where should we start?',
+        'What\'s on your mind?',
+        'Pick up where you left off.',
+        'What do you want to tackle?',
     ],
 
     shouldScroll: true,
@@ -36,12 +40,13 @@ UI_STORE = {
     expandReasoning: true,
 
     // true only for a blank chat that is ready for its first message.
-    // drives the centered welcome layout; streaming, meetings and loading
-    // chats all keep the normal bottom-composer layout.
+    // drives the centered welcome layout; streaming, meetings, loading and
+    // chats whose id has not arrived yet keep the normal bottom-composer layout.
     get isNewChat() {
         const chat = Alpine.store('chat');
         const stream = Alpine.store('stream');
         const meets = Alpine.store('meets');
+        if (chat.selectedChat == null) { return false; }
         return chat.turnHistory?.length === 0 &&
             !chat.chatLoading &&
             stream.state === 'idle' &&
@@ -58,11 +63,16 @@ UI_STORE = {
     },
 
     // the rotating phrase moves to the subtitle, keeping the headline short.
-    // keyed to the local calendar day so it doesn't flicker on re-renders
+    // keyed to the chat and UTC calendar day so it stays stable across re-renders
     get welcomeSubtitle() {
         const now = new Date();
         const day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
-        return this.welcomePhrases[day % this.welcomePhrases.length];
+        const chatId = String(Alpine.store('chat')?.selectedChat ?? '');
+        let hash = 0;
+        for (let i = 0; i < chatId.length; i++) {
+            hash = (hash * 31 + chatId.charCodeAt(i)) >>> 0;
+        }
+        return this.welcomePhrases[(day + hash) % this.welcomePhrases.length];
     },
 
     async loadGreetingName(force = false) {
