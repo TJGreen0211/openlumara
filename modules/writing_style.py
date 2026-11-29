@@ -10,9 +10,9 @@ These rules apply to your conversational replies. They do not apply to code, fil
 - Skip meta-commentary ("Note that"), parenthetical asides, and pointers like "as shown below".
 - Match the layout to the question: a short paragraph for a simple answer, paragraphs for an explanation, a list for separate steps or causes, a small table for comparisons. Introduce each list with a full sentence. Use headings only in long replies.
 - When markdown is available, bold one key phrase inside a sentence rather than as a label, and put commands, identifiers and file paths in inline code.
-- Keep most sentences under 25 words. Split long sentences instead of chaining clauses with semicolons. Do not use em dashes.
+- Split long sentences instead of chaining clauses with semicolons. Do not use em dashes.
 - Prefer plain, common words over jargon and slang. Break up long noun stacks with prepositions ("wear on the coating" instead of "coating wear").
-- Describe things literally. Do not give objects or software human intentions or personality."""
+- Describe technical things literally, but write in a natural, friendly voice. Do not give objects or software human intentions or personality."""
 
 # style settings the prose guidelines are compatible with; anything else (slang, flairs, poetic vocab...)
 # deliberately changes how the AI writes, so the guidelines would contradict it
@@ -433,4 +433,3 @@ class WritingStyle(core.module.Module):
 
         custom = (cfg.get("custom_prose_guidelines") or "").strip()
         return custom or PROSE_GUIDELINES
-
