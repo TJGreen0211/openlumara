@@ -18,7 +18,7 @@
             min-width: 0;
             display: flex;
             align-items: flex-end;
-            gap: 4px;
+            gap: 6px;
             padding: 0 6px;
             background: var(--bg-input);
             border: 1px solid var(--border-color);
@@ -110,9 +110,10 @@
         }
 
         #send, #stop {
-            padding: 0 24px;
-            height: 48px;
-            border-radius: var(--radius-lg);
+            width: 44px;
+            height: 44px;
+            padding: 0;
+            border-radius: 50%;
             font-size: var(--text-md);
             font-weight: 600;
             cursor: pointer;
@@ -164,6 +165,16 @@
                 cursor: default;
                 transform: none;
             }
+
+            .send-text {
+                display: none;
+            }
+
+            .send-arrow {
+                display: block;
+                width: 18px;
+                height: 18px;
+            }
         }
 
         #stop {
@@ -173,16 +184,18 @@
 
             &:hover {
                 background: var(--button-stop-hover);
-                box-shadow: 0 0 15px var(--button-stop-glow);
-                border-color: var(--accent);
-                transform: translateY(-2px);
+                box-shadow: 0 4px 14px color-mix(in srgb, var(--error) 35%, transparent);
+                border-color: var(--error);
             }
 
             .stop-text {
+                display: none;
+            }
+
+            .stop-icon {
                 display: block;
-                font-size: var(--text-md);
-                font-weight: 600;
-                line-height: 1;
+                width: 18px;
+                height: 18px;
             }
         }
 

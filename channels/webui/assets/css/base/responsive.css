@@ -171,8 +171,10 @@
     }
 
     #send, #stop {
-        height: 44px;
-        padding: 0 16px;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border-radius: 50%;
         font-size: var(--text-sm);
     }
 

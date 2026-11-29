@@ -107,38 +107,21 @@
         margin-left: auto;
     }
 
-    #input #send {
-        width: 34px;
-        height: 34px;
+    #input #send, #input #stop {
+        width: 36px;
+        height: 36px;
         padding: 0;
         border-radius: 50%;
-        color: var(--welcome-accent);
-        border-color: color-mix(in srgb, var(--welcome-accent) 35%, var(--border-color));
-    }
 
-    #input #send .send-text {
-        display: none;
-    }
-
-    #input #send .send-arrow {
-        display: block;
-        width: 16px;
-        height: 16px;
-    }
-
-    #input #stop {
-        height: 34px;
-        padding: 0 12px;
-        border-radius: 11px;
+        .send-arrow, .stop-icon {
+            width: 16px;
+            height: 16px;
+        }
     }
 
     #input #token-usage-bar {
         display: none;
     }
-}
-
-#send .send-arrow {
-    display: none;
 }
 
 .welcome {

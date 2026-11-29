@@ -3,10 +3,11 @@
   position: relative;
   display: flex;
   flex-shrink: 0;
+  align-self: center;
 }
 
-/* progress border drawn over the button's own border, which acts as the track.
-   starts at the top-left corner and runs clockwise; amber from 75%, red from 90% */
+/* progress ring drawn just inside the button's own border, which acts as the
+   track. starts at 12 o'clock and runs clockwise; amber from 75%, red from 90% */
 #token-usage-bar {
   position: absolute;
   inset: 0;
@@ -19,11 +20,6 @@
   }
 
   .fill {
-    x: 1px;
-    y: 1px;
-    width: calc(100% - 2px);
-    height: calc(100% - 2px);
-    rx: var(--radius-lg);
     fill: none;
     stroke: var(--text-secondary);
     stroke-width: 2;
@@ -43,10 +39,40 @@
     animation: tokenRingPulse 1.6s ease-in-out infinite;
   }
 
+  /* threshold-only chip: the ring stays quiet until context usage matters */
+  .usage-chip {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+    padding: 4px 8px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-full);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  &.caution .usage-chip {
+    color: #f59e0b;
+    background: color-mix(in srgb, #f59e0b 8%, var(--bg-secondary));
+    border-color: color-mix(in srgb, #f59e0b 35%, var(--border-color));
+  }
+
+  &.danger .usage-chip {
+    color: var(--error, #ef4444);
+    background: color-mix(in srgb, var(--error, #ef4444) 8%, var(--bg-secondary));
+    border-color: color-mix(in srgb, var(--error, #ef4444) 35%, var(--border-color));
+  }
+
   /* exact numbers when hovering the button */
   .tip {
     position: absolute;
-    bottom: calc(100% + 8px);
+    /* clear the threshold chip when it is visible */
+    bottom: calc(100% + 40px);
     right: 0;
     padding: 5px 10px;
     background: var(--bg-secondary);

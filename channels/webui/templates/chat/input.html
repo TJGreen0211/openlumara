@@ -1,11 +1,42 @@
 {% from 'chat/meet_attendees.html' import people_button, attendee_field %}
 {% set assistant_title = config.get('title') or 'the assistant' %}
-<!-- the composer: one rounded box holding attach, the text field and mic -->
+<!-- the composer: one rounded box holding attach, mic, the text field and send -->
 <div class="composer">
 <button id="upload" @click="$refs['file-input'].click()" title="Attach files or paste images (Ctrl+V)" aria-label="Attach files or paste images (Ctrl+V)" :disabled="$store.stream.state != 'idle'">
     {% include 'svg/paperclip.svg' %}
 </button>
 <input type="file" id="file-input" x-ref="file-input" @change="$store.upload.addFile($event)" x-show="false" x-cloak aria-hidden="true" multiple>
+
+<button id="voice-record"
+    aria-label="Voice input"
+    :title="$store.meets.active ? 'Mic in use by the active meeting' : ($store.voice.error || ($store.voice.recording ? 'Click to stop recording' : ($store.voice.transcribing ? 'Transcribing...' : 'Click to start voice input')))"
+    :disabled="$store.stream.state != 'idle' || $store.voice.transcribing || $store.meets.active"
+    :class="{
+        'recording': $store.voice.recording && !$store.meets.active,
+        'loading': $store.voice.transcribing,
+        'meeting-locked': $store.meets.active
+    }"
+    x-show="$store.stream.state === 'idle' && $store.settings.settings?.api?.voice_enabled && !$store.voice.isIphone()"
+    @click="await $store.chat.transcribeVoice()">
+    <svg x-show="(!$store.voice.recording && !$store.voice.transcribing) || $store.meets.active"
+        xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+        <line x1="12" y1="19" x2="12" y2="23"/>
+        <line x1="8" y1="23" x2="16" y2="23"/>
+    </svg>
+    <svg x-show="$store.voice.recording && !$store.meets.active"
+        xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24">
+        <rect x="6" y="6" width="12" height="12" rx="2"/>
+    </svg>
+    <svg x-show="$store.voice.transcribing" class="spin-icon"
+        xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+        stroke-width="2">
+        <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
+        <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
+    </svg>
+</button>
 
 <div id="input-wrapper">
 <textarea 
@@ -39,38 +70,6 @@
 ></textarea>
 </div>
 
-<button id="voice-record"
-    aria-label="Voice input"
-    :title="$store.meets.active ? 'Mic in use by the active meeting' : ($store.voice.error || ($store.voice.recording ? 'Click to stop recording' : ($store.voice.transcribing ? 'Transcribing...' : 'Click to start voice input')))"
-    :disabled="$store.stream.state != 'idle' || $store.voice.transcribing || $store.meets.active"
-    :class="{
-        'recording': $store.voice.recording && !$store.meets.active,
-        'loading': $store.voice.transcribing,
-        'meeting-locked': $store.meets.active
-    }"
-    x-show="$store.stream.state === 'idle' && $store.settings.settings?.api?.voice_enabled && !$store.voice.isIphone()"
-    @click="await $store.chat.transcribeVoice()">
-    <svg x-show="(!$store.voice.recording && !$store.voice.transcribing) || $store.meets.active"
-        xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-        <line x1="12" y1="19" x2="12" y2="23"/>
-        <line x1="8" y1="23" x2="16" y2="23"/>
-    </svg>
-    <svg x-show="$store.voice.recording && !$store.meets.active"
-        xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24">
-        <rect x="6" y="6" width="12" height="12" rx="2"/>
-    </svg>
-    <svg x-show="$store.voice.transcribing" class="spin-icon"
-        xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-        stroke-width="2">
-        <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
-        <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/>
-    </svg>
-</button>
-</div>
-
 <!-- send/stop share one slot; the context usage is drawn as that slot's border -->
 <div id="send-wrap">
 <button id="send" aria-label="Send message"
@@ -100,6 +99,9 @@ await simpleSocketSend({
 })
 ">
     <span class="stop-text">Stop</span>
+    <svg class="stop-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+    </svg>
     <!--
     TODO: add typewriter back into the webui
     <span class="streaming-icon">
@@ -125,6 +127,7 @@ await simpleSocketSend({
 </button>
 
 {% include 'chat/token_bar.html' %}
+</div>
 </div>
 
 <!-- jump back down: shown while the user has scrolled up away from the newest
