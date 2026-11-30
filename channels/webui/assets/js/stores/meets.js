@@ -38,6 +38,7 @@ const MEETS_STORE = {
     diarized: false,              // segments came from the diarized recording (they carry .speaker)
     attendees: "",                // who's in the meeting, as typed (comma-separated); saved per meeting room
     attendeesOpen: false,         // the attendee field is expanded
+    saveFailed: false,            // a recording fragment could not be saved to IndexedDB (quota?)
 
     // --- private -------------------------------------------------------
     _rec: null,                   // the MediaRecorder (re-created on resume)
@@ -51,7 +52,9 @@ const MEETS_STORE = {
     _upload: null,                // promise chain: recorder chunks are sent strictly in order
     _partSeq: {},                 // part -> number of the last piece queued (pieces are numbered from 0)
     _stream: null,                // the shared MediaStream
+    _displayStream: null,         // the original getDisplayMedia stream (its video track too); stopped on teardown
     _source: null,                // "screen" | "mic" - where _stream came from (auto-picked)
+    _pauseBusy: false,            // a pause / resume is in flight (serialises rapid clicks)
     _stopping: false,             // latch while stopMeeting runs (onended re-entrancy guard)
     _wakeLock: null,              // the WakeLockSentinel (best effort)
     _wakeHandler: null,           // visibilitychange listener (re-request wake lock)
@@ -71,6 +74,8 @@ const MEETS_STORE = {
     // (3 = the dictation default, so the slider's midpoint matches plain dictation)
     SENS: [0, 0.012, 0.008, 0.006, 0.0035, 0.002],
     MEETINGS_CATEGORY: "Meetings",
+    // saved meeting recordings kept in IndexedDB (older ones are pruned when a meeting starts)
+    KEEP_RECORDINGS: 5,
     // meeting-notes instructions, sent after the transcript. built by _notesInstructions():
     // the speaker paragraph depends on whether the transcript is labelled by voice
     NOTES_SPEAKERS_LABELLED: [
@@ -152,6 +157,11 @@ const MEETS_STORE = {
         return this.attendeeList().length;
     },
 
+    // which audio source the meeting records (shown in the meeting bar)
+    get sourceLabel() {
+        return this._source === "screen" ? "Tab audio" : "Mic";
+    },
+
     get lastSegmentText() {
         const s = this.segments[this.segments.length - 1];
         return s ? s.text : "";
@@ -195,8 +205,19 @@ const MEETS_STORE = {
         }
         this._errTimer = setTimeout(() => {
             // only clear if we're still showing the same transient error
-            this.error = null;
+            if (this.error === msg) {
+                this.error = null;
+            }
+            this._errTimer = null;
         }, 12000);
+    },
+
+    clearError() {
+        this.error = null;
+        if (this._errTimer) {
+            clearTimeout(this._errTimer);
+            this._errTimer = null;
+        }
     },
 
     /* ------------------------ id / locks ----------------------------- */
@@ -287,7 +308,18 @@ const MEETS_STORE = {
                 blob: e.data,
                 codec: this._mime,
                 title: this.title
-            }).catch((err) => console.warn("meeting audio save failed", err));
+            }).catch((err) => {
+                console.warn("meeting audio save failed", err);
+                // surface it once per meeting: the live transcript still works, but the
+                // saved recording (download / speaker labelling fallback) will be incomplete
+                if (!this.saveFailed) {
+                    this.saveFailed = true;
+                    const quota = err && err.name === "QuotaExceededError";
+                    this.setError(quota
+                        ? "Browser storage is full: the meeting audio can't be saved locally. The transcript continues."
+                        : `The meeting audio couldn't be saved locally (${(err && err.message) || err}). The transcript continues.`);
+                }
+            });
             this._queueUpload(e.data, part);
         }
     },
@@ -429,6 +461,8 @@ const MEETS_STORE = {
             return;
         }
         this.tick += 1;
+        // keep the cross-tab lock fresh: other tabs treat a lock older than 5 min as stale
+        this._setLock();
         this._elapsedCache = Alpine.store("voice").meetingElapsedSec() || 0;
         this._checkDivergence();
     },
@@ -460,9 +494,10 @@ const MEETS_STORE = {
     /* ------------------------ audio source --------------------------- */
     // auto-pick the meeting's audio source: getDisplayMedia audio first (the
     // meeting is usually in another tab or app - that capture is cleaner than
-    // the room mic), then the mic. cancelled pickers and browsers/platforms
-    // without display-capture audio (iOS Safari, Win10 Chrome, ...) degrade to
-    // the mic silently, so the button always does something. the mic runs
+    // the room mic), then the mic. browsers/platforms without display capture or
+    // without display-capture audio (iOS Safari, Firefox, Win10 Chrome, a share
+    // without "share audio" ticked, ...) degrade to the mic, so the button always
+    // does something; a cancelled picker cancels the meeting. the mic runs
     // room-friendly constraints: echo cancellation + noise suppression are
     // tuned for solo dictation and can eat far-end speakers in a conference
     // room; raw audio goes straight to whisper, and the sensitivity slider
@@ -472,18 +507,41 @@ const MEETS_STORE = {
         if (typeof md.getDisplayMedia === "function") {
             let sys = null;
             try {
+                // browsers reject video: false with a TypeError, so video is requested
+                // and its track stopped right away (only the audio is used)
                 sys = await md.getDisplayMedia({
-                    audio: true, video: false, selfBrowserSurface: "exclude"
+                    video: true, audio: true, selfBrowserSurface: "exclude", systemAudio: "include"
                 });
             } catch (err) {
-                sys = null;   // picker cancelled (or the OS refused) -> mic fallback
+                // the user cancelling the share picker cancels the meeting. a refusal
+                // by the OS or a policy (macOS Screen Recording permission, managed
+                // browsers, embedded frames; Chrome says "... by system") is not the
+                // user's choice: fall back to the mic like an unsupported browser
+                const msg = String(err?.message || "");
+                const userCancelled = err?.name === "NotAllowedError" && !/system|policy/i.test(msg);
+                if (userCancelled) {
+                    this.setError("Meeting not started: screen / tab sharing was cancelled.");
+                    return null;
+                }
+                if (err?.name === "NotAllowedError" || err?.name === "SecurityError") {
+                    this.setError("Screen / tab audio capture isn't allowed here, "
+                        + "so the meeting records the microphone instead.");
+                }
+                sys = null;   // display capture unavailable here -> mic fallback
             }
             if (sys) {
-                if (sys.getAudioTracks().length) {
-                    return { stream: sys, source: "screen" };
+                const audio = sys.getAudioTracks();
+                if (audio.length) {
+                    // the video track is never used: stop it now. downstream (voice
+                    // pipeline, recorder) gets an audio-only stream; the original is
+                    // kept so every one of its tracks is stopped on teardown
+                    try { sys.getVideoTracks().forEach((t) => t.stop()); } catch (e) {}
+                    return { stream: new MediaStream(audio), source: "screen", display: sys };
                 }
-                // capture succeeded but the OS gave no audio -> release and use the mic
+                // capture succeeded but carries no audio -> release it and use the mic
                 try { sys.getTracks().forEach((t) => t.stop()); } catch (e) {}
+                this.setError("The shared screen / tab had no audio (tick \"Share audio\" in the picker), "
+                    + "so the meeting records the microphone instead.");
             }
         }
         try {
@@ -528,7 +586,7 @@ const MEETS_STORE = {
             this.setError("Voice input is not supported in this browser.");
             return;
         }
-        if (voice.recording) {
+        if (voice.recording || voice._starting || voice.transcribing) {
             this.setError("The microphone is already in use.");
             return;
         }
@@ -580,11 +638,13 @@ const MEETS_STORE = {
         const acq = await this._acquireMeetingStream();
         if (!acq) {
             this._clearLock();
+            voice._dropPrimedAudio();
             return;
         }
         const stream = acq.stream;
         this._source = acq.source;
         this._stream = stream;
+        this._displayStream = acq.display || null;
 
         // display capture can be ended mid-meeting from the browser chrome -
         // without this the meeting would sit "active" on a dead stream, so stop
@@ -604,8 +664,14 @@ const MEETS_STORE = {
             });
         }
 
+        // retention: drop all but the most recent recordings before this one starts
+        // saving (not awaited; a failed prune just leaves the old recordings)
+        RecordingStore.pruneMeetings(this.KEEP_RECORDINGS - 1)
+            .catch((err) => console.warn("could not prune old meeting recordings", err));
+
         // reset per-meeting state + fresh id
         this.meetingId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : "m" + Date.now() + Math.random();
+        this.saveFailed = false;
         this.chatId = null;
         this.segments = [];
         this.gaps = [];
@@ -735,30 +801,42 @@ const MEETS_STORE = {
         Alpine.store("voice").meetingVadAbsMin = this.SENS[n];
     },
 
+    // pause / resume are serialised by _pauseBusy: a resume clicked while the pause is
+    // still flushing the recorder would otherwise open a second recorder (or vice versa)
     async pause() {
-        if (!this.active || this.paused) {
+        if (!this.active || this.paused || this._pauseBusy) {
             return;
         }
-        const voice = Alpine.store("voice");
-        this.paused = true;
-        this._pausedAtWall = Date.now();
-        try { await voice.pauseCapture(); } catch (e) {}
-        // the recorder can't be resumed, only stopped - flush its final chunk to IDB
-        await this._stopRecorder();
+        this._pauseBusy = true;
+        try {
+            const voice = Alpine.store("voice");
+            this.paused = true;
+            this._pausedAtWall = Date.now();
+            try { await voice.pauseCapture(); } catch (e) {}
+            // the recorder can't be resumed, only stopped - flush its final chunk to IDB
+            await this._stopRecorder();
+        } finally {
+            this._pauseBusy = false;
+        }
     },
 
     async resume() {
-        if (!this.active || !this.paused) {
+        if (!this.active || !this.paused || this._pauseBusy) {
             return;
         }
-        const voice = Alpine.store("voice");
-        // reopen the recorder on the (still alive) shared stream before resuming audio
-        this._makeRecorder();
-        try { await voice.resumeCapture(); } catch (e) {}
-        const elapsed = Date.now() - this._pausedAtWall;
-        this._pausedWallMs += elapsed;
-        this.markers.push({ tsSec: voice.meetingElapsedSec(), durSec: elapsed / 1000, kind: "pause" });
-        this.paused = false;
+        this._pauseBusy = true;
+        try {
+            const voice = Alpine.store("voice");
+            // reopen the recorder on the (still alive) shared stream before resuming audio
+            this._makeRecorder();
+            try { await voice.resumeCapture(); } catch (e) {}
+            const elapsed = Date.now() - this._pausedAtWall;
+            this._pausedWallMs += elapsed;
+            this.markers.push({ tsSec: voice.meetingElapsedSec(), durSec: elapsed / 1000, kind: "pause" });
+            this.paused = false;
+        } finally {
+            this._pauseBusy = false;
+        }
     },
 
     async stopMeeting() {
@@ -787,10 +865,7 @@ const MEETS_STORE = {
 
             this._releaseWakeLock();
             this._clearLock();
-            if (this._stream) {
-                try { this._stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
-                this._stream = null;
-            }
+            this._releaseStreams();
             this.durationSec = Math.round(voice.meetingElapsedSec());
 
             // 3. optionally replace the live transcript with a speaker-labelled one
@@ -802,6 +877,8 @@ const MEETS_STORE = {
             this.setError(`Failed to finish the meeting: ${err.message || err}`);
             throw err;
         } finally {
+            // a failure mid-stop must not leave the capture (and its browser indicator) running
+            this._releaseStreams();
             this._stopping = false;
             this.stopping = false;
         }
@@ -1146,13 +1223,10 @@ const MEETS_STORE = {
         this._stopWatchers();
         this._releaseWakeLock();
         this._stopRecorder();
-        if (this._stream) {
-            try { this._stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
-            this._stream = null;
-        }
+        this._releaseStreams();
         this._discardSession();
         if (this.meetingId) {
-            try { RecordingStore.deleteMeeting(this.meetingId); } catch (e) {}
+            RecordingStore.deleteMeeting(this.meetingId).catch(() => {});
             this.meetingId = null;
         }
         const voice = Alpine.store("voice");
@@ -1160,7 +1234,21 @@ const MEETS_STORE = {
         this.stopping = false;
         voice.onSegmentCommitted = null;
         voice.onGap = null;
+        // the AudioContext primed in the start tap is never used when the start fails
+        voice._dropPrimedAudio();
         this._clearLock();
+    },
+
+    // stops every track of the meeting's audio stream and, for tab / screen audio,
+    // of the original display-capture stream it was taken from
+    _releaseStreams() {
+        for (const s of [this._stream, this._displayStream]) {
+            if (s) {
+                try { s.getTracks().forEach((t) => t.stop()); } catch (e) {}
+            }
+        }
+        this._stream = null;
+        this._displayStream = null;
     },
 
     _fmtStamp() {
@@ -1194,5 +1282,16 @@ const MEETS_STORE = {
         } catch (e) {}
     };
     window.addEventListener("pagehide", clearOwned);
-    window.addEventListener("beforeunload", clearOwned);
+    window.addEventListener("beforeunload", (e) => {
+        // leaving mid-meeting loses the in-memory transcript: ask first. if the
+        // user stays, the lock must stay owned by this tab; pagehide clears it
+        // only when navigation actually proceeds
+        let meets = null;
+        try { meets = Alpine.store("meets"); } catch (err) {}
+        meets = meets || MEETS_STORE;
+        if (meets && (meets.active || meets.stopping)) {
+            e.preventDefault();
+            e.returnValue = "";
+        }
+    });
 })();

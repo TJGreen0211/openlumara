@@ -132,6 +132,16 @@ SETTINGS_STORE = {
     },
 
     async saveSettings() {
+        // localStorage-only preference: persist it whether or not the server save runs
+        localStorage.setItem('expandReasoning', Alpine.store('ui').expandReasoning);
+
+        // Only POST when something in the modal actually changed. The payload is the
+        // whole config as loaded when the modal opened, so an unconditional save would
+        // revert changes made meanwhile via /config set, /module enable, other tabs, etc.
+        if (!this.hasChanges && this.changedModuleSettings.size === 0) {
+            return true;
+        }
+
         this.loading = true;
         this.error = null;
 
@@ -142,6 +152,9 @@ SETTINGS_STORE = {
             backendData.changed_modules = Array.from(this.changedModuleSettings);
 
             await simpleApiPost('/api/settings/save', backendData);
+            // request-only metadata, not config
+            delete backendData.changed_modules;
+            delete backendData.replace_paths;
 
             // restart server if enabled modules/channels changed
             // (optional chaining: non-admin categories like channels are filtered out of the structure)
@@ -158,7 +171,7 @@ SETTINGS_STORE = {
                 this.changedModuleSettings.clear();
 
                 await Alpine.store('system').restart("Restarting the server to apply your changes..");
-                return;
+                return true;
             }
 
             // Reconnect API if API settings changed
@@ -178,16 +191,14 @@ SETTINGS_STORE = {
             this.settings = backendData;
             this.originalCategories = JSON.parse(JSON.stringify(this.categories));
 
+            this.changedModuleSettings.clear();
+
             // re-fetch system prompt
             this.systemPrompt = await simpleApiFetch("/api/chat/prompt");
-
-            // handle localstorage settings
-            const ui = Alpine.store('ui');
-            localStorage.setItem('expandReasoning', ui.expandReasoning);
-
-            this.changedModuleSettings.clear();
+            return true;
         } catch (err) {
             this.error = err.message || 'Failed to save settings';
+            return false;
         } finally {
             this.loading = false;
         }

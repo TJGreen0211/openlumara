@@ -11,16 +11,18 @@
 const RecordingStore = {
     DB_NAME: "openlumara-meetings",
     STORE: "recordings",
-    VERSION: 1,
+    VERSION: 2,
 
     _dbPromise: null,
 
-    // lazy single open; cached so repeated fragment saves reuse the connection
+    // lazy single open; cached so repeated fragment saves reuse the connection. a
+    // failed open is not cached (the next call tries again), and a connection that
+    // closes or is asked to make way for a newer version is dropped and reopened
     _open() {
         if (this._dbPromise) {
             return this._dbPromise;
         }
-        this._dbPromise = new Promise((resolve, reject) => {
+        const opening = new Promise((resolve, reject) => {
             if (typeof indexedDB === "undefined") {
                 reject(new Error("IndexedDB is not available in this browser."));
                 return;
@@ -28,23 +30,53 @@ const RecordingStore = {
             const req = indexedDB.open(this.DB_NAME, this.VERSION);
             req.onupgradeneeded = (e) => {
                 const db = e.target.result;
-                if (!db.objectStoreNames.contains(this.STORE)) {
-                    db.createObjectStore(this.STORE, { keyPath: "id" });
+                const store = db.objectStoreNames.contains(this.STORE)
+                    ? e.target.transaction.objectStore(this.STORE)
+                    : db.createObjectStore(this.STORE, { keyPath: "id" });
+                // key cursors on this index let retention find old recordings
+                // without deserializing their audio fragments
+                if (!store.indexNames.contains("lastSavedAt")) {
+                    store.createIndex("lastSavedAt", "lastSavedAt");
                 }
             };
-            req.onsuccess = (e) => resolve(e.target.result);
+            req.onsuccess = (e) => {
+                const db = e.target.result;
+                const drop = () => {
+                    if (this._dbPromise === opening) {
+                        this._dbPromise = null;
+                    }
+                };
+                db.onversionchange = () => {
+                    try { db.close(); } catch (err) {}
+                    drop();
+                };
+                db.onclose = drop;
+                resolve(db);
+            };
             req.onerror = (e) => reject(e.target.error || new Error("failed to open meeting db"));
-            req.onblocked = () => reject(new Error("opening the meeting db was blocked"));
+            // blocked = another tab holds an older version open; the open completes
+            // (onsuccess) once that tab closes it, so just keep waiting
+            req.onblocked = () => console.warn("opening the meeting db is waiting for another tab");
         });
-        return this._dbPromise;
+        this._dbPromise = opening;
+        opening.catch(() => {
+            if (this._dbPromise === opening) {
+                this._dbPromise = null;
+            }
+        });
+        return opening;
     },
 
-    // upsert the meeting's record and append one fragment, preserving order
+    // upsert the meeting's record and append one fragment, preserving order. resolves
+    // once the transaction commits, so a quota failure at commit time rejects too
     async saveFragment(meetingId, frag) {
         const db = await this._open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction([this.STORE], "readwrite");
             const store = tx.objectStore(this.STORE);
+            let saved = null;
+            tx.oncomplete = () => resolve(saved);
+            tx.onabort = () => reject(tx.error || new Error("saving the meeting audio was aborted"));
             const getReq = store.get(meetingId);
             getReq.onsuccess = (e) => {
                 const rec = e.target.result || { id: meetingId, fragments: [], createdAt: Date.now() };
@@ -55,11 +87,37 @@ const RecordingStore = {
                     rec.fragments = [];
                 }
                 rec.fragments.push(frag);
-                const putReq = store.put(rec);
-                putReq.onsuccess = () => resolve(rec);
-                putReq.onerror = () => reject(putReq.error);
+                store.put(rec).onsuccess = () => {
+                    saved = rec;
+                };
             };
-            getReq.onerror = () => reject(getReq.error);
+        });
+    },
+
+    // retention: keeps the `keep` most recently saved meetings and deletes the rest
+    async pruneMeetings(keep) {
+        const db = await this._open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([this.STORE], "readwrite");
+            const store = tx.objectStore(this.STORE);
+            let removed = 0;
+            const cutoff = Math.max(0, keep);
+            tx.oncomplete = () => resolve(removed);
+            tx.onabort = () => reject(tx.error || new Error("pruning meeting recordings was aborted"));
+            // newest first; a key cursor returns primary keys only, never blobs
+            const req = store.index("lastSavedAt").openKeyCursor(null, "prev");
+            let seen = 0;
+            req.onsuccess = () => {
+                const cursor = req.result;
+                if (cursor) {
+                    seen++;
+                    if (seen > cutoff) {
+                        store.delete(cursor.primaryKey);
+                        removed++;
+                    }
+                    cursor.continue();
+                }
+            };
         });
     },
 

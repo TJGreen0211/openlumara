@@ -498,13 +498,20 @@ class Chat:
     # ----------------
     # Data Retrieval
     # ----------------
-    async def export(self):
-        """exports the current chat to a file"""
+    async def export(self, chat_id=None):
+        """exports a chat (by id, or the current one) as human-readable text"""
 
-        if self.current is None:
-            raise Exception("No chat is currently loaded!")
+        if chat_id:
+            # by id: Chat.current may belong to a background run in another chat
+            messages = await self.get_messages(chat_id)
+            if messages is None:
+                raise Exception(f"Chat '{chat_id}' not found")
+        else:
+            if self.current is None:
+                raise Exception("No chat is currently loaded!")
+            messages = self.messages
 
-        turns = await self.channel.turncollector.group_history(await self.messages.get())
+        turns = await self.channel.turncollector.group_history(await messages.get())
 
         turn_export = []
         for turn in turns:

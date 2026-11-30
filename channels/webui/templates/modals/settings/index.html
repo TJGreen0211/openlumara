@@ -29,7 +29,9 @@
                         <template x-if="mobile && !activeCategory">
                             <div class="mobile-category-list">
                                 <template x-for="[cat, data] in $store.settings.sortedCategories" :key="cat">
-                                    <button @click="activeCategory = cat" class="mobile-category-btn">
+                                    <!-- switchCategory, not a bare assignment: it saves and
+                                         fetches the model list for the Model category -->
+                                    <button @click="await switchCategory(cat)" class="mobile-category-btn">
                                         <span x-text="data.title"></span>
                                     </button>
                                 </template>

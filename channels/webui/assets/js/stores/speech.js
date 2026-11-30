@@ -21,6 +21,7 @@
  */
 const SPEECH_STORE = {
     playingKey: null,        // what is being read: a turn index, or null
+    playingChat: null,       // the chat that turn index belongs to
     loading: false,          // waiting for the first piece's audio
     error: null,
 
@@ -29,15 +30,43 @@ const SPEECH_STORE = {
     _cursor: 0,              // audio-clock time where the next block starts
     _begun: false,           // this reading has scheduled audio (so running dry is a stall)
     _reader: null,           // the stream being read (cancelled by stop())
+    _abort: null,            // AbortController of the reading in progress (aborted by stopPlayback)
     _gen: 0,                 // bumps on every start/stop; stale loops check it and bail
     _autoRuns: {},           // run id -> { chatId, turnsAtSend } for dictated sends
     _autoQueue: [],          // completed runs whose chat was not visible yet
 
     init() {
-        // a reply whose chat is not visible waits here until that chat is shown
+        let shownChat;
+        // a reply whose chat is not visible waits here until that chat is shown (and
+        // until no recording is running, so the reply isn't recorded); switching chats
+        // stops a reply being read from the chat left behind
         Alpine.effect(() => {
-            this._flushAutoQueue(Alpine.store("chat").selectedChat);
+            const chatId = Alpine.store("chat").selectedChat;
+            const capturing = this._capturing();
+            if (shownChat !== undefined && chatId !== shownChat) {
+                // outside the effect, so stopPlayback's reads don't become its dependencies
+                setTimeout(() => {
+                    if (this.playingKey !== null && this.playingChat !== Alpine.store("chat").selectedChat) {
+                        this.stopPlayback();
+                    }
+                }, 0);
+            }
+            shownChat = chatId;
+            if (!capturing) {
+                this._flushAutoQueue(chatId);
+            }
         });
+    },
+
+    // a dictation or meeting is recording: reading aloud now would end up in it
+    _capturing() {
+        try {
+            const voice = Alpine.store("voice");
+            const meets = Alpine.store("meets");
+            return !!((voice && (voice.recording || voice._starting)) || (meets && (meets.active || meets._starting)));
+        } catch (err) {
+            return false;
+        }
     },
 
     /* --------------------------- settings ----------------------------- */
@@ -74,8 +103,9 @@ const SPEECH_STORE = {
         const pending = this._autoRuns[runId];
         if (!pending) { return; }
         delete this._autoRuns[runId];
-        // never read a reply over a different chat's conversation
-        if (chatId === Alpine.store("chat").selectedChat) {
+        // never read a reply over a different chat's conversation (or into a recording:
+        // the queue is flushed once the recording ends)
+        if (chatId === Alpine.store("chat").selectedChat && !this._capturing()) {
             setTimeout(() => this._speakLatestReply(pending), 400);
         } else {
             this._autoQueue.push(pending);
@@ -83,6 +113,9 @@ const SPEECH_STORE = {
     },
 
     _flushAutoQueue(chatId) {
+        if (this._capturing()) {
+            return;
+        }
         while (chatId) {
             const i = this._autoQueue.findIndex(entry => entry.chatId === chatId);
             if (i < 0) { return; }
@@ -108,14 +141,21 @@ const SPEECH_STORE = {
     },
 
     /* ----------------------------- playback ---------------------------- */
+    // turn indexes repeat across chats, so a key only matches in the chat it was read from
     isPlaying(key) {
-        return this.playingKey === key;
+        return this.playingKey === key && this.playingChat === Alpine.store("chat").selectedChat;
     },
 
     // the speaker button: read this reply, or stop it if it's the one playing
     toggleTurn(turnIndex) {
-        if (this.playingKey === turnIndex) {
-            this.stop();
+        if (this.isPlaying(turnIndex)) {
+            this.stopPlayback();
+            return;
+        }
+        if (this._capturing()) {
+            // speak() refuses while recording (the reply would end up in the
+            // recording); say so instead of the button silently doing nothing
+            Alpine.store("ui").notify("Read aloud is paused while recording. It works again once the recording stops.");
             return;
         }
         this.unlock();
@@ -129,14 +169,14 @@ const SPEECH_STORE = {
         const msg = turn && turn.messages && turn.messages[turn.messages.length - 1];
         const text = msg && typeof msg.content === "string" ? msg.content : "";
         if (text.trim()) {
-            this.speak(text, turnIndex);
+            this.speak(text, turnIndex, chatId);
         }
     },
 
     _speakLatestReply(entry) {
         const chat = Alpine.store("chat");
-        if (chat.selectedChat !== entry.chatId) {
-            // the user switched again before the delayed read fired
+        if (chat.selectedChat !== entry.chatId || this._capturing()) {
+            // the user switched again (or started recording) before the delayed read fired
             this._autoQueue.push(entry);
             return;
         }
@@ -155,10 +195,18 @@ const SPEECH_STORE = {
     // after playback runs dry mid-reply, this much audio is gathered before it resumes
     REBUFFER_SEC: 2.0,
 
-    async speak(text, key) {
-        this.stop();
+    async speak(text, key, chatId = Alpine.store("chat").selectedChat) {
+        // never play into a running dictation / meeting recording
+        if (this._capturing()) {
+            return;
+        }
+        // stopPlayback, not stop(): auto-reads queued for other chats must survive
+        this.stopPlayback();
         const gen = ++this._gen;
+        const abort = typeof AbortController === "function" ? new AbortController() : null;
+        this._abort = abort;
         this.playingKey = key;
+        this.playingChat = chatId;
         this.loading = true;
         this.error = null;
         const ctx = this.unlock();
@@ -174,7 +222,7 @@ const SPEECH_STORE = {
                 if (gen !== this._gen) {
                     return;
                 }
-                await this._streamPiece(piece, gen);
+                await this._streamPiece(piece, gen, abort ? abort.signal : undefined);
             }
             await this._drained(gen);
         } catch (err) {
@@ -185,18 +233,27 @@ const SPEECH_STORE = {
         } finally {
             if (gen === this._gen) {
                 this.playingKey = null;
+                this.playingChat = null;
                 this.loading = false;
                 this._reader = null;
+                this._abort = null;
             }
         }
     },
 
-    async _streamPiece(piece, gen) {
+    async _streamPiece(piece, gen, signal) {
         const resp = await fetch("/api/voice/speak", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: piece.text, language: piece.language })
+            body: JSON.stringify({ text: piece.text, language: piece.language }),
+            signal
         });
+        // stopped (or replaced by another reading) while the request was in flight:
+        // release the response instead of reading it into the new reading's state
+        if (gen !== this._gen) {
+            try { if (resp.body) { resp.body.cancel(); } } catch (e) {}
+            return;
+        }
         const type = resp.headers.get("content-type") || "";
         if (!resp.ok || type.indexOf("audio") === -1 || !resp.body) {
             let detail = `HTTP ${resp.status}`;
@@ -232,6 +289,7 @@ const SPEECH_STORE = {
             while (true) {
                 const { done, value } = await reader.read();
                 if (gen !== this._gen) {
+                    try { reader.cancel(); } catch (e) {}
                     return;
                 }
                 if (done) {
@@ -302,6 +360,10 @@ const SPEECH_STORE = {
     stopPlayback() {
         this._gen++;
         // stop downloading (which also frees the TTS server) and silence what's queued
+        if (this._abort) {
+            try { this._abort.abort(); } catch (e) {}
+            this._abort = null;
+        }
         if (this._reader) {
             try { this._reader.cancel(); } catch (e) {}
             this._reader = null;
@@ -313,6 +375,7 @@ const SPEECH_STORE = {
         this._cursor = 0;
         this._begun = false;
         this.playingKey = null;
+        this.playingChat = null;
         this.loading = false;
     }
 };

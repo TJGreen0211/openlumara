@@ -209,6 +209,35 @@ class AdminSaveTest(_SettingsTest):
         self.assertNotIn("api", _config_mod.config)
         self.assertEqual(_config_mod.config["core"]["data_folder"], "elsewhere")
 
+    async def test_replace_paths_drop_removed_dict_keys(self):
+        # the key/value editor: a removed/renamed key must not survive the deep merge
+        _config_mod.config["modules"]["settings"]["coder"]["aliases"] = {"a": "1", "old": "2"}
+        self._login("root")
+        self._save({
+            "modules": {"settings": {"coder": {"aliases": {"a": "1", "new": "2"}}}},
+            "replace_paths": [["modules", "settings", "coder", "aliases"]],
+        })
+        coder = _config_mod.config["modules"]["settings"]["coder"]
+        self.assertEqual(coder["aliases"], {"a": "1", "new": "2"})
+        self.assertEqual(coder["sandbox_paths"], ["coder"], "siblings are still merged")
+        self.assertNotIn("replace_paths", _config_mod.config)
+
+    async def test_replace_paths_apply_to_per_user_config(self):
+        _user_configs["root"] = {"api": {"custom_fields": {"x": "1", "y": "2"}, "url": "http://mine"}}
+        self._login("root")
+        self._save({
+            "api": {"custom_fields": {"x": "1"}},
+            "replace_paths": [["api", "custom_fields"], ["modules", "settings", "nope", "missing"]],
+        })
+        self.assertEqual(_user_configs["root"]["api"], {"custom_fields": {"x": "1"}, "url": "http://mine"})
+        self.assertNotIn("nope", _config_mod.config["modules"]["settings"])
+
+    async def test_without_replace_paths_dicts_still_merge(self):
+        _config_mod.config["modules"]["settings"]["coder"]["aliases"] = {"a": "1"}
+        self._login("root")
+        self._save({"modules": {"settings": {"coder": {"aliases": {"b": "2"}}}}})
+        self.assertEqual(_config_mod.config["modules"]["settings"]["coder"]["aliases"], {"a": "1", "b": "2"})
+
 
 class RegularUserSaveTest(_SettingsTest):
     async def test_cannot_change_module_settings_or_reload_modules(self):
@@ -234,6 +263,28 @@ class SingleUserSaveTest(_SettingsTest):
         self.assertEqual(modules["settings"]["coder"]["global_line_limit"], 50)
         self.assertEqual(modules["settings"]["memory"], {"top_k": 5})
         self.assertEqual(modules["disabled_prompts"], ["calendar"])
+
+
+class LoginPageTest(_SettingsTest):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from fastapi.templating import Jinja2Templates
+        self.channel.templates = Jinja2Templates(directory=os.path.join(ROOT, "channels", "webui", "templates"))
+        self.channel._sw_version = "test"
+        self.channel.user_manager.authenticate = lambda username, password: None
+
+    async def test_failed_login_keeps_username_and_rate_limit_renders_the_form(self):
+        for _ in range(5):
+            resp = self.client.post("/login", data={"username": "Alice<x>", "password": "nope"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("Invalid credentials", resp.text)
+            self.assertIn('value="Alice&lt;x&gt;"', resp.text, "username kept, and escaped")
+
+        resp = self.client.post("/login", data={"username": "Alice<x>", "password": "nope"})
+        self.assertEqual(resp.status_code, 429)
+        self.assertIn("text/html", resp.headers["content-type"])
+        self.assertIn("Too many failed attempts", resp.text)
+        self.assertIn('autocapitalize="none"', resp.text)
 
 
 class SettingsLoadTest(_SettingsTest):

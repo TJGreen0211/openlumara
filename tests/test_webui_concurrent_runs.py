@@ -325,6 +325,55 @@ class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
         self.channel.gates["B"].set()
         await self._wait(lambda: not self.manager.runs)
 
+    async def test_run_waits_for_a_slash_command_in_the_same_chat(self):
+        # /compress or /clear rewriting the history must finish before a new run
+        # appends to it; commands in other chats don't hold anything up
+        gate = asyncio.Event()
+        command = asyncio.create_task(gate.wait())
+        self.manager.register_command("u", "sid-1", "cmd-1", command, chat_id=self.chat_a)
+
+        await self._start(self.chat_a, "run-a", "A")
+        await self._start(self.chat_b, "run-b", "B")
+        self.assertTrue(await self._wait(
+            lambda: any(e.get("run_id") == "run-b" for e in self._events("run_started"))))
+        await asyncio.sleep(0.05)
+        self.assertFalse(any(e.get("run_id") == "run-a" for e in self._events("run_started")))
+
+        gate.set()
+        self.assertTrue(await self._wait(
+            lambda: any(e.get("run_id") == "run-a" for e in self._events("run_started"))))
+        self.channel.gates["A"].set()
+        self.channel.gates["B"].set()
+        await self._wait(lambda: not self.manager.runs)
+
+    async def test_queued_run_waiting_on_a_command_can_be_stopped(self):
+        gate = asyncio.Event()
+        command = asyncio.create_task(gate.wait())
+        self.manager.register_command("u", "sid-1", "cmd-1", command, chat_id=self.chat_a)
+        await self._start(self.chat_a, "run-a", "A")
+        await asyncio.sleep(0.02)
+        self.assertTrue(await self.manager.stop("u", "run-a", reason="stop button"))
+        gate.set()
+        await asyncio.sleep(0.05)
+        self.assertEqual(self._events("run_started"), [])
+        self.assertEqual(self.manager.runs, {})
+
+    async def test_stop_reaches_a_running_slash_command(self):
+        command = asyncio.create_task(asyncio.Event().wait())
+        self.manager.register_command("u", "sid-1", "cmd-1", command, chat_id=self.chat_a)
+        # the stop button names the command's run id
+        self.assertTrue(await self.manager.stop("u", "cmd-1", self.chat_a, reason="stop button"))
+        await asyncio.gather(command, return_exceptions=True)
+        self.assertTrue(command.cancelled())
+
+        # typed /stop only knows the chat; another user can't stop it
+        other = asyncio.create_task(asyncio.Event().wait())
+        self.manager.register_command("u", "sid-1", "cmd-2", other, chat_id=self.chat_b)
+        self.assertFalse(self.manager._stop_command("someone-else", chat_id=self.chat_b))
+        self.assertTrue(self.manager._stop_command("u", chat_id=self.chat_b))
+        await asyncio.gather(other, return_exceptions=True)
+        self.assertTrue(other.cancelled())
+
     async def test_resume_and_duplicate_run_ids(self):
         await self._start(self.chat_a, "run-a", "A")
         await self._wait(lambda: len(self._events("run_started")) == 1)

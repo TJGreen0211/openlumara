@@ -19,10 +19,19 @@ function globalSearch() {
         },
 
         highlightQuery(text, query) {
-            if (!query || !text) return text;
-            const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const regex = new RegExp(`(${escaped})`, 'gi');
-            return text.replace(regex, '<strong class="search-highlight">$1</strong>');
+            // Rendered via x-html, and titles/snippets are raw chat and tool text:
+            // split on the raw query, then escape every piece (matches included),
+            // so neither the text nor the query can inject markup
+            const raw = text == null ? '' : String(text);
+            const q = String(query || '').trim();
+            if (!q || !raw) return escapeHtml(raw);
+            const pattern = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            // a capture group makes split() keep the matches at the odd indexes
+            return raw.split(new RegExp(`(${pattern})`, 'gi'))
+                .map((part, i) => i % 2
+                    ? `<strong class="search-highlight">${escapeHtml(part)}</strong>`
+                    : escapeHtml(part))
+                .join('');
         },
 
         async search() {
@@ -65,7 +74,8 @@ function globalSearch() {
         async enterResult() {
             if (this.results.length === 0) return;
             const idx = this.activeIndex >= 0 ? this.activeIndex : 0;
-            await this.selectResult(this.results[idx]?.chat?.id);
+            // results are chat dicts themselves, like the click handler uses
+            await this.selectResult(this.results[idx]?.id);
         }
     }
 }

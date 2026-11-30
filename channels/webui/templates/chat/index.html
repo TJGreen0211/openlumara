@@ -155,3 +155,9 @@
     <span>Moved to <strong x-text="$store.chat.categoryLabel($store.chat.moveToast?.toCategory)"></strong></span>
     <button @click="$store.chat.undoMove()" :disabled="$store.runs.isBusy($store.chat.selectedChat)">Undo</button>
 </div>
+
+<!-- short non-blocking notices ($store.ui.notify), e.g. an action that couldn't reach the server -->
+<div id="ui-notice" role="status" aria-live="polite" x-cloak x-show="$store.ui.notice" x-transition.opacity>
+    <span x-text="$store.ui.notice"></span>
+    <button type="button" @click="$store.ui.dismissNotice()" aria-label="Dismiss">Dismiss</button>
+</div>

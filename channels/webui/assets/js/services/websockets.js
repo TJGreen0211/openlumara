@@ -324,8 +324,16 @@ async function handleWebSocketMessage(data) {
 
         case "resync_complete": {
             resyncRequested = false;
-            for (const runId of runs.finishReconcile()) {
-                Alpine.store('artifact').cancelRun(runId);
+            const reconcileToken = runs.currentReconcileToken();
+            // the stream_resume snapshots before this ack are queued on their own
+            // chats' chains; let them land first or their runs get retired
+            await runs.whenChatsIdle();
+            // runs the server no longer owns are gone: drop their pending previews
+            // (waiting for the chat chains above makes a false retirement unlikely)
+            // a reconnect during the wait must not let this stale ack retire runs
+            // owned by the newer socket
+            for (const retired of runs.finishReconcile(reconcileToken)) {
+                Alpine.store('artifact').cancelRun(retired);
             }
             break;
         }
@@ -333,7 +341,7 @@ async function handleWebSocketMessage(data) {
         case "run_queued": {
             const run = runs.queue(runId, chatId, data.position);
             chat._clearSendAck(runId, chatId);
-            if (run && visible) { await ui.forceScrollToBottom(); }
+            if (run && visible) { await scrollForMessage(run, ui); }
             break;
         }
 
@@ -347,8 +355,8 @@ async function handleWebSocketMessage(data) {
             const run = runs.cancel(runId, chatId, data.reason);
             chat._clearSendAck(runId, chatId);
             Alpine.store('artifact').cancelRun(runId);
-            // a queued run never reached the backend: give its text back
-            if (wasQueued && run?.user_input) { chat.restoreRunInput(run); }
+            // a queued run never reached the backend: give its text and files back
+            if (wasQueued && run) { chat.restoreRunInput(run); }
             await chat.reloadChat(chatId);
             if (visible) { await ui.forceScrollToBottom(); }
             break;
@@ -393,16 +401,25 @@ async function handleWebSocketMessage(data) {
 
         case "user_message_added": {
             chat._clearSendAck(runId, chatId);
-            runs.ack(runId, chatId);
+            const run = runs.ack(runId, chatId);
+            // history at/after this index belongs to the live bubble: without the
+            // cutoff, a reload mid-run (switching back to this chat, a /command,
+            // a push) shows the run's tool steps twice
+            const index = data.index ?? data.message?.index;
+            if (run && typeof index === 'number') { run.cutoffIndex = index; }
             await chat.reloadChat(chatId);
-            if (visible) { await ui.forceScrollToBottom(); }
+            if (visible) { await scrollForMessage(run, ui); }
             break;
         }
 
         case "user_message_confirmed": {
             chat._clearSendAck(runId, chatId);
             const run = runs.get(runId, chatId) || runs.create(runId, chatId, 'message_received');
-            if (run) { runs.setState(runId, chatId, 'message_received'); run.acked = true; }
+            if (run) {
+                runs.setState(runId, chatId, 'message_received');
+                runs.ack(runId, chatId);
+                if (typeof data.index === 'number') { run.cutoffIndex = data.index; }
+            }
             break;
         }
 
@@ -483,7 +500,8 @@ async function handleWebSocketMessage(data) {
             console.log(data.content);
             await AudioManager.play('response_start');
             await Alpine.store('notifications').send(data.content?.content || String(data.content || ''));
-            if (target === chat.selectedChat) { await ui.forceScrollToBottom(); }
+            // nobody here asked for it: follow it only if already at the bottom
+            if (target === chat.selectedChat) { await ui.scrollToBottom(); }
             break;
         }
 
@@ -545,15 +563,21 @@ async function handleWebSocketMessage(data) {
             break;
 
         case "error": {
-            const wasQueued = runs.get(runId, chatId)?.state === 'queued';
+            const before = runs.get(runId, chatId);
+            // the server refused the message before taking it (queued, or rejected
+            // outright, e.g. an upload over the size cap): its text/files go back
+            // (a server-queued run is acked, but it never ran: its text isn't in
+            // the history either, so it is given back too)
+            const neverTaken = before && (before.state === 'queued'
+                || (!before.acked && before.state === 'message_sending'));
             const run = runs.fail(runId, chatId, data.error || data.content);
             Alpine.store('artifact').cancelRun(runId);
             chat._clearSendAck(runId, chatId);
-            if (wasQueued && run?.user_input) { chat.restoreRunInput(run); }
+            if (neverTaken && run) { chat.restoreRunInput(run); }
             const message = data.error || data.content || 'Unknown error';
             Alpine.store('notifications').send(message);
             alert(message);
-            await chat.reloadChat(chatId);
+            if (chatId) { await chat.reloadChat(chatId); }
             Alpine.store('speech').runFinished(runId, chatId);
             break;
         }
@@ -583,6 +607,18 @@ async function handleWebSocketMessage(data) {
 
 let resyncRequested = false;
 const responseSounds = new Set();
+
+async function scrollForMessage(run, ui) {
+    // this tab's own send jumps to the bottom; a message from another tab or
+    // device (or a meeting segment) only follows along if the user is already
+    // there, so reading older messages isn't interrupted. only chat.send()
+    // records user_input on a run, so its presence means "sent from this tab"
+    if (run?.user_input) {
+        await ui.forceScrollToBottom();
+    } else {
+        await ui.scrollToBottom();
+    }
+}
 
 function requestStreamResync() {
     // one outstanding request at a time; a resume snapshot clears it

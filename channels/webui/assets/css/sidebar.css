@@ -644,8 +644,8 @@
     }
 }
 
-/* "moved to category · undo" toast */
-#move-toast {
+/* "moved to category · undo" toast (and the generic notice, which shares its look) */
+#move-toast, #ui-notice {
     position: fixed;
     left: 50%;
     bottom: 100px;  /* clear of the composer */
@@ -810,4 +810,10 @@
             }
         }
     }
+}
+
+/* generic notice ($store.ui.notify): stacked above the move toast */
+#ui-notice {
+    bottom: 150px;
+    max-width: calc(100vw - 32px);
 }

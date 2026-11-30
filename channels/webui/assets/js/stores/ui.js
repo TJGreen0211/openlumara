@@ -2,7 +2,9 @@ UI_STORE = {
     scrollThreshold: 50,
     errors: [],
     currentModal: null,
+    // short non-blocking message (e.g. "couldn't delete: not connected"), see notify()
     notice: null,
+    _noticeTimer: null,
     // 'connected' | 'disconnected' - drives the status row and More-button tint
     connectionState: 'disconnected',
 
@@ -238,11 +240,19 @@ UI_STORE = {
             await Alpine.store('settings').saveSettings();
         }
 
+        const reopeningSettings = name === 'settings' && this.currentModal !== 'settings';
         this.currentModal = name;
 
         /*
          * post-open actions
          */
+
+        if (reopeningSettings) {
+            // the config may have changed since the page loaded (/config set, /module
+            // enable, another tab); reload so the modal edits — and later saves — the
+            // current values instead of a stale snapshot
+            await Alpine.store('settings').load();
+        }
 
         if (name === 'logs') {
             // scroll down to the bottom
@@ -254,6 +264,17 @@ UI_STORE = {
     },
     async closeModal() {
         this.currentModal = null;
+    },
+
+    notify(message, timeout = 6000) {
+        clearTimeout(this._noticeTimer);
+        this.notice = message;
+        this._noticeTimer = setTimeout(() => { this.notice = null; }, timeout);
+    },
+
+    dismissNotice() {
+        clearTimeout(this._noticeTimer);
+        this.notice = null;
     },
 
     /*

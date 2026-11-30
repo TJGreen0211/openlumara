@@ -686,6 +686,42 @@ def api_result(obj = None, success: bool = True):
 
     return {"data": result, "success": success}
 
+
+def _parse_replace_paths(raw):
+    """Validates the settings payload's `replace_paths`: a list of non-empty string-key lists."""
+    if not isinstance(raw, list):
+        return []
+    return [
+        list(p) for p in raw
+        if isinstance(p, list) and p and all(isinstance(k, str) for k in p)
+    ]
+
+
+def _apply_replace_paths(target: dict, payload: dict, paths: list):
+    """Overwrite (instead of deep-merging) each path that is present in payload.
+
+    Settings saves deep-merge into the stored config, which can only add dict keys. Free-form
+    dict fields (the key/value editor) need their removed or renamed keys to really go away,
+    so the frontend lists them and they are replaced wholesale here."""
+    for path in paths:
+        src = payload
+        for key in path:
+            if not isinstance(src, dict) or key not in src:
+                src = None
+                break
+            src = src[key]
+        if not isinstance(src, dict):
+            continue
+        dst = target
+        for key in path[:-1]:
+            if not isinstance(dst.get(key), dict):
+                dst[key] = {}
+            else:
+                dst[key] = dict(dst[key])
+            dst = dst[key]
+        dst[path[-1]] = dict(src)
+
+
 async def create_fastapi(channel):
     app = fastapi.FastAPI()
 
@@ -805,20 +841,28 @@ async def create_fastapi(channel):
                 t for t in channel.login_attempts[client_ip] if now - t < 900
             ]
 
-            if len(channel.login_attempts[client_ip]) >= 5:
-                return fastapi.responses.JSONResponse(
-                    status_code=429,
-                    content={"error": "Too many attempts. Try again later."}
-                )
-
         # and now check if the credentials match
         form = await request.form()
         username = form.get("username")
         password = form.get("password")
 
-        if not username or not password:
+        def _login_error(message, status_code=200):
+            # re-render the form (keeping the typed username) instead of a bare
+            # JSON body, which a browser form post shows as raw text
             return channel.templates.TemplateResponse(request, "login.html", {
-                "error": "Invalid credentials", "asset_version": channel._sw_version})
+                "error": message, "username": username or "",
+                "asset_version": channel._sw_version,
+            }, status_code=status_code)
+
+        if len(channel.login_attempts.get(client_ip, ())) >= 5:
+            oldest = min(channel.login_attempts[client_ip])
+            minutes = max(1, -(-int(900 - (now - oldest)) // 60))  # ceil, in whole minutes
+            return _login_error(
+                f"Too many failed attempts. Try again in about {minutes} minute{'s' if minutes != 1 else ''}.",
+                status_code=429)
+
+        if not username or not password:
+            return _login_error("Invalid credentials")
 
         auth_result = channel.user_manager.authenticate(username, password)
         if auth_result:
@@ -836,8 +880,7 @@ async def create_fastapi(channel):
             channel.login_attempts[client_ip] = []
         channel.login_attempts[client_ip].append(now)
 
-        return channel.templates.TemplateResponse(request, "login.html", {
-            "error": "Invalid credentials", "asset_version": channel._sw_version})
+        return _login_error("Invalid credentials")
 
     # ---- logout
     @app.get("/logout")
@@ -854,8 +897,26 @@ async def create_fastapi(channel):
             await channel.websocket_manager.cancel_sid_runs(sid)
             await channel.websocket_manager.close_where(sid=sid, code=4001, reason="Logged out")
         if username:
-            # keep the context if other login sessions still have live runs
-            if not channel.websocket_manager.user_runs.get(username):
+            # keep the context while anything else of this user still uses it: another
+            # device's open socket, a run, or a slash command. evicting it under them
+            # made Webui.context fall back to the shared default context, so their
+            # writes landed in the global chat
+            ws_mgr = channel.websocket_manager
+            in_use = (
+                ws_mgr.user_runs.get(username)
+                or any(u == username for _, u in ws_mgr.active_connections)
+                or any(key[0] == username and not meta["task"].done()
+                       for key, meta in list(ws_mgr.command_tasks.items()))
+            )
+            if not in_use:
+                context = channel.user_contexts.get(username)
+                if context is not None:
+                    # debounced index/message saves would otherwise be lost, and the
+                    # next login would rebuild the context from stale disk data
+                    try:
+                        await context.chat.flush_pending_saves()
+                    except Exception as e:
+                        channel.log(channel.name, f"Could not flush {username}'s chats on logout: {e}")
                 await channel._discard_user_context(username)
         return fastapi.responses.RedirectResponse(url="/login", status_code=303)
 
@@ -939,6 +1000,15 @@ async def create_fastapi(channel):
         uctx, _ = await _get_uctx(request)
         return api_result(await uctx.chat.export())
 
+    @app.get("/api/chat/export/{chat_id}")
+    async def chat_export_by_id(chat_id: str, request: fastapi.Request):
+        """Exports one chat by id as a human-readable string (independent of the current chat)"""
+        uctx, _ = await _get_uctx(request)
+        try:
+            return api_result(await uctx.chat.export(chat_id))
+        except Exception as e:
+            return api_result(core.detail_error(e), success=False)
+
     @app.get("/api/chats")
     async def get_chats(request: fastapi.Request):
         """Returns a list of all chats, with pagination"""
@@ -1000,6 +1070,10 @@ async def create_fastapi(channel):
         if isinstance(sysprompt, core.api.APIError):
             return api_result(sysprompt, success=False)
 
+        # no system prompt at all (--pure, every prompt module off): an empty list,
+        # which used to 500 here and take the whole Settings modal down with it
+        if not sysprompt:
+            return api_result("")
         return api_result(sysprompt[-1].get("content"))
 
     # -- POST
@@ -1433,6 +1507,7 @@ async def create_fastapi(channel):
 
         changed_modules = list(data.get("changed_modules", []))
         data.pop("changed_modules", None)
+        replace_paths = _parse_replace_paths(data.pop("replace_paths", None))
 
         username = request.session.get("username")
 
@@ -1456,6 +1531,7 @@ async def create_fastapi(channel):
             if per_user_data:
                 user_cfg = core.config.load_user_config(username)
                 user_cfg = core.config._deep_merge(user_cfg, per_user_data)
+                _apply_replace_paths(user_cfg, per_user_data, replace_paths)
                 core.config.save_user_config(username, user_cfg)
 
             # only admins can persist global (instance-wide) settings, which includes all
@@ -1468,10 +1544,14 @@ async def create_fastapi(channel):
             if global_data:
                 # merged, not replaced: the payload doesn't hold everything in config.yml (per-user
                 # keys are split out above), and loading it as-is would wipe the rest
-                core.config.config.load(core.config._deep_merge(dict(core.config.config), global_data))
+                merged = core.config._deep_merge(dict(core.config.config), global_data)
+                _apply_replace_paths(merged, global_data, replace_paths)
+                core.config.config.load(merged)
                 core.config.config.save()
         else:
-            result = core.config.config.load(core.config._deep_merge(dict(core.config.config), data))
+            merged = core.config._deep_merge(dict(core.config.config), data)
+            _apply_replace_paths(merged, data, replace_paths)
+            result = core.config.config.load(merged)
             core.config.config.save()
             if not result:
                 return api_result(success=False)
@@ -2088,12 +2168,40 @@ async def create_fastapi(channel):
 
         ws_mgr = channel.websocket_manager
 
+        # the reader answers heartbeats on its own, so a command that takes a while
+        # (a stop waiting for its run to save, a chat mutation) can't starve the
+        # client's ping and make it force-reconnect; everything else is handled
+        # below, one message at a time and in order
+        inbox = asyncio.Queue()
+
+        async def _reader():
+            try:
+                while True:
+                    text = await websocket.receive_text()
+                    try:
+                        peek = json.loads(text)
+                    except (ValueError, TypeError):
+                        peek = None
+                    if isinstance(peek, dict) and peek.get("type") == "ping":
+                        ws_mgr.send(websocket, {"type": "pong", "id": peek.get("id")})
+                        continue
+                    inbox.put_nowait(text)
+            except BaseException as e:  # disconnect (or cancellation): hand it to the loop
+                inbox.put_nowait(e)
+                if isinstance(e, asyncio.CancelledError):
+                    raise
+
+        reader_task = None
         try:
             await ws_mgr.connect(websocket, username=ws_username, sid=ws_sid)
+            reader_task = asyncio.create_task(_reader())
 
             while True:
-                data_text = await websocket.receive_text()
+                data_text = await inbox.get()
+                if isinstance(data_text, BaseException):
+                    raise data_text
 
+                data = None
                 try:
                     data = json.loads(data_text)
                     msg_type = data.get("type")
@@ -2138,6 +2246,8 @@ async def create_fastapi(channel):
                                 ), None)
                                 if active:
                                     await ws_mgr.stop(ws_username, active["run_id"], reason="typed stop")
+                                elif ws_mgr._stop_command(ws_username, chat_id=data_chat_id):
+                                    pass  # a slash command was running in this chat
                                 else:
                                     await ws_mgr.broadcast({
                                         "type": "error", "error": "No active run to stop",
@@ -2150,7 +2260,8 @@ async def create_fastapi(channel):
                                 channel, ws_mgr, data["content"], data_chat_id, ws_username, ws_sid,
                                 command_run_id, data.get("client_id"),
                             ))
-                            ws_mgr.register_command(ws_username, ws_sid, command_run_id, command_task)
+                            ws_mgr.register_command(ws_username, ws_sid, command_run_id, command_task,
+                                                    chat_id=data_chat_id)
                             continue
 
                     match msg_type:
@@ -2226,9 +2337,13 @@ async def create_fastapi(channel):
                             if files_data:
                                 size_error = upload_size_error(files_data)
                                 if size_error:
+                                    # scoped to the run, so the client fails exactly
+                                    # that send and gives its text/files back
                                     await ws_mgr.broadcast({
                                         "type": "error",
-                                        "error": size_error
+                                        "error": size_error,
+                                        "run_id": data_run_id,
+                                        "chat_id": target_chat_id,
                                     }, username=ws_username)
                                     continue
 
@@ -2273,7 +2388,9 @@ async def create_fastapi(channel):
                                 if size_error:
                                     await ws_mgr.broadcast({
                                         "type": "error",
-                                        "error": size_error
+                                        "error": size_error,
+                                        "run_id": data_run_id,
+                                        "chat_id": data_chat_id,
                                     }, username=ws_username)
                                     continue
 
@@ -2340,7 +2457,9 @@ async def create_fastapi(channel):
                                 if last_user_message_index == -1:
                                     await ws_mgr.broadcast({
                                         "type": "error",
-                                        "error": "Could not regenerate message (no preceding user message found)"
+                                        "error": "Could not regenerate message (no preceding user message found)",
+                                        "run_id": data_run_id,
+                                        "chat_id": data_chat_id,
                                     }, username=ws_username)
                                     continue
 
@@ -2363,12 +2482,23 @@ async def create_fastapi(channel):
                     pass
                 except Exception as e:
                     channel.log(channel.name, f"WebSocket command error: {core.detail_error(e)}")
+                    # tell the client instead of leaving it waiting on a reply that
+                    # never comes (a bad upload, an edit index past the end...)
+                    if isinstance(data, dict):
+                        await ws_mgr.broadcast({
+                            "type": "error",
+                            "error": f"Could not handle '{data.get('type')}': {core.detail_error(e)}",
+                            "run_id": data.get("run_id"),
+                            "chat_id": data.get("chat_id"),
+                        }, username=ws_username)
 
         except fastapi.WebSocketDisconnect:
             pass
         except Exception as e:
             channel.log(channel.name, f"WebSocket error: {core.detail_error(e)}")
         finally:
+            if reader_task is not None:
+                reader_task.cancel()
             # also runs on cancellation (shutdown), so no connection is ever leaked
             ws_mgr.disconnect(websocket)
 
@@ -2449,6 +2579,16 @@ async def execute_command(channel, ws_mgr, text, chat_id, username, sid, run_id,
                 await ws_mgr.broadcast({
                     "type": "chat_switched", "id": new_id, "buffer": []
                 }, username=username)
+    except asyncio.CancelledError:
+        # stopped (stop button, typed /stop, logout): the client created a run for
+        # this command and waits for a terminal event, or its spinner never clears
+        ws_mgr.broadcast_nowait({
+            "type": "run_cancelled",
+            "reason": "stopped",
+            "run_id": run_id,
+            "chat_id": chat_id,
+        }, username=username)
+        raise
     except Exception as e:
         await ws_mgr.broadcast({
             "type": "error",
@@ -2752,10 +2892,41 @@ class WebSocketManager:
                     self.user_runs.pop(user, None)
         return entry
 
-    def register_command(self, username, sid, run_id, task):
+    def register_command(self, username, sid, run_id, task, chat_id=None):
         key = (username, run_id)
-        self.command_tasks[key] = {"task": task, "sid": sid}
+        self.command_tasks[key] = {"task": task, "sid": sid, "chat_id": chat_id}
         task.add_done_callback(lambda _task, key=key: self.command_tasks.pop(key, None))
+
+    def _stop_command(self, username, run_id=None, chat_id=None):
+        """Cancel a running slash command by run id, or the one running in a chat."""
+        for key, meta in list(self.command_tasks.items()):
+            if key[0] != username or meta["task"].done():
+                continue
+            if run_id is not None:
+                if key[1] != run_id:
+                    continue
+            elif chat_id is None or meta.get("chat_id") != chat_id:
+                continue
+            # not awaited: execute_command reports run_cancelled itself, and the
+            # caller (often the socket's message loop) must not block on it
+            meta["task"].cancel()
+            return True
+        return False
+
+    async def _wait_for_chat_commands(self, username, chat_id):
+        """Let slash commands already running in a chat finish before a run starts there.
+
+        commands run outside the per-chat queue; without this a message sent during
+        /compress or /clear would start a run that appends to the history while the
+        command is rewriting it."""
+        tasks = [
+            meta["task"] for key, meta in list(self.command_tasks.items())
+            if key[0] == username and meta.get("chat_id") == chat_id
+            and not meta["task"].done() and meta["task"] is not asyncio.current_task()
+        ]
+        if tasks:
+            # asyncio.wait, not gather: cancelling this run must not cancel the commands
+            await asyncio.wait(tasks)
 
     async def _cancel_commands(self, matches):
         targets = [
@@ -2789,7 +2960,8 @@ class WebSocketManager:
                     key, entry = candidate_key, candidate
                     break
         if entry is None or key[0] != username:
-            return False  # wrong user or already finished
+            # not a run: it may be a slash command (they run outside the run registry)
+            return self._stop_command(username, run_id, chat_id)
 
         if entry["status"] == "queued":
             entry["status"] = "cancelled"
@@ -2978,6 +3150,9 @@ class WebSocketManager:
                 return
 
             uctx.chat.pin_messages(entry["chat_id"])
+            # a slash command in this chat (e.g. /compress) may still be rewriting
+            # its history; the run stays "queued" (stoppable) while it waits
+            await self._wait_for_chat_commands(username, entry["chat_id"])
             # index is computed inside the per-chat worker, after earlier runs
             entry["index"] = len(await history.get())
             if entry["status"] == "cancelled" or entry["cancel"].is_set():

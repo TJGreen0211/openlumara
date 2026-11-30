@@ -47,9 +47,10 @@ const RUNS_STORE = {
         if (!runId || !chatId) { return null; }
         const run = this.get(runId, chatId);
         if (run) {
-            if (run.state === 'complete' || run.state === 'cancelled' || run.state === 'error') {
+            if (this._isTerminal(run.state)) {
                 run.state = state;
                 this._move(run, state);
+                this._revive(run);
             }
             return run;
         }
@@ -114,6 +115,9 @@ const RUNS_STORE = {
         run.state = 'queued';
         run.status = 'queued';
         run.position = position;
+        // run_queued comes from the server: it has the message. a run that is only
+        // 'queued' locally (sent while the chat was busy) stays unacked until then
+        run.acked = true;
         this._move(run, 'queued');
         return run;
     },
@@ -142,7 +146,12 @@ const RUNS_STORE = {
 
     ack(runId, chatId) {
         const run = this.get(runId, chatId);
-        if (run) { run.acked = true; }
+        if (run) {
+            run.acked = true;
+            // the message is in the history now: its File objects are never
+            // needed again, so don't keep (possibly large) blobs alive
+            run.attachments = null;
+        }
         return run;
     },
 
@@ -189,6 +198,16 @@ const RUNS_STORE = {
         return { run, resync: false };
     },
 
+    _isTerminal(state) {
+        return state === 'complete' || state === 'cancelled' || state === 'error';
+    },
+
+    // a retired run came back (a reconnect resumed it): it is live again, so it
+    // must not be pruned as a finished one
+    _revive(run) {
+        this._finished = this._finished.filter(id => id !== run.run_id);
+    },
+
     _retire(run, state) {
         if (!run) { return null; }
         const chatState = this._state(run.chat_id);
@@ -196,16 +215,21 @@ const RUNS_STORE = {
         chatState.queued = chatState.queued.filter(id => id !== run.run_id);
         run.state = state;
         run.status = state;
-        this._finished.push(run.run_id);
-        if (this._finished.length > 100) {
+        if (!this._finished.includes(run.run_id)) {
+            this._finished.push(run.run_id);
+        }
+        while (this._finished.length > 100) {
             const old = this._finished.shift();
-            if (this.runs[old]?.state !== 'active') { delete this.runs[old]; }
+            // only ever prune a run that is still finished
+            if (this._isTerminal(this.runs[old]?.state)) { delete this.runs[old]; }
         }
         return run;
     },
 
     finish(runId, chatId) {
-        return this._retire(this.get(runId, chatId), 'complete');
+        const run = this._retire(this.get(runId, chatId), 'complete');
+        if (run) { run.attachments = null; }
+        return run;
     },
 
     cancel(runId, chatId, reason = null) {
@@ -266,18 +290,22 @@ const RUNS_STORE = {
             const state = item.status === 'queued' || item.status === 'pending' ? 'queued' : 'streaming';
             let run = this.get(item.run_id, item.chat_id);
             if (!run) {
+                // null when the id already belongs to another chat
                 run = this.create(item.run_id, item.chat_id, state);
             } else {
                 run.resumeStatus = item.status;
-                if (run.state === 'complete' || run.state === 'cancelled' || run.state === 'error'
-                    || (state === 'streaming' && run.state !== 'streaming')) {
+                if (this._isTerminal(run.state) || (state === 'streaming' && run.state !== 'streaming')) {
+                    if (this._isTerminal(run.state)) { this._revive(run); }
                     run.state = state;
                     run.status = item.status || state;
                     this._move(run, state);
                 }
             }
+            if (!run) { continue; }
             run._reconcileToken = null;
-            if (run) { touched.push(run); }
+            // the server has it, so it was received even if the ack got lost
+            run.acked = true;
+            touched.push(run);
         }
         return touched;
     },
@@ -292,16 +320,49 @@ const RUNS_STORE = {
             }
         }
         if (this._reconcileTimer) { clearTimeout(this._reconcileTimer); }
-        this._reconcileTimer = setTimeout(() => this.finishReconcile(token), 1500);
+        // fallback for a server that never sends resync_complete
+        this._reconcileTimer = setTimeout(async () => {
+            this._reconcileTimer = null;
+            await this.whenChatsIdle();
+            this.finishReconcile(token);
+        }, 1500);
+    },
+
+    // callers waiting on chat chains must capture the token before awaiting:
+    // a newer reconnect can increment it while they wait
+    currentReconcileToken() {
+        return this._reconcileToken;
+    },
+
+    // wait for every per-chat handler chain queued so far: stream_resume events
+    // sit behind a chat's slow reload, and reconciling before they ran would
+    // retire runs the server still owns (they flicker idle, then come back)
+    async whenChatsIdle() {
+        const pending = [...this._chains.entries()]
+            .filter(([key]) => key !== 'global')
+            .map(([, chain]) => chain);
+        await Promise.all(pending);
     },
 
     finishReconcile(token = this._reconcileToken) {
         if (token !== this._reconcileToken) { return []; }
+        // one reconcile per reconnect: resync_complete and the fallback timer
+        // must not both retire (and restore input) for the same token
+        this._reconcileToken++;
+        if (this._reconcileTimer) { clearTimeout(this._reconcileTimer); this._reconcileTimer = null; }
         const retired = [];
         for (const run of Object.values(this.runs)) {
             if (run._reconcileToken === token) {
+                const neverTaken = !run.acked && ['message_sending', 'queued'].includes(run.state);
                 this._retire(run, 'cancelled');
                 retired.push(run.run_id);
+                // the server never saw this send (it went into the dead socket):
+                // put the message back instead of letting it vanish
+                if (neverTaken) {
+                    const chat = Alpine.store('chat');
+                    chat._clearSendAck(run.run_id, run.chat_id);
+                    chat.restoreRunInput(run);
+                }
             }
         }
         return retired;

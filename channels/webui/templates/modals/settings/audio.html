@@ -66,8 +66,8 @@
                     <input type="file" accept="audio/*" @change="$store.audio.handleSoundUpload($event, soundId)">
                     <template x-if="$store.audio.sounds[soundId + 'SoundData']">
                         <div class="actions" style="display: inline-flex; gap: 8px; vertical-align: middle;">
-                            <button type="button" class="btn" x-show="$store.audio.sounds[soundId + 'SoundData']"
-                                    @click="previewSound(soundId)">
+                            <button type="button" class="btn"
+                                    @click="$store.audio.previewSound(soundId)">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                     <polygon points="5 3 19 12 5 21 5 3"></polygon>
                                 </svg>
@@ -76,8 +76,8 @@
                             <button type="button" class="btn" @click="$store.audio.clearSound(soundId)">
                                 Clear
                             </button>
-                        </template>
-                    </div>
+                        </div>
+                    </template>
                 </div>
             </div>
         </template>

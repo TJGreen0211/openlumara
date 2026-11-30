@@ -38,10 +38,27 @@
         background: var(--bg-input, #222);
         color: var(--text-primary, #eee);
         box-sizing: border-box;
+        /* under 16px, iOS Safari zooms the page in when the field is focused */
+        font-size: 16px;
 
         &:focus {
           outline: none;
           border-color: var(--accent, #00d4ff);
+        }
+
+        /* Chromium forces a yellow background on autofilled fields; an inset
+           shadow is the reliable way to paint over it without !important. */
+        &:-webkit-autofill,
+        &:-webkit-autofill:hover,
+        &:-webkit-autofill:focus,
+        &:-webkit-autofill:active,
+        &:autofill {
+          color: var(--text-primary, #eee);
+          -webkit-text-fill-color: var(--text-primary, #eee);
+          background-color: var(--bg-input, #222);
+          box-shadow: 0 0 0 1000px var(--bg-input, #222) inset;
+          caret-color: var(--text-primary, #eee);
+          transition: background-color 9999s ease-out;
         }
       }
     }

@@ -133,14 +133,11 @@ const AudioManager = {
             this.masterGainNode.gain.value = vol;
         }
     },
+    // only the token sound uses this (it scales its own envelope by it, see play());
+    // the master gain stays at the main volume
     setTokenVolume: function(vol) {
         this.tokenVolume = vol;
         localStorage.setItem('sfxTokenVolume', vol);
-
-        // Update the master gain node immediately if it exists
-        if (this.masterGainNode) {
-            this.masterGainNode.gain.value = vol;
-        }
     },
     setTokenFreq: function(freq) {
         this.tokenFreq = freq;
@@ -319,7 +316,11 @@ const AudioManager = {
 
             if (id === 'token') {
                 const tokenFreq = Number(localStorage.getItem('sfxTokenFreq')) || 400;
-                const tokenVol = parseFloat(localStorage.getItem('sfxTokenVolume')) || 0.7; // New independent volume setting
+                // independent volume setting (0 is a valid value: silent)
+                const storedTokenVol = parseFloat(localStorage.getItem('sfxTokenVolume'));
+                const tokenVol = Number.isFinite(storedTokenVol) ? storedTokenVol : 0.7;
+                // an exponential ramp can't reach 0, so a muted token sound just isn't played
+                if (tokenVol <= 0) return;
                 ctx.resume();
 
                 const osc1 = ctx.createOscillator();
@@ -570,9 +571,10 @@ document.addEventListener('DOMContentLoaded', () => {
 // Global listeners to resume AudioContext on any user interaction (fixes mobile autoplay policies)
 // Attaching to window ensures they work even if user interacts before DOMContentLoaded
 (function attachGlobalListeners() {
+    // AudioManager is a top-level const, which is not a window property
     const resumeAudio = () => {
-        if (window.AudioManager) {
-            window.AudioManager.resumeContext();
+        if (typeof AudioManager !== 'undefined') {
+            AudioManager.resumeContext();
         }
     };
     document.addEventListener('click', resumeAudio, true);

@@ -31,6 +31,10 @@ function activateChatStateReactivity() {
 }
 const COMMAND_TURNS = new Map();
 
+// where each chat was scrolled to when the user left it, so switching back to
+// a cached chat lands where they were instead of at the previous chat's offset
+const SCROLL_POSITIONS = new Map();
+
 function chatState(chatId) {
     if (!CHAT_STATE[chatId]) {
         CHAT_STATE[chatId] = makeReactive({
@@ -132,6 +136,8 @@ CHAT_STORE = {
     async loadChat(chatId) {
         if (!chatId || this.selectedChat === chatId) { return; }
 
+        this._rememberScroll();
+
         // switching views never touches a run: the backend keeps generating in
         // the chat we leave behind and its badge/stop control follow the run id
         const seq = ++this._loadSeq;
@@ -213,6 +219,9 @@ CHAT_STORE = {
         if (!chatId) { return; }
         const state = chatState(chatId);
         const sameChat = state.chat?.id === chatId && state.turnHistory.length > 0;
+        // a cached chat coming back into view (its DOM still holds the old chat's offset)
+        const returning = view && sameChat && this.selectedChat !== chatId;
+        if (view && this.selectedChat !== chatId) { this._rememberScroll(); }
         let turns = [...(this._withoutActiveStream(chatId, result.turn_history) || [])];
 
         // command/push turns are appended immediately and must survive a later
@@ -244,11 +253,40 @@ CHAT_STORE = {
             this.selectedChat = chatId;
             this.selectedCategory = result.category;
         }
+        if (returning) { this._restoreScroll(chatId); }
 
         CHAT_CACHE.delete(result.id);
         CHAT_CACHE.set(result.id, result);
         if (CHAT_CACHE.size > CHAT_CACHE_SIZE) {
             CHAT_CACHE.delete(CHAT_CACHE.keys().next().value);
+        }
+    },
+
+    _rememberScroll() {
+        const chatId = this.selectedChat;
+        const el = document.getElementById('messages');
+        if (!chatId || !el || el.clientHeight === 0) { return; }
+        SCROLL_POSITIONS.set(chatId, {
+            top: el.scrollTop,
+            atBottom: Alpine.store('ui').shouldScroll,
+        });
+    },
+
+    async _restoreScroll(chatId) {
+        const ui = Alpine.store('ui');
+        const saved = SCROLL_POSITIONS.get(chatId);
+        // let the swapped-in turns render before measuring/scrolling
+        await Alpine.nextTick();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (this.selectedChat !== chatId) { return; }
+        const el = document.getElementById('messages');
+        if (!el) { return; }
+        if (!saved || saved.atBottom) {
+            el.scrollTop = el.scrollHeight;
+            ui.shouldScroll = true;
+        } else {
+            el.scrollTop = saved.top;
+            ui.onScroll();
         }
     },
 
@@ -600,11 +638,20 @@ CHAT_STORE = {
     },
 
     restoreRunInput(run) {
-        if (!run?.chat_id || !run.user_input) { return; }
-        const state = chatState(run.chat_id);
-        state.userInput = state.userInput
-            ? `${run.user_input}\n\n${state.userInput}`
-            : run.user_input;
+        // a message the server never took: give its text and attachments back
+        // to its own chat's composer. idempotent, so overlapping failure paths
+        // (error event, ack timeout, reconnect reconcile) can't duplicate it
+        if (!run?.chat_id || run._inputRestored) { return; }
+        run._inputRestored = true;
+        if (run.user_input) {
+            const state = chatState(run.chat_id);
+            state.userInput = state.userInput
+                ? `${run.user_input}\n\n${state.userInput}`
+                : run.user_input;
+        }
+        if (run.attachments?.length) {
+            Alpine.store('upload').restoreFiles(run.chat_id, run.attachments);
+        }
     },
 
     async reloadCategories() {
@@ -678,12 +725,16 @@ CHAT_STORE = {
 
         // handle any files the user may have attached
         const uploadStore = Alpine.store("upload");
+        // this chat's attachments, captured now: the user may switch chats while they're read
+        const attached = [...uploadStore.filesFor(chatId)];
+        // kept on the run so a send the server rejects can give them back
+        run.attachments = attached;
 
         let files = null;
 
-        if (uploadStore.files.length > 0) {
+        if (attached.length > 0) {
             files = await Promise.all(
-                uploadStore.files.map(async (file) => ({
+                attached.map(async (file) => ({
                     name: file.name,
                     data: await uploadStore.readFileAsBase64(file)
                 }))
@@ -727,7 +778,10 @@ CHAT_STORE = {
         // silently eating it.
         this._sendAckTimers[runId] = setTimeout(() => this._checkSendAck(content, runId, chatId), 10000);
 
-        uploadStore.clear();
+        // only the files that went out: anything attached while they were read stays
+        const remaining = uploadStore.filesFor(chatId).filter(f => !attached.includes(f));
+        uploadStore.clear(chatId);
+        uploadStore.restoreFiles(chatId, remaining);
     },
 
     async _sendStop(chatId, runId = null) {
@@ -752,19 +806,16 @@ CHAT_STORE = {
 
         const run = Alpine.store('runs').get(runId, chatId);
         if (!run || run.acked || !['message_sending', 'queued', 'message_received'].includes(run.state)) {
-            // the backend acknowledged, or the stream already resolved
+            // the backend acknowledged, or the stream already resolved (a
+            // reconnect that retired it unacked restored the input itself)
             return;
         }
 
         // no ack within the window: the send went into a dead socket.
-        // restore the message and close the socket so onclose reconnects.
-        const state = chatState(chatId);
-        if (state.userInput) {
-            // the user already started a new draft in the meantime; keep both
-            state.userInput = text + '\n\n' + state.userInput;
-        } else {
-            state.userInput = text;
-        }
+        // restore the message (kept alongside any newer draft) and close the
+        // socket so onclose reconnects.
+        if (!run.user_input) { run.user_input = text; }
+        this.restoreRunInput(run);
         Alpine.store('runs').cancel(runId, chatId, 'ack_timeout');
         // not socket.close(): on a dead socket that waits on a close handshake
         // that never comes, and nothing reconnects until it gives up
@@ -772,13 +823,11 @@ CHAT_STORE = {
     },
 
     _clearSendAck(runId = null, chatId = null) {
-        if (runId) {
-            clearTimeout(this._sendAckTimers[runId]);
-            delete this._sendAckTimers[runId];
-            return;
-        }
-        for (const timer of Object.values(this._sendAckTimers)) { clearTimeout(timer); }
-        this._sendAckTimers = {};
+        // an event without a run id (an unscoped server error) must not disarm
+        // every other chat's pending-send safety net
+        if (!runId) { return; }
+        clearTimeout(this._sendAckTimers[runId]);
+        delete this._sendAckTimers[runId];
     },
 
     async transcribeVoice() {
@@ -813,24 +862,44 @@ CHAT_STORE = {
         });
     },
 
+    // message actions go over the socket; when it's down the payload would be
+    // dropped silently, so say so instead of looking like nothing happened
+    async _sendAction(payload, what) {
+        const sent = await simpleSocketSend(payload);
+        if (!sent) {
+            Alpine.store('ui').notify(`Couldn't ${what}: not connected to the server. Try again in a moment.`);
+            checkWsConnection();
+        }
+        return sent;
+    },
+
     async deleteMessage(turnIndex) {
         const turn = this.turnHistory[turnIndex];
-        if (!turn) return;
-        await simpleSocketSend({
+        if (!turn) return false;
+        return this._sendAction({
             "type": "message_delete",
             "index": turn.first_message_index,
             "chat_id": this.selectedChat
-        });
+        }, 'delete the message');
     },
 
     async regenerateMessage(turnIndex) {
         const turn = this.turnHistory[turnIndex];
-        if (!turn) return;
-        await simpleSocketSend({
+        if (!turn) return false;
+        return this._sendAction({
             "type": "message_regenerate",
             "index": turn.first_message_index,
             "chat_id": this.selectedChat
-        });
+        }, 'regenerate the reply');
+    },
+
+    async clearChat() {
+        const chatId = this.selectedChat;
+        if (!chatId) return false;
+        return this._sendAction({
+            'type': 'user_message', 'content': '/clear', 'chat_id': chatId,
+            'run_id': newRunId(), 'client_id': CLIENT_ID, 'sid': SESSION_ID
+        }, 'clear the chat');
     },
 
     async startEdit(turnIndex) {
@@ -915,14 +984,18 @@ CHAT_STORE = {
             })));
         }
 
-        await simpleSocketSend({
+        const sent = await this._sendAction({
             "type": "message_edit",
             "index": index,
             "content": content,
             "filenames": filenames,
             "files": files,
             "chat_id": this.selectedChat
-        });
+        }, 'save the edit');
+        if (!sent) {
+            // keep the editor open with the user's text so they can retry
+            return false;
+        }
 
         this.editingMessageIndex = null;
         this.editContent = '';
@@ -932,12 +1005,13 @@ CHAT_STORE = {
         // commands in order, so the regenerate sees the edited content.
         // assistant edits are just corrections and keep the history as-is
         if (msg?.role === 'user') {
-            await simpleSocketSend({
+            await this._sendAction({
                 "type": "message_regenerate",
                 "index": index,
                 "chat_id": this.selectedChat
-            });
+            }, 'regenerate the reply');
         }
+        return true;
     },
 
     /* ----------------------
@@ -946,7 +1020,8 @@ CHAT_STORE = {
     async export() {
         try {
             // Get the export string from the backend
-            const exportStr = await simpleApiFetch('/api/chat/export');
+            // by id: the backend's "current" chat can belong to a run in another chat
+            const exportStr = await simpleApiFetch(`/api/chat/export/${encodeURIComponent(this.selectedChat)}`);
             
             if (!exportStr) {
                 throw new Error('Export returned empty data');

@@ -244,8 +244,10 @@
 @media (max-width: 768px) {
     .modal {
         width: 100% !important;
-        height: 100% !important;
-        max-height: 100vh !important;
+        /* 100vh includes the area under iOS Safari's toolbar, which cut off the
+           bottom of the settings; follow the visible viewport like #main-wrapper */
+        height: var(--visual-viewport-height, 100dvh) !important;
+        max-height: var(--visual-viewport-height, 100dvh) !important;
         border: 0 !important;
         border-radius: 0 !important;
         margin: 0 !important;
@@ -256,9 +258,28 @@
         padding: 14px !important;
     }
 
+    /* iOS zooms the whole page into any focused field under 16px */
+    .modal input[type="text"],
+    .modal input[type="password"],
+    .modal input[type="url"],
+    .modal input[type="number"],
+    .modal input[type="search"],
+    .modal textarea,
+    .modal select,
+    #modals input,
+    #modals textarea,
+    #modals select {
+        font-size: 16px !important;
+    }
+
+    .settings-modal .sidebar .nav .mobile-back {
+        color: var(--accent);
+        font-weight: 600;
+    }
+
     .global-search-modal-content {
         width: 100%;
-        max-height: 100vh;
+        max-height: var(--visual-viewport-height, 100dvh);
         top: 0;
         left: 0;
         transform: none !important;
@@ -339,6 +360,14 @@
     }
 
     .chat-title-bar .rename {
+        opacity: 1;
+    }
+}
+
+/* touch devices of any width (tablets too) have no hover to reveal these */
+@media (hover: none) {
+    .chat-title-bar .rename,
+    .chat-title-bar .edit-btn {
         opacity: 1;
     }
 }

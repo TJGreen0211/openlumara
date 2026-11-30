@@ -187,6 +187,57 @@ class WebuiWsFramesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["id"], self.chat_a)
         self.assertEqual(updated["title"], "Renamed A")
 
+    async def test_heartbeat_is_answered_while_a_command_is_still_running(self):
+        # a stop waits for its run to wind down; the client's ping must not wait
+        # behind it, or the client force-reconnects right after pressing Stop
+        release = asyncio.Event()
+        stops = []
+
+        async def slow_stop(*args, **kwargs):
+            stops.append(args)
+            await release.wait()
+            return True
+
+        self.manager.stop = slow_stop
+        ws = FakeWebSocket([
+            {"type": "stop", "run_id": "run-x", "chat_id": self.chat_a},
+            {"type": "ping", "id": 42},
+        ])
+        endpoint = asyncio.create_task(self.endpoint(ws))
+        try:
+            self.assertTrue(await self._wait(lambda: len(stops) == 1))
+            # the stop is still blocked, yet the ping that came after it is answered
+            self.assertTrue(await self._wait(
+                lambda: {"type": "pong", "id": 42} in self.direct_sent))
+            self.assertFalse(endpoint.done())
+        finally:
+            release.set()
+            await asyncio.wait_for(endpoint, timeout=2)
+
+    async def test_rejected_upload_error_is_scoped_to_its_run(self):
+        original = webui_mod.upload_size_error
+        webui_mod.upload_size_error = lambda files: "Attachments are too large"
+        try:
+            await self._drive([{
+                "type": "user_message", "content": "see file", "chat_id": self.chat_b,
+                "run_id": "run-big", "files": [{"name": "a.bin", "data": "AAAA"}],
+            }])
+        finally:
+            webui_mod.upload_size_error = original
+        error = self._events("error")[-1]
+        self.assertEqual(error["error"], "Attachments are too large")
+        self.assertEqual(error["run_id"], "run-big")
+        self.assertEqual(error["chat_id"], self.chat_b)
+        self.assertEqual(self._events("run_queued"), [])
+
+    async def test_failing_command_reports_an_error_instead_of_going_silent(self):
+        await self._drive([{
+            "type": "message_edit", "chat_id": self.chat_a, "index": 99, "content": "x",
+        }])
+        error = self._events("error")[-1]
+        self.assertIn("message_edit", error["error"])
+        self.assertEqual(error["chat_id"], self.chat_a)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,6 +1,28 @@
 const UPLOAD_STORE = {
-    files: [],
+    // pending attachments per chat, like the per-chat composer draft: a file
+    // attached in chat A must not be sent with a message typed in chat B
+    byChat: {},
     dragCount: 0,
+
+    _chatId() {
+        return Alpine.store('chat').selectedChat || '_none';
+    },
+
+    // the visible chat's attachments (read-only view; mutate through the methods)
+    get files() {
+        return this.byChat[this._chatId()] || [];
+    },
+
+    filesFor(chatId) {
+        return this.byChat[chatId] || [];
+    },
+
+    _list(chatId = this._chatId()) {
+        if (!this.byChat[chatId]) {
+            this.byChat[chatId] = [];
+        }
+        return this.byChat[chatId];
+    },
 
     get isDragging() {
         return this.dragCount > 0;
@@ -30,19 +52,29 @@ const UPLOAD_STORE = {
         event.preventDefault();
         const droppedFiles = event.dataTransfer.files;
         if (droppedFiles && droppedFiles.length > 0) {
-            this.files.push(...droppedFiles);
+            this._list().push(...droppedFiles);
         }
         this.dragCount = 0;
     },
 
     addFile(event) {
-        this.files.push(...event.target.files);
-        if (this.files.length === 0) return;
+        if (event.target.files?.length) {
+            this._list().push(...event.target.files);
+        }
         event.target.value = "";
     },
 
     removeFile(index) {
-        this.files.splice(index, 1);
+        this._list().splice(index, 1);
+    },
+
+    // put files back (a send the server rejected); keeps anything attached since
+    restoreFiles(chatId, files) {
+        if (!chatId || !files?.length) return;
+        const list = this._list(chatId);
+        for (const file of files) {
+            if (!list.includes(file)) list.push(file);
+        }
     },
 
     readFileAsBase64(file) {
@@ -61,6 +93,7 @@ const UPLOAD_STORE = {
         const items = event.clipboardData?.items;
         if (!items) return;
 
+        const list = this._list();
         for (const item of items) {
             // Only handle image types
             if (item.type.startsWith('image/')) {
@@ -73,20 +106,19 @@ const UPLOAD_STORE = {
                     const ext = blob.type.split('/')[1] || 'png';
                     let name = `pasted-image-${timestamp}.${ext}`;
                     let n = 1;
-                    while (this.files.some(f => f.name === name)) {
+                    while (list.some(f => f.name === name)) {
                         name = `pasted-image-${timestamp}-${n++}.${ext}`;
                     }
                     const file = new File([blob], name, {
                         type: blob.type
                     });
-                    this.files.push(file);
+                    list.push(file);
                 }
             }
         }
     },
 
-    clear() {
-        this.files = [];
-        this.processed = [];
+    clear(chatId = this._chatId()) {
+        delete this.byChat[chatId];
     }
 };

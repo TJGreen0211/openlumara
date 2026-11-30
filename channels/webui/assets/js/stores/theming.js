@@ -6,8 +6,12 @@ THEME_STORE = {
     mode: localStorage.getItem('themeMode') || 'dark',
     themeCache: {},  // Cache for loaded theme data
     themeList: [],   // List of available theme families
+    _cacheStyleTimer: null,
 
     init() {
+        // a debounced slider cache write must not be lost on a quick navigation
+        window.addEventListener('pagehide', () => this.flushStyleCache());
+
         // Load theme list (just names and modes) - async, doesn't block
         fetch('/api/themes')
             .then(r => r.json())
@@ -104,12 +108,19 @@ THEME_STORE = {
 
         this.applyAccentContrast();
 
+        // native controls/scrollbars and the pre-theme canvas follow the mode
+        root.style.colorScheme = effectiveMode === 'light' ? 'light' : 'dark';
+
         // Switch code syntax highlighting theme based on mode
         const codeThemeLink = document.getElementById('code-theme');
         if (codeThemeLink) {
-            codeThemeLink.href = effectiveMode === 'dark'
-                ? '/assets/css/code-themes/github-dark.css'
-                : '/assets/css/code-themes/github-light.css';
+            // swap only the file name: keeps the ?v= asset version (and any path prefix)
+            const codeTheme = effectiveMode === 'dark' ? 'github-dark.css' : 'github-light.css';
+            const href = codeThemeLink.getAttribute('href') || '';
+            const next = /github-(dark|light)\.css/.test(href)
+                ? href.replace(/github-(dark|light)\.css/, codeTheme)
+                : `/assets/css/code-themes/${codeTheme}`;
+            if (next !== href) { codeThemeLink.setAttribute('href', next); }
         }
 
         // Update state
@@ -119,6 +130,7 @@ THEME_STORE = {
         // Persist
         localStorage.setItem('themeFamily', family);
         localStorage.setItem('themeMode', effectiveMode);
+        this._cacheStyle();
 
         // Dispatch event for other components to react
         document.dispatchEvent(new CustomEvent('theme-changed', {
@@ -146,6 +158,42 @@ THEME_STORE = {
         root.style.setProperty('--accent-contrast', luminance > 0.4 ? '#000000' : '#ffffff');
     },
 
+    // the theme arrives via two fetches after the page has painted; a blocking
+    // script in index.html's <head> re-applies this snapshot of the root's
+    // variables before first paint, so returning visitors don't see an unstyled
+    // (white) flash or the wrong code-block theme
+    _cacheStyle() {
+        // viewport measurements also live on the root; replaying stale ones
+        // would mis-size the layout until the ui store re-measures
+        const skip = new Set(['--visual-viewport-height', '--composer-lift']);
+        const style = document.documentElement.style;
+        const vars = {};
+        for (let i = 0; i < style.length; i++) {
+            const name = style[i];
+            if (!skip.has(name)) { vars[name] = style.getPropertyValue(name); }
+        }
+        try {
+            localStorage.setItem('themeStyleCache', JSON.stringify(vars));
+        } catch (e) { /* storage full / blocked: the flash just comes back */ }
+    },
+
+    // sliders fire @input continuously; coalesce their full-style snapshots
+    _scheduleCacheStyle() {
+        if (this._cacheStyleTimer) { return; }
+        this._cacheStyleTimer = setTimeout(() => {
+            this._cacheStyleTimer = null;
+            this._cacheStyle();
+        }, 200);
+    },
+
+    flushStyleCache() {
+        if (this._cacheStyleTimer) {
+            clearTimeout(this._cacheStyleTimer);
+            this._cacheStyleTimer = null;
+        }
+        this._cacheStyle();
+    },
+
     // Toggle mode (dark/light)
     toggleMode() {
         this.apply(this.family, this.mode === 'dark' ? 'light' : 'dark');
@@ -167,14 +215,16 @@ THEME_STORE = {
             root.style.setProperty('--font-primary', base['--font-primary'] || 'system-ui, sans-serif');
             root.style.setProperty('--code-font', base['--code-font'] || 'monospace');
         }
+        this._cacheStyle();
     },
-    
+
     // Set font size
     setFontSize(size) {
         localStorage.setItem('fontSize', size);
 
         const root = document.documentElement;
         root.style.setProperty('--font-size-base', `${size}px`);
+        this._cacheStyle();
     },
 
     // Load Google Font

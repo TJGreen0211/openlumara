@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" x-data="{ username: '', password: '', loading: false }">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
     <title>Login - TJ GPT</title>
     <link rel="stylesheet" href="{{ url_for('assets', path='css/base/base.css') ~ '?v=' ~ asset_version }}">
     <link rel="stylesheet" href="{{ url_for('assets', path='css/login.css') ~ '?v=' ~ asset_version }}">
@@ -11,21 +12,35 @@
     <div class="login-wrapper">
         <div class="login-card">
             <h1>TJ GPT</h1>
-            <form method="POST" action="/login" @submit="loading = true">
+            <!-- plain JS, no Alpine on this page: disable the button once the form is
+                 submitted so a double click doesn't count as two (rate-limited) attempts -->
+            <form method="POST" action="/login" id="login-form"
+                  onsubmit="document.getElementById('login-submit').disabled = true;">
                 {% if error %}
-                    <div class="error-msg">{{ error }}</div>
+                    <div class="error-msg" role="alert">{{ error }}</div>
                 {% endif %}
                 <div class="form-group">
                     <label for="username">Username</label>
-                    <input type="text" id="username" name="username" x-model="username" required>
+                    <!-- autocapitalize off: iOS would otherwise capitalize the first letter,
+                         which then fails as "Invalid credentials" -->
+                    <input type="text" id="username" name="username" value="{{ username or '' }}"
+                           autocomplete="username" autocapitalize="none" autocorrect="off"
+                           spellcheck="false" required {% if not username %}autofocus{% endif %}>
                 </div>
                 <div class="form-group">
                     <label for="password">Password</label>
-                    <input type="password" id="password" name="password" x-model="password" required>
+                    <input type="password" id="password" name="password"
+                           autocomplete="current-password" required {% if username %}autofocus{% endif %}>
                 </div>
-                <button type="submit" :disabled="loading">Sign In</button>
+                <button type="submit" id="login-submit">Sign In</button>
             </form>
         </div>
     </div>
+    <script>
+        // coming back to this page from the bfcache would keep the button disabled
+        window.addEventListener('pageshow', function () {
+            document.getElementById('login-submit').disabled = false;
+        });
+    </script>
 </body>
 </html>

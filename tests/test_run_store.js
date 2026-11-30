@@ -70,7 +70,14 @@ function makeEnv() {
     stores.update = { check() {} };
     stores.meets = { attendeesOpen: false, active: false };
     stores.voice = { isDictated: () => false };
-    stores.upload = { files: [], clear() {}, readFileAsBase64: async () => '' };
+    stores.upload = {
+        byChat: {},
+        get files() { return this.byChat[stores.chat?.selectedChat] || []; },
+        filesFor(chatId) { return this.byChat[chatId] || []; },
+        restoreFiles(chatId, files) { this.byChat[chatId] = [...(this.byChat[chatId] || []), ...files]; },
+        clear(chatId) { delete this.byChat[chatId]; },
+        readFileAsBase64: async () => ''
+    };
     stores.settings = { settings: {} };
 
     vm.runInNewContext(
@@ -254,6 +261,145 @@ function makeEnv() {
     assert.equal(runs.get('ghost').state, 'cancelled');
     assert.equal(runs.get('live').state, 'queued');
     assert.ok(recordings.some(r => r[0] === 'cancelArtifact' && r[1] === 'ghost'));
+}
+
+// a message the server confirmed queuing is NOT given back on reconnect: it may
+// have run and finished while the socket was down, so it's already in the chat
+{
+    const { runs, handle, chat } = makeEnv();
+    runs.create('busy', 'chat-a', 'streaming');
+    runs.beginSend({ run_id: 'second', chat_id: 'chat-a', content: 'follow-up' });
+    await handle('run_queued', { run_id: 'second', chat_id: 'chat-a', position: 1 });
+    runs.beginReconcile();
+    await handle('resync_complete');
+    assert.equal(runs.get('second').state, 'cancelled');
+    assert.equal(chat.user_input, '');
+}
+
+// a server-queued message that then errors (never ran) is still given back
+{
+    const { runs, handle, chat } = makeEnv();
+    runs.create('busy', 'chat-a', 'streaming');
+    runs.beginSend({ run_id: 'q-err', chat_id: 'chat-a', content: 'retry me' });
+    await handle('run_queued', { run_id: 'q-err', chat_id: 'chat-a', position: 1 });
+    await handle('error', { error: 'Chat not found', run_id: 'q-err', chat_id: 'chat-a' });
+    assert.equal(chat.user_input, 'retry me');
+}
+
+// attachments are dropped once the server has the message
+{
+    const { runs, handle } = makeEnv();
+    const run = runs.beginSend({ run_id: 'with-file', chat_id: 'chat-a', content: 'pic' });
+    run.attachments = [{ name: 'big.png' }];
+    await handle('user_message_confirmed', { run_id: 'with-file', chat_id: 'chat-a', index: 0 });
+    assert.equal(runs.get('with-file').attachments, null);
+}
+
+// cancelling an attachment-only queued send gives the files back too
+{
+    const { runs, handle, stores } = makeEnv();
+    runs.create('busy', 'chat-a', 'streaming');
+    const file = { name: 'only.png' };
+    const run = runs.beginSend({ run_id: 'files-only', chat_id: 'chat-a', content: '' });
+    run.attachments = [file];
+    await handle('run_cancelled', { run_id: 'files-only', chat_id: 'chat-a', reason: 'stopped' });
+    assert.equal(runs.get('files-only').state, 'cancelled');
+    assert.deepEqual(stores.upload.filesFor('chat-a'), [file]);
+}
+
+// a send the server never saw (dead socket) gets its text back on reconcile, once
+{
+    const { runs, handle, chat } = makeEnv();
+    runs.beginSend({ run_id: 'lost', chat_id: 'chat-a', content: 'my question' });
+    runs.beginReconcile();
+    await handle('resync_complete');
+    assert.equal(runs.get('lost').state, 'cancelled');
+    assert.equal(chat.user_input, 'my question');
+    // a second terminal path (ack timer) must not duplicate it
+    chat._checkSendAck('my question', 'lost', 'chat-a');
+    assert.equal(chat.user_input, 'my question');
+}
+
+// reconcile waits for stream_resume events queued behind a slow chat chain
+{
+    const { runs, handle } = makeEnv();
+    runs.create('slow-live', 'chat-b', 'streaming');
+    runs.beginReconcile();
+    runs.enqueue('chat-b', () => new Promise(resolve => setTimeout(resolve, 30)));
+    runs.enqueue('chat-b', () => handle('stream_resume', { run_id: 'slow-live', chat_id: 'chat-b', status: 'running' }));
+    await handle('resync_complete');
+    assert.equal(runs.get('slow-live').state, 'streaming');
+}
+
+// a reconnect while resync_complete waits must not retire the newer socket's runs
+{
+    const { runs, handle } = makeEnv();
+    runs.beginReconcile();
+    let release;
+    runs._chains.set('chat-a', new Promise(resolve => { release = resolve; }));
+    const pending = handle('resync_complete');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    runs.beginReconcile();
+    const live = runs.create('new-live', 'chat-a', 'streaming');
+    live._reconcileToken = runs._reconcileToken;
+    release();
+    await pending;
+    assert.equal(runs.get('new-live').state, 'streaming');
+    if (runs._reconcileTimer) {
+        clearTimeout(runs._reconcileTimer);
+        runs._reconcileTimer = null;
+    }
+}
+
+// an unscoped error must not disarm other chats' send-ack timers; a scoped one
+// rejected before the server took it gives the text and attachments back
+{
+    const { runs, handle, chat, stores } = makeEnv();
+    chat._sendAckTimers['other'] = setTimeout(() => {}, 100000);
+    await handle('error', { error: 'boom' });
+    assert.ok(chat._sendAckTimers['other'], 'unscoped error cleared another run\'s ack timer');
+    clearTimeout(chat._sendAckTimers['other']);
+
+    const file = { name: 'big.bin' };
+    const run = runs.beginSend({ run_id: 'too-big', chat_id: 'chat-a', content: 'see attached' });
+    run.attachments = [file];
+    await handle('error', { error: 'too large', run_id: 'too-big', chat_id: 'chat-a' });
+    assert.equal(runs.get('too-big').state, 'error');
+    assert.equal(runs.isBusy('chat-a'), false);
+    assert.equal(chat.user_input, 'see attached');
+    assert.deepEqual(stores.upload.filesFor('chat-a'), [file]);
+}
+
+// user_message_added / confirmed set the live run's history cutoff
+{
+    const { runs, handle } = makeEnv();
+    runs.beginSend({ run_id: 'cut', chat_id: 'chat-a', content: 'x' });
+    await handle('user_message_added', { run_id: 'cut', chat_id: 'chat-a', message: { index: 4 } });
+    assert.equal(runs.get('cut').cutoffIndex, 4);
+    await handle('user_message_confirmed', { run_id: 'cut', chat_id: 'chat-a', index: 5 });
+    assert.equal(runs.get('cut').cutoffIndex, 5);
+}
+
+// a resume naming an id owned by another chat is skipped, not a crash
+{
+    const { runs } = makeEnv();
+    runs.create('shared', 'chat-a', 'streaming');
+    const touched = runs.upsertResume([{ run_id: 'shared', chat_id: 'chat-b', status: 'running' }]);
+    assert.deepEqual(plain(touched), []);
+}
+
+// pruning finished runs never deletes one that was revived
+{
+    const { runs } = makeEnv();
+    runs.create('revived', 'chat-a', 'streaming');
+    runs.finish('revived', 'chat-a');
+    runs.getOrCreate('revived', 'chat-a', 'streaming');
+    for (let i = 0; i < 120; i++) {
+        runs.create(`f${i}`, 'chat-b', 'streaming');
+        runs.finish(`f${i}`, 'chat-b');
+    }
+    assert.ok(runs.get('revived'), 'live run was pruned');
+    assert.equal(runs.get('f0'), null);
 }
 
 // temporary command bubbles can be retired after the reply has been shown

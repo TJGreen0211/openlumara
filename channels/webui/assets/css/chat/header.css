@@ -136,6 +136,12 @@ header {
             }
         }
 
+        /* the last meeting failed to start; the pill above the input bar says why */
+        &#record-meet-btn.has-error {
+            border-color: color-mix(in srgb, var(--error) 45%, var(--border-color));
+            color: var(--error);
+        }
+
         &.active svg,
         &#record-meet-btn svg,
         &#new-meet-btn svg,

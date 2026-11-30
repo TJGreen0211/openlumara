@@ -1,5 +1,11 @@
 <aside class="sidebar" x-show="activeCategory">
     <nav class="nav">
+        <!-- mobile: the strip below only fits a few categories; this returns to the full list -->
+        <button type="button" class="item mobile-back" x-show="mobile" @click="backToCategories()"
+                aria-label="All settings categories">
+            <span>&lsaquo; All</span>
+        </button>
+
         <template x-for="[cat, data] in $store.settings.sortedCategories" :key="cat">
             <div x-animate.duration.150ms>
                 <button 

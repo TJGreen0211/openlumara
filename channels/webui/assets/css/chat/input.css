@@ -32,7 +32,7 @@
         }
 
         /* icon buttons inside the composer */
-        #upload, #voice-record {
+        #upload, #voice-record, #queue-send {
             padding: 0;
             width: 36px;
             height: 36px;
@@ -69,6 +69,15 @@
         #voice-record:hover:not(:disabled) {
             background: var(--bg-tertiary);
             color: var(--text-primary);
+        }
+
+        /* the one thing to do with typed text while a reply runs: accent it */
+        #queue-send {
+            color: var(--accent);
+
+            &:hover {
+                background: var(--bg-tertiary);
+            }
         }
 
         #input-wrapper {
@@ -213,7 +222,8 @@
                 animation: voicePulse 1.5s ease-in-out infinite;
             }
 
-            &.loading {
+            &.loading,
+            &.starting {
                 opacity: 0.7;
                 cursor: wait;
             }
@@ -399,6 +409,76 @@ body.token-bar-hidden #chat-window #input {
     .voice-live-timer {
         font-variant-numeric: tabular-nums;
     }
+
+    .voice-live-error {
+        color: var(--error);
+    }
+}
+
+/* ==========================================================================
+ *  Voice / Meeting Error Pill
+ *
+ *  a failed dictation (#voice-error, with "Retry transcription") or a meeting
+ *  that couldn't start (#meet-error) shows in the same slot as #voice-live.
+ *  .inline puts the same pill inside the meeting bar / completion card instead
+ * ========================================================================== */
+
+#chat-window .input-alert {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 4px 6px 4px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--error);
+    background: var(--bg-secondary);
+    border: 1px solid var(--error);
+    border-radius: 12px;
+    max-width: calc(100% - 36px);
+    z-index: 8;
+
+    &.inline {
+        position: static;
+        max-width: none;
+        white-space: normal;
+    }
+
+    .input-alert-text {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .input-alert-btn {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 3px 10px;
+        font-size: 12px;
+        color: var(--text-primary);
+        background: var(--bg-tertiary);
+        border: 1px solid var(--border-color);
+        border-radius: 999px;
+        cursor: pointer;
+
+        &:hover {
+            color: var(--accent);
+            border-color: var(--accent);
+        }
+    }
+
+    .input-alert-close {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border-radius: 50%;
+
+        svg { width: 12px; height: 12px; }
+    }
 }
 
 /* ==========================================================================
@@ -465,6 +545,15 @@ body.token-bar-hidden #chat-window #input {
         font-size: 11px;
     }
 
+    .meet-source {
+        padding: 1px 8px;
+        font-size: 11px;
+        color: var(--text-muted);
+        background: var(--bg-tertiary);
+        border: 1px solid var(--border-color);
+        border-radius: 999px;
+    }
+
     .meet-timer,
     .meet-words {
         color: var(--text-muted);
@@ -507,6 +596,11 @@ body.token-bar-hidden #chat-window #input {
         &:hover {
             color: var(--accent);
             border-color: var(--accent);
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: wait;
         }
     }
 

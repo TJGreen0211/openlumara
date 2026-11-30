@@ -67,6 +67,30 @@
 
         <link rel="stylesheet" id="code-theme" href="{{ url_for('assets', path='css/code-themes/github-dark.css') ~ '?v=' ~ asset_version }}">
 
+        <!--
+            blocking on purpose: the theme itself loads via fetch after first paint, so
+            replay the last applied theme variables (and pick the matching code theme)
+            now, before anything is drawn. stores/theming.js keeps the snapshot current
+        -->
+        <script>
+            (function () {
+                var root = document.documentElement;
+                var mode = 'dark';
+                try {
+                    mode = localStorage.getItem('themeMode') || 'dark';
+                    var vars = JSON.parse(localStorage.getItem('themeStyleCache') || 'null');
+                    if (vars && typeof vars === 'object') {
+                        for (var name in vars) { root.style.setProperty(name, vars[name]); }
+                    }
+                } catch (e) { /* no storage: the theme applies once it has loaded */ }
+                root.style.colorScheme = mode === 'light' ? 'light' : 'dark';
+                if (mode === 'light') {
+                    var link = document.getElementById('code-theme');
+                    if (link) { link.setAttribute('href', link.getAttribute('href').replace('github-dark.css', 'github-light.css')); }
+                }
+            })();
+        </script>
+
     </head>
     <body>
         <!-- 

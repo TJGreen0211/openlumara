@@ -55,7 +55,28 @@ function settingsModal() {
                 this.themeMode = e.detail.mode;
             });
 
-            this.activeCategory = "appearance";
+            // on a phone the nav is a cramped horizontal strip, so open on the full
+            // category list instead (index.html shows it while activeCategory is null)
+            this.activeCategory = this.mobile ? null : "appearance";
+
+            // each open starts from the top level again on mobile. only on the
+            // transition to open: rotating the device mid-session flips `mobile`
+            // and must not throw the user out of the page they're on
+            let wasOpen = false;
+            Alpine.effect(() => {
+                const open = Alpine.store('ui').currentModal === 'settings';
+                if (open && !wasOpen && this.mobile) {
+                    this.backToCategories();
+                }
+                wasOpen = open;
+            });
+        },
+
+        // mobile: back from a category to the full category list
+        backToCategories() {
+            this.activeCategory = null;
+            this.activeModule = null;
+            this.activeChannel = null;
         },
 
         async closeAndSave() {
@@ -247,6 +268,7 @@ function settingsModal() {
             this.fontSize = size;
             localStorage.setItem('fontSize', size);
             document.documentElement.style.setProperty('--font-size-base', `${size}px`);
+            Alpine.store('theme')._scheduleCacheStyle();
         },
         
         // Alpine-reactive chat width change
@@ -254,6 +276,7 @@ function settingsModal() {
             this.chatWidth = width;
             localStorage.setItem('chatContentWidth', width);
             document.documentElement.style.setProperty('--chat-content-width', `${width}%`);
+            Alpine.store('theme')._scheduleCacheStyle();
         },
         
         // Alpine-reactive message width change
@@ -261,6 +284,7 @@ function settingsModal() {
             this.messageWidth = width;
             localStorage.setItem('messageMaxWidth', width);
             document.documentElement.style.setProperty('--message-max-width', `${width}%`);
+            Alpine.store('theme')._scheduleCacheStyle();
         },
         
         // Alpine-reactive theme family selection

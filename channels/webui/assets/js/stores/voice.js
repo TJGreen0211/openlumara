@@ -40,6 +40,11 @@ const VOICE_STORE = {
     recording: false,
     transcribing: false,
     error: null,
+    canRetry: false,        // the last dictation's transcription failed; its audio is kept for a retry
+
+    _starting: false,       // latch while startRecording runs (blocks a rapid 2nd click)
+    _chatId: null,          // the chat a dictation started in: its draft gets the text
+    _retryWav: null,        // base64 WAV of the last dictation whose transcription failed
 
     // 'dictation' (one-shot into the input field) or 'meeting' (long-running,
     // compacts the buffer, streams committed segments to the meets store instead
@@ -126,6 +131,67 @@ const VOICE_STORE = {
     // silence threshold: max(vadAbsMin, noise floor * vadFloorFactor), the floor adapts
     vadFloorFactor: 3.0,
     vadAbsMin: 0.006,
+
+    // stop a dictation when the user switches chats: the text then lands in the
+    // draft of the chat it was started in, never in the newly selected one
+    init() {
+        Alpine.effect(() => {
+            const selected = Alpine.store("chat").selectedChat;
+            if (this.recording && this.mode !== "meeting" && this._chatId != null && selected !== this._chatId) {
+                setTimeout(() => this.stopRecording(), 0);
+            }
+        });
+    },
+
+    // the draft (input text) of the chat this dictation belongs to. null (= the
+    // selected chat) when the dictation started before that chat had an id
+    _draftState() {
+        if (this._chatId != null && typeof chatState === "function") {
+            return chatState(this._chatId);
+        }
+        return null;
+    },
+
+    _readDraft() {
+        const state = this._draftState();
+        if (state) {
+            return state.userInput || "";
+        }
+        const chat = Alpine.store("chat");
+        return chat ? (chat.user_input || "") : "";
+    },
+
+    _setDraft(value) {
+        const state = this._draftState();
+        if (state) {
+            state.userInput = value;
+            return;
+        }
+        const chat = Alpine.store("chat");
+        if (chat) {
+            chat.user_input = value;
+        }
+    },
+
+    dismissError() {
+        this.error = null;
+        this._retryWav = null;
+        this.canRetry = false;
+    },
+
+    // closes an AudioContext that primeAudio() opened for a start that then failed
+    // before recording began (otherwise it lingers until the next recording)
+    _dropPrimedAudio() {
+        if (this.recording || !this._ctx) {
+            return;
+        }
+        try {
+            if (this._ctx.state !== "closed") {
+                this._ctx.close();
+            }
+        } catch (err) { /* already closed */ }
+        this._ctx = null;
+    },
 
     isSupported() {
         const hasContext = !!(window.AudioContext || window.webkitAudioContext);
@@ -217,11 +283,29 @@ const VOICE_STORE = {
         return this._ctx;
     },
 
+    // thin latch wrapper: the start below awaits the mic permission and the audio
+    // worklet before `recording` turns true, so without a synchronous latch a quick
+    // second click would open a second stream (and leave the mic indicator on)
     async startRecording(opts = {}) {
         if (this.recording) {
             return true;
         }
+        if (this._starting) {
+            return false;
+        }
+        this._starting = true;
+        try {
+            return await this._doStartRecording(opts);
+        } finally {
+            this._starting = false;
+        }
+    },
+
+    async _doStartRecording(opts = {}) {
         this.error = null;
+        // a new recording replaces any failed dictation still waiting for a retry
+        this._retryWav = null;
+        this.canRetry = false;
         if (!this.isSupported()) {
             this.error = "Voice input is not supported in this browser.";
             return false;
@@ -232,8 +316,9 @@ const VOICE_STORE = {
         // alive here even though the getUserMedia dialog below will burn it
         this.primeAudio();
 
-        // a reply being read aloud would be picked up by the mic
-        try { Alpine.store("speech").stop(); } catch (e) {}
+        // a reply being read aloud would be picked up by the mic (auto-reads
+        // queued for other chats stay queued)
+        try { Alpine.store("speech").stopPlayback(); } catch (e) {}
 
         const mode = (opts && opts.mode === "meeting") ? "meeting" : "dictation";
         this.mode = mode;
@@ -246,8 +331,11 @@ const VOICE_STORE = {
         }
 
         const chat = Alpine.store("chat");
-        this._prefix = chat ? (chat.user_input || "").trim() : "";
-        this._lastWritten = chat ? (chat.user_input || "") : "";
+        // a dictation belongs to the chat it started in, even if the user switches away
+        this._chatId = (mode !== "meeting" && chat) ? chat.selectedChat : null;
+        const draft = this._readDraft();
+        this._prefix = draft.trim();
+        this._lastWritten = draft;
         this._wroteInput = false;
         this._committed = "";
         this.preview = "";
@@ -278,6 +366,7 @@ const VOICE_STORE = {
                     audio: { echoCancellation: true, noiseSuppression: true }
                 });
             } catch (err) {
+                this._dropPrimedAudio();
                 this.error = err.name === "NotAllowedError"
                     ? "Microphone access was denied. Please allow microphone access in your browser settings."
                     : `Failed to start recording: ${err.message}`;
@@ -654,20 +743,23 @@ const VOICE_STORE = {
     // writes the dictated text into the chat input after any text that was already
     // there. only called once the dictation has ended - the field never changes while
     // the user is still speaking. skips the write if the user edited the field meanwhile
-    _writeInput() {
+    // the draft written is the one of the chat the dictation started in (_draftState).
+    // append = add the text after a draft edited meanwhile instead of skipping (retry)
+    _writeInput(append = false) {
         if (this.recording) {
             return;
         }
-        const chat = Alpine.store("chat");
-        if (!chat) {
-            return;
-        }
-        if (chat.user_input !== this._lastWritten) {
-            return;
-        }
         const text = this._committed;
-        const next = this._prefix ? `${this._prefix} ${text}`.trim() : text;
-        chat.user_input = next;
+        const current = this._readDraft();
+        let next;
+        if (current === this._lastWritten) {
+            next = this._prefix ? `${this._prefix} ${text}`.trim() : text;
+        } else if (append && text) {
+            next = current.trim() ? `${current.trim()} ${text}` : text;
+        } else {
+            return;
+        }
+        this._setDraft(next);
         this._lastWritten = next;
         this._wroteInput = this.mode !== "meeting" && !!text.trim();
     },
@@ -731,19 +823,30 @@ const VOICE_STORE = {
             if (heard && heard.text && heard.to >= spokeUntil) {
                 text = heard.text;
             } else {
+                let wav = null;
                 try {
+                    wav = pcmToWavBase64(pcm, rate, this.targetRate);
                     const result = await simpleApiPost("/api/voice/transcribe", {
-                        audio_data: pcmToWavBase64(pcm, rate, this.targetRate),
+                        audio_data: wav,
                         format: "wav"
                     });
                     text = (result && result.text) ? String(result.text).trim() : "";
                 } catch (err) {
-                    // keep what the caption heard rather than losing the dictation
+                    // keep what the caption heard rather than losing the dictation,
+                    // and keep the audio so the transcription can be retried
                     text = (heard && heard.text) || "";
-                    this.error = `Transcription failed: ${err}`;
+                    if (session === this._session) {
+                        this._retryWav = wav;
+                        this.canRetry = !!wav;
+                        this.error = `Transcription failed: ${err}`;
+                    }
                 }
             }
             if (session === this._session) {
+                // a transcription that worked clears a caption error from mid-dictation
+                if (!this._retryWav) {
+                    this.error = null;
+                }
                 this._committed = text;
                 this.preview = "";
                 this._writeInput();
@@ -754,6 +857,37 @@ const VOICE_STORE = {
             }
         }
         return this._fullText();
+    },
+
+    // re-sends the audio of the last dictation whose transcription failed and puts the
+    // result in the draft of the chat it was dictated in
+    async retryTranscription() {
+        const wav = this._retryWav;
+        if (!wav || this.recording || this.transcribing || this._starting) {
+            return;
+        }
+        const session = this._session;
+        this.error = null;
+        this.transcribing = true;
+        try {
+            const result = await simpleApiPost("/api/voice/transcribe", { audio_data: wav, format: "wav" });
+            const text = (result && result.text) ? String(result.text).trim() : "";
+            if (session !== this._session) {
+                return;
+            }
+            this._retryWav = null;
+            this.canRetry = false;
+            this._committed = text;
+            this._writeInput(true);
+        } catch (err) {
+            if (session === this._session) {
+                this.error = `Transcription failed: ${err}`;
+            }
+        } finally {
+            if (session === this._session) {
+                this.transcribing = false;
+            }
+        }
     },
 
     // Enter (without Shift) while dictating stops and sends, wherever focus is. capture
@@ -790,7 +924,12 @@ const VOICE_STORE = {
         }
         await this.stopRecording();
         const chat = Alpine.store("chat");
-        const text = (chat && chat.user_input) || "";
+        // the user switched chats while the dictation was being transcribed: the text
+        // stays in the original chat's draft instead of being sent to this one
+        if (!chat || (this._chatId != null && chat.selectedChat !== this._chatId)) {
+            return;
+        }
+        const text = chat.user_input || "";
         if (!text.trim() && !Alpine.store("upload").files.length) {
             return;
         }
