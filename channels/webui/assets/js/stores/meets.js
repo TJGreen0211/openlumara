@@ -523,7 +523,7 @@ const MEETS_STORE = {
         this.stopping = false;
         const voice = Alpine.store("voice");
         const chat = Alpine.store("chat");
-        const streamStore = Alpine.store("stream");
+        const runs = Alpine.store("runs");
         if (!voice.isSupported()) {
             this.setError("Voice input is not supported in this browser.");
             return;
@@ -532,17 +532,10 @@ const MEETS_STORE = {
             this.setError("The microphone is already in use.");
             return;
         }
-        if (streamStore.state !== "idle") {
-            this.setError("Wait for the current reply to finish before starting a meeting.");
+        if (runs.isBusy(targetChatId || chat.selectedChat)) {
+            this.setError("Wait for this chat's reply to finish before starting a meeting.");
             return;
         }
-        if (targetChatId && chat.selectedChat !== targetChatId) {
-            // in-chat meetings only ever start from the room's own UI, so the
-            // room must be the open chat - never record into a random chat
-            this.setError("Open the meeting room chat first to start a meeting in it.");
-            return;
-        }
-
         // cross-tab guard: another tab with a fresh lock already owns the mic
         try {
             const raw = localStorage.getItem("ol_meeting_lock");
@@ -576,7 +569,10 @@ const MEETS_STORE = {
         // gesture the moment it opens (see voice.primeAudio)
         voice.primeAudio();
         // a reply being read aloud would end up in the meeting recording
-        try { Alpine.store("speech").stop(); } catch (e) {}
+        try {
+            const speech = Alpine.store("speech");
+            if (speech.stopPlayback) { speech.stopPlayback(); } else { speech.stop(); }
+        } catch (e) {}
 
         // open the audio source once; the voice (PCM) and the MediaRecorder
         // (retention) share this single stream. the source is auto-picked:
@@ -703,7 +699,7 @@ const MEETS_STORE = {
             throw new Error("The new meeting chat could not be loaded.");
         }
         try {
-            await simpleApiPost(`/api/chat/rename/${this.chatId}`, { title: this.title });
+            await simpleApiPost(`/api/chat/rename/${this.chatId}`, { title: this.title, chat_id: this.chatId });
         } catch (e) {
             console.warn("meeting chat rename failed (continuing)", e);
         }
@@ -1050,15 +1046,22 @@ const MEETS_STORE = {
         this._notesLabelled = labelled;
 
         // chat_id pins the transcript to the meeting chat even if the user
-        // navigated to another chat meanwhile (the server switches + broadcasts).
-        // queued rather than dropped if the socket is down: after a long meeting
-        // on a phone with the screen locked, it usually is
-        queueSocketSend({ type: "user_message", content: lines.join("\n"), chat_id: this.chatId });
+        // navigated away: the run is scoped there without moving the view.
+        // queued rather than dropped if the socket is down (a phone that was
+        // locked for a long meeting usually is)
+        queueSocketSend({
+            type: "user_message",
+            content: lines.join("\n"),
+            chat_id: this.chatId,
+            run_id: newRunId(),
+            client_id: CLIENT_ID,
+            sid: SESSION_ID
+        });
     },
 
     // "Regenerate notes": the same instructions as the first time, for the latest transcript
     async generateNotes() {
-        if (Alpine.store("stream").state !== "idle") {
+        if (!this.chatId || Alpine.store("runs").isBusy(this.chatId)) {
             return;
         }
         const attendees = this.attendeeList();
@@ -1069,10 +1072,13 @@ const MEETS_STORE = {
         const head = attendees.length
             ? `Attendees (listed by the user, replacing any earlier list): ${attendees.join(", ")}\n\n`
             : "";
-        await simpleSocketSend({
+        queueSocketSend({
             type: "user_message",
             content: head + instructions,
-            chat_id: this.chatId
+            chat_id: this.chatId,
+            run_id: newRunId(),
+            client_id: CLIENT_ID,
+            sid: SESSION_ID
         });
     },
 
@@ -1080,14 +1086,6 @@ const MEETS_STORE = {
     // the user navigated to another chat after the previous one finished
     async startNewMeeting() {
         if (!this.chatId || this.active || this.stopping) {
-            return;
-        }
-        const chat = Alpine.store("chat");
-        if (chat.selectedChat !== this.chatId) {
-            await chat.loadChat(this.chatId);
-        }
-        if (chat.selectedChat !== this.chatId) {
-            this.setError("Could not open the meeting room chat.");
             return;
         }
         await this.startMeeting({ targetChatId: this.chatId });

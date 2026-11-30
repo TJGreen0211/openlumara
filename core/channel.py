@@ -67,12 +67,17 @@ class Channel:
         self.push_queue = asyncio.Queue()
         self._queue_task = None
 
-        # Persistent state for the tool renderer
-        self._tool_state = {
+        # View-state for the tool renderer (active runs override it)
+        self._view_tool_state = {
             "name": None,
             "raw_args": "",
             "keys_state": {}
         }
+
+    @property
+    def _tool_state(self):
+        execution = core.context.get_execution(channel=self)
+        return execution.tool_state if execution is not None else self._view_tool_state
 
     async def init(self):
         """async class constructor. gets called by manager._load_channels()"""
@@ -98,6 +103,14 @@ class Channel:
         called when the entire framework has fully initialized
         (when the message "[CORE] Startup complete" shows up)
         """
+        pass
+
+    def should_defer_chat_switch(self, old_id):
+        """Channels with background runs can postpone exit hooks until quiescent."""
+        return False
+
+    def defer_chat_switch(self, old_id, new_id, old_messages):
+        """Queue a postponed on_chat_switch; no-op by default."""
         pass
 
     async def _shutdown(self):
@@ -133,18 +146,35 @@ class Channel:
             )
         return self._cached_on_push_accepts_username
 
+    def _on_push_accepts_chat_id(self):
+        """Only pass chat scope to channels whose on_push supports it."""
+        if not hasattr(self, "_cached_on_push_accepts_chat_id"):
+            params = inspect.signature(self.on_push).parameters
+            self._cached_on_push_accepts_chat_id = (
+                "chat_id" in params or
+                any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            )
+        return self._cached_on_push_accepts_chat_id
+
     async def _push_consumer(self):
         """Consumes messages from the queue and triggers on_push sequentially"""
         while not getattr(self, "_shutting_down", False):
             try:
                 item = await self.push_queue.get()
+                chat_id = None
                 if isinstance(item, tuple):
-                    message, username = item
+                    if len(item) == 3:
+                        message, username, chat_id = item
+                    else:
+                        message, username = item
                 else:
                     message, username = item, None
                 formatted = self.format_message(message)
                 if self._on_push_accepts_username():
-                    await self.on_push(formatted, username=username)
+                    if chat_id is not None and self._on_push_accepts_chat_id():
+                        await self.on_push(formatted, username=username, chat_id=chat_id)
+                    else:
+                        await self.on_push(formatted, username=username)
                 else:
                     await self.on_push(formatted)
                 self.push_queue.task_done()

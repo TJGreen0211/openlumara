@@ -26,7 +26,7 @@
             this.newCategoryName = '';
         }
     }">
-        <button class="add-cat-btn" :disabled="$store.stream.state !== 'idle' || creatingCategory" @click="creatingCategory = true" title="New category" aria-label="New category">
+        <button class="add-cat-btn" :disabled="creatingCategory" @click="creatingCategory = true" title="New category" aria-label="New category">
             {% include 'svg/add.svg' %}
             <span class="label">New category</span>
         </button>
@@ -60,13 +60,10 @@
             <ul :class="{
                     'item': true,
                     'active': category == $store.chat.selectedCategory,
-                    'disabled': $store.stream.state !== 'idle' && category !== $store.chat.selectedCategory,
                     'drop-candidate': $store.chat.draggedChatId && category !== $store.chat.draggedChatCategory,
                     'drop-target': $store.chat.dragHoverCategory === category && category !== $store.chat.draggedChatCategory
                 }"
                 @click="
-                    if ($store.stream.state !== 'idle') { return }
-
                     $store.chat.selectCategory(category);
                     if ($store.ui.isMobile) {
                         await $store.ui.backFromCategories();
@@ -187,10 +184,9 @@
                         class="item"
                         :class="{
                             'active': chat.id === $store.chat.selectedChat,
-                            'disabled': $store.stream.state !== 'idle' && chat.id !== $store.chat.selectedChat,
                             'renaming': renaming
                         }"
-                        :draggable="$store.stream.state === 'idle' && !renaming"
+                        :draggable="!renaming"
                         @dragstart="$store.chat.draggedChatId = chat.id; $store.chat.draggedChatCategory = chat.category; $event.dataTransfer.effectAllowed = 'move'; $event.dataTransfer.setData('text/plain', chat.id)"
                         @dragend="$store.chat.draggedChatId = null; $store.chat.draggedChatCategory = null; $store.chat.dragHoverCategory = null"
                         @click="
@@ -219,6 +215,17 @@
                                     </template>
                                     <!-- one menu button for every device; it fades in on hover/focus and is always visible on touch -->
                                     <div class="item-actions" @click.stop>
+                                        <template x-if="$store.runs.isBusy(chat.id)">
+                                            <span class="run-badge" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding:1px 5px;border-radius:999px;background:rgba(99,102,241,.18);color:#a5b4fc;font-size:10px;line-height:1.4"
+                                                  :title="$store.runs.activeRunIds(chat.id).length ? 'Generating in this chat' : 'Queued in this chat'">
+                                                <span x-text="$store.runs.activeRunIds(chat.id).length ? 'Running' : 'Queued'"></span>
+                                                <button type="button" @click.stop="await $store.chat.stopGenerationOnChat(chat.id)"
+                                                        title="Stop this chat's run" aria-label="Stop this chat's run"
+                                                        style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:#a5b4fc;color:#1e1b4b;cursor:pointer">
+                                                    <svg viewBox="0 0 10 10" width="7" height="7" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>
+                                                </button>
+                                            </span>
+                                        </template>
                                         <button class="action-btn item-menu-btn" x-ref="menuBtn" aria-haspopup="true"
                                                 :class="{ 'active': menuOpen }" :aria-expanded="menuOpen"
                                                 @click.stop="toggleMenu()" title="Chat actions" aria-label="Chat actions">
@@ -274,7 +281,7 @@
                                             {% include 'svg/edit.svg' %}
                                             <span>Rename</span>
                                         </button>
-                                        <button type="button" :disabled="$store.stream.state !== 'idle'"
+                                        <button type="button"
                                                 @click="showCategories()">
                                             {% include 'svg/folder.svg' %}
                                             <span>Move to category</span>
@@ -300,7 +307,7 @@
                                         <template x-for="category in $store.chat.categories" :key="category">
                                             <button type="button" class="category-option"
                                                     :class="{ 'current': category === chat.category }"
-                                                    :disabled="category === chat.category || $store.stream.state !== 'idle'"
+                                                    :disabled="category === chat.category"
                                                     @click="moveTo(category)">
                                                 <template x-if="category === 'general'">
                                                     {% include 'svg/home.svg' %}
@@ -332,7 +339,7 @@
     <div class="sidebar-bottom-actions">
         <button class="new-chat-btn" type="button" title="New chat" aria-label="New chat"
                 @click="$store.chat.newChat(); if ($store.ui.isMobile) { $store.ui.showSidebar = false }"
-                :disabled="$store.stream.state !== 'idle'">
+                >
             {% include 'svg/add.svg' %}
             <span>New chat</span>
         </button>

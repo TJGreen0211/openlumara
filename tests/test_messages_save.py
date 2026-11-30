@@ -77,6 +77,9 @@ class _FakeChat:
     async def update_timestamp(self):
         self.update_count += 1
 
+    async def update_timestamp_for(self, chat_id):
+        self.update_count += 1
+
     async def save(self):
         pass
 

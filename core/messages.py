@@ -4,18 +4,21 @@ import asyncio
 import copy
 
 class Messages:
-    def __init__(self, channel, chat):
+    def __init__(self, channel, chat, chat_id=None):
         self.channel = channel
         self.chat = chat
 
-        chat_id = self.chat.get("id")
+        # Never resolve the id through the view pointer: a background run can
+        # own a different chat than the one currently being viewed.
+        if chat_id is None:
+            chat_id = self.chat.get("id")
         if not isinstance(chat_id, str):
             raise Exception("Could not load chat messages: Chat ID must be a string")
         # which chat this history belongs to, fixed at load time (the chat's
         # index in the chat list can shift when other chats are deleted)
         self.chat_id = chat_id
 
-        self.path = os.path.join(self.chat.path, "history", self.chat.get("id"))
+        self.path = os.path.join(self.chat.path, "history", chat_id)
         # compact_json: history is rewritten on every save, so skip indent + ascii escaping
         self.data = core.storage.StorageList(self.path, "json", compact_json=True)
 
@@ -29,6 +32,9 @@ class Messages:
         # base64 attachments, so the dump+write+fsync runs in a worker thread
         # (see save()); the lock keeps concurrent saves of this file ordered
         self._save_lock = asyncio.Lock()
+        # serialize the awaited title/injection hooks with the list append so
+        # concurrent runs targeting this chat cannot interleave their messages
+        self._append_lock = asyncio.Lock()
 
     def _schedule_save(self):
         self._dirty = True
@@ -77,7 +83,7 @@ class Messages:
             except asyncio.CancelledError:
                 pass
 
-        await self.chat.update_timestamp()
+        await self.chat.update_timestamp_for(self.chat_id)
         # the history file can hold several MB of base64 attachments; run the
         # synchronous json dump + atomic write + fsync in a worker thread so
         # a big chat never blocks the event loop mid agentic-loop
@@ -104,49 +110,50 @@ class Messages:
 
     async def add(self, message: dict, cmd=False, ghost = False):
         """add message to current chat"""
-        # make a copy so we don't modify the original reference
-        new_message = message.copy()
-        if "_metadata" not in new_message.keys():
-            new_message["_metadata"] = {}
+        async with self._append_lock:
+            # make a copy so we don't modify the original reference
+            new_message = message.copy()
+            if "_metadata" not in new_message.keys():
+                new_message["_metadata"] = {}
 
-        # signal messages (eg. meeting boundaries) must never hijack the chat title
-        is_signal = bool(message.get("_metadata", {}).get("signal"))
-        untitled = not self.chat.get("title") or self.chat.get("title") == "New chat"
-        if untitled and message.get("role") == "user" and not cmd and not is_signal:
-            # auto-set title (if the message was not a command)
-            msg_content = self.channel._extract_content(new_message)
-            if isinstance(msg_content, str):
-                await self.chat.set("title", msg_content[:100]+".." if len(msg_content) > 100 else msg_content)
-            else:
-                # this happens when the user uploads a media file. don't set that as a title, lol
-                pass
+            # signal messages (eg. meeting boundaries) must never hijack the chat title
+            is_signal = bool(message.get("_metadata", {}).get("signal"))
+            untitled = not self.chat.get("title") or self.chat.get("title") == "New chat"
+            if untitled and message.get("role") == "user" and not cmd and not is_signal:
+                # auto-set title (if the message was not a command)
+                msg_content = self.channel._extract_content(new_message)
+                if isinstance(msg_content, str):
+                    await self.chat.set("title", msg_content[:100]+".." if len(msg_content) > 100 else msg_content)
+                else:
+                    # this happens when the user uploads a media file. don't set that as a title, lol
+                    pass
 
-        # if marked as a ghost message, set the flag. gets handled in self.trim()
-        # ghost messages are invisible to the AI
-        if ghost:
-            new_message["_metadata"]["ghost"] = True
+            # if marked as a ghost message, set the flag. gets handled in self.trim()
+            # ghost messages are invisible to the AI
+            if ghost:
+                new_message["_metadata"]["ghost"] = True
 
-        if cmd:
-            # if the message is a command (or command response), mark it as such
-            new_message["_metadata"]["is_cmd"] = True
+            if cmd:
+                # if the message is a command (or command response), mark it as such
+                new_message["_metadata"]["is_cmd"] = True
 
-        # inject any special messages coming from on_message_inject() in modules, such as timestamps
-        injections = []
-        if message.get("role") == "user":
-            for module_name, module in self.channel.manager.modules.items():
-                if hasattr(module, 'on_message_inject'):
-                    try:
-                        injection = await module.on_message_inject()
-                        if injection:
-                            injections.append(injection)
-                    except Exception as e:
-                        self.channel.log("module error", f"{module.name}: in on_message_inject(): {core.detail_error(e)}")
+            # inject any special messages coming from on_message_inject() in modules, such as timestamps
+            injections = []
+            if message.get("role") == "user":
+                for module_name, module in self.channel.manager.modules.items():
+                    if hasattr(module, 'on_message_inject'):
+                        try:
+                            injection = await module.on_message_inject()
+                            if injection:
+                                injections.append(injection)
+                        except Exception as e:
+                            self.channel.log("module error", f"{module.name}: in on_message_inject(): {core.detail_error(e)}")
 
-            if injections:
-                new_message["_metadata"]["injection"] = "\n\n".join(injections)
+                if injections:
+                    new_message["_metadata"]["injection"] = "\n\n".join(injections)
 
-        self.data.append(new_message)
-        self._schedule_save()
+            self.data.append(new_message)
+            self._schedule_save()
         return True
 
     async def edit(self, index: int, message):

@@ -1,4 +1,5 @@
 import core
+import collections
 import ulid
 import datetime
 import os
@@ -17,10 +18,16 @@ class Chat:
         # Chat index is per-user — each user has their own set of chats
         self.data = core.storage.StorageList(os.path.join(self.path, "index"), "msgpack")
 
-        self.messages = None # initialized by autoload()
-
-        # store currently loaded chat index
-        self.current = None
+        self._messages = None # initialized by autoload()
+        # canonical history per chat id, independent of the view pointer
+        # canonical histories are cached, but bounded: chat histories can hold
+        # megabytes of base64 attachments and a user can visit many chats
+        self._messages_cache = collections.OrderedDict()
+        self._pinned_chat_ids = set()
+        self.MESSAGES_CACHE_MAX = 8
+        # the view's loaded chat index (a run may override the public
+        # `current`/`messages` properties without moving the view)
+        self._current = None
         # current_save_path is per-user (core.current_user already set)
         self.current_save_path = core.get_data_path(os.path.join(self.path, "current"))
 
@@ -29,6 +36,34 @@ class Chat:
         # save is a full index rewrite + fsync
         self._index_save_task = None
         self.INDEX_SAVE_DEBOUNCE_SECONDS = 0.15
+
+    @property
+    def current(self):
+        """Chat index for the active run, or the view's index when idle."""
+        execution = core.context.get_execution(chat=self)
+        if execution is not None:
+            index = self._find_index(execution.chat_id)
+            if index is not None:
+                return index
+        return self._current
+
+    @current.setter
+    def current(self, value):
+        # setters always move the view; runs never write their index here
+        self._current = value
+
+    @property
+    def messages(self):
+        """History for the active run, or the view's history when idle."""
+        execution = core.context.get_execution(chat=self)
+        if execution is not None and execution.messages is not None:
+            return execution.messages
+        return self._messages
+
+    @messages.setter
+    def messages(self, value):
+        # an explicit None (Chat.delete()) must suppress the loaded history
+        self._messages = value
 
     async def autoload(self):
         """loads the last used chat if applicable, otherwise it creates a new chat. basically the class's async constructor"""
@@ -55,7 +90,7 @@ class Chat:
         # the outgoing chat is the one whose messages are loaded right now, not
         # self.data[self.current]: after a delete shifts the indexes, that
         # points at a different chat
-        old_messages = self.messages
+        old_messages = self._messages
         old_id = old_messages.chat_id if old_messages is not None else None
         new_id = self.data[index]["id"]
 
@@ -64,24 +99,32 @@ class Chat:
         if old_messages is not None:
             await old_messages.flush()
 
-        self.current = index
+        self._current = index
 
         # store current index into a simple file, for chat autoloading later
         os.makedirs(os.path.dirname(self.current_save_path), exist_ok=True)
         core.storage.atomic_write(self.current_save_path, str(index))
 
         # load this chat's Messages object
-        self.messages = core.messages.Messages(self.channel, self)
+        self._messages = await self.get_messages(new_id)
 
         # reset active tools when switching to a different chat, then restore
         # the tools this chat had loaded before, so it picks up where it left off
         if old_id != new_id:
-            self.channel.tool_loader.reset_for_new_chat()
-            self.channel.tool_loader.restore_chat_tools()
+            # a view switch must not change the tools of a run in another chat
+            token = core.current_execution.set(None)
+            try:
+                self.channel.tool_loader.reset_for_new_chat()
+                self.channel.tool_loader.restore_chat_tools()
+            finally:
+                core.current_execution.reset(token)
 
             # no event on startup/autoload (nothing was left) or for a deleted chat (see delete())
             if old_id is not None:
-                await self._run_chat_switch_hooks(old_id, new_id, list(old_messages.data))
+                if self.channel.should_defer_chat_switch(old_id):
+                    self.channel.defer_chat_switch(old_id, new_id, list(old_messages.data))
+                else:
+                    await self._run_chat_switch_hooks(old_id, new_id, list(old_messages.data))
 
     async def _run_chat_switch_hooks(self, old_id, new_id, old_messages):
         """let modules know the user left a conversation (see Module.on_chat_switch)"""
@@ -225,9 +268,51 @@ class Chat:
         if self.current is None:
             raise Exception("No chat is currently loaded!")
 
+        await self.update_timestamp_for(self.data[self.current].get("id"))
+
+    async def update_timestamp_for(self, chat_id):
+        """Stamp a specific chat, independent of what chat the view is on."""
+        index = self._find_index(chat_id)
+        if index is None:
+            return
         now = datetime.datetime.utcnow().isoformat()
-        self.data[self.current]["updated"] = now
+        self.data[index]["updated"] = now
         await self.save()
+
+    async def get_messages(self, chat_id):
+        """Get the canonical Messages instance for a chat id, or None if gone."""
+        if self._find_index(chat_id) is None:
+            return None
+        messages = self._messages_cache.get(chat_id)
+        if messages is None:
+            messages = core.messages.Messages(self.channel, self, chat_id=chat_id)
+            self._messages_cache[chat_id] = messages
+        else:
+            self._messages_cache.move_to_end(chat_id)
+        await self._prune_messages_cache()
+        return messages
+
+    def pin_messages(self, chat_id):
+        """Keep a chat's history cached while a background run uses it."""
+        if chat_id:
+            self._pinned_chat_ids.add(chat_id)
+
+    def unpin_messages(self, chat_id):
+        self._pinned_chat_ids.discard(chat_id)
+
+    async def _prune_messages_cache(self):
+        while len(self._messages_cache) > self.MESSAGES_CACHE_MAX:
+            execution = core.context.get_execution(chat=self)
+            for chat_id, messages in list(self._messages_cache.items()):
+                if chat_id in self._pinned_chat_ids or messages is self._messages:
+                    continue
+                if execution is not None and execution.messages is messages:
+                    continue
+                await messages.flush()
+                self._messages_cache.pop(chat_id, None)
+                break
+            else:
+                return
 
     # ------------------
     # Chat Manipulation
@@ -303,12 +388,15 @@ class Chat:
         # settle the loaded chat's pending writes while the indexes are still valid:
         # a late save of the deleted chat would write its file back after we remove
         # it, and a save of any other chat stamps its timestamp by index
-        loaded = self.messages
+        loaded = self._messages
         if loaded is not None:
             if loaded.chat_id.upper() == self.data[index].get("id", "").upper():
                 await loaded.discard()
             else:
                 await loaded.flush()
+        cached = self._messages_cache.get(id)
+        if cached is not None and cached is not loaded:
+            await cached.discard()
 
         # remove the chat history file
         messages_path = core.get_data_path(os.path.join(
@@ -326,22 +414,26 @@ class Chat:
         self.data.pop(index)
         self.data.save()
 
-        # Adjust current index if needed
-        if self.current is not None:
-            if self.current == index:
+        # Adjust the view index if needed
+        if self._current is not None:
+            if self._current == index:
                 # the user deleted this conversation: forget its loaded messages so the
                 # switch below doesn't hand them to on_chat_switch hooks (eg. memory
                 # must not mine a chat the user chose to delete)
-                self.messages = None
+                self._messages = None
                 if self.data:
                     # that means we've deleted the current chat
                     await self._set_current(min(index, len(self.data) - 1))
                 else:
                     # we've ended up with blank data.. so autocreate a new one!
                     await self.autoload()
-            elif self.current > index:
+            elif self._current > index:
                 # Current was after deleted item, shift down
-                await self._set_current(self.current-1)
+                await self._set_current(self._current-1)
+
+        # never resurrect a deleted chat's history from the cache
+        self._messages_cache.pop(id, None)
+        self._pinned_chat_ids.discard(id)
 
         # start a prompt warmup using this chat's data
         # try:
@@ -359,8 +451,8 @@ class Chat:
         if task and not task.done():
             task.cancel()
             self.data.save()
-        if self.messages is not None:
-            await self.messages.flush()
+        for messages in list(self._messages_cache.values()):
+            await messages.flush()
 
     def _schedule_index_save(self):
         if self._index_save_task and not self._index_save_task.done():
@@ -378,7 +470,7 @@ class Chat:
         if task and not task.done():
             task.cancel()
 
-        if self.current is None:
+        if self._current is None:
             await self.new()
 
         return self.data.save()
@@ -389,7 +481,7 @@ class Chat:
         if index is None:
             raise Exception("tried to load a blank chat id!")
 
-        if self.current == index:
+        if self._current == index:
             # silently allow it
             return False
 

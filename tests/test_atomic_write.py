@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -80,6 +81,26 @@ class AtomicWriteTest(unittest.TestCase):
         with open(self.path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "original")
         self.assertEqual(os.listdir(self.tmp), ["target.txt"])
+
+    def test_concurrent_writers_do_not_lose_content(self):
+        """Parallel writers get unique temp files; the final file is complete."""
+        barrier = threading.Barrier(8)
+        payloads = [f"writer-{i}-" + "x" * 128 for i in range(8)]
+
+        def write(payload):
+            barrier.wait()
+            storage.atomic_write(self.path, payload)
+
+        threads = [threading.Thread(target=write, args=(p,)) for p in payloads]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        with open(self.path, encoding="utf-8") as f:
+            self.assertIn(f.read(), payloads)
+        # no writer's temp file may be left behind
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["target.txt"])
 
 
 class StorageRoundTripTest(unittest.TestCase):

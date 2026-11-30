@@ -8,7 +8,7 @@
                 setTimeout(() => copied = false, 2000);
             })
         "
-    title="Copy" :disabled="$store.stream.state != 'idle'">
+    title="Copy" :disabled="$store.runs.isBusy($store.chat.selectedChat)">
         <!-- Show checkmark when the copy was successful -->
         <template x-if="copied">
             {% include 'svg/checkmark.svg' %}
@@ -25,7 +25,7 @@
          editing textarea mounts, so x-autosize can measure it (older turns
          render as display:none until renderStart reaches them) -->
     {% if buttons_role == 'user' %}
-    <button @click="if ($store.chat.renderStart > turnIndex) $store.chat.renderStart = turnIndex; $nextTick(() => $store.chat.startEdit(turnIndex))" title="Edit" :disabled="$store.stream.state != 'idle'">
+    <button @click="if ($store.chat.renderStart > turnIndex) $store.chat.renderStart = turnIndex; $nextTick(() => $store.chat.startEdit(turnIndex))" title="Edit" :disabled="$store.runs.isBusy($store.chat.selectedChat)">
         {% include 'svg/edit.svg' %}
     </button>
     {% endif %}
@@ -35,7 +35,7 @@
         @click="$store.speech.toggleTurn(turnIndex)"
         :title="$store.speech.isPlaying(turnIndex) ? 'Stop reading' : ($store.speech.error || 'Read aloud')"
         :class="{ 'speaking': $store.speech.isPlaying(turnIndex) }"
-        :disabled="$store.stream.state != 'idle' && !$store.speech.isPlaying(turnIndex)">
+        :disabled="$store.runs.isBusy($store.chat.selectedChat) && !$store.speech.isPlaying(turnIndex)">
         <template x-if="!$store.speech.isPlaying(turnIndex)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
         </template>
@@ -47,11 +47,11 @@
         </template>
     </button>
     {% endif %}
-    <button @click="$store.chat.regenerateMessage(turnIndex)" title="Regenerate" :disabled="$store.stream.state != 'idle'">
+    <button @click="$store.chat.regenerateMessage(turnIndex)" title="Regenerate" :disabled="$store.runs.isBusy($store.chat.selectedChat)">
         {% include 'svg/regenerate.svg' %}
     </button>
     {% if buttons_role == 'user' %}
-    <button @click="if (!confirm('Are you sure you want to delete this message?')) { return }; $store.chat.deleteMessage(turnIndex)" title="Delete" :disabled="$store.stream.state != 'idle'">
+    <button @click="if (!confirm('Are you sure you want to delete this message?')) { return }; $store.chat.deleteMessage(turnIndex)" title="Delete" :disabled="$store.runs.isBusy($store.chat.selectedChat)">
         {% include 'svg/trash.svg' %}
     </button>
     {% endif %}

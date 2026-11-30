@@ -43,20 +43,20 @@ async def drain(gen):
 class CancelFlagTest(unittest.TestCase):
     def test_send_keeps_a_stop_meant_for_a_running_stream(self):
         client = make_client()
-        client.is_streaming, client.cancel_request = True, True
+        client._active_streams, client._active_global_streams, client.cancel_request = 1, 1, True
         asyncio.run(client.send([{"role": "user", "content": "x"}]))
         self.assertTrue(client.cancel_request)
 
     def test_send_stream_keeps_a_stop_meant_for_a_running_stream(self):
         client = make_client()
-        client.is_streaming, client.cancel_request = True, True
+        client._active_streams, client._active_global_streams, client.cancel_request = 1, 1, True
         asyncio.run(drain(client.send_stream([{"role": "user", "content": "x"}])))
         self.assertTrue(client.cancel_request)
 
     def test_a_leftover_flag_is_cleared_when_nothing_is_streaming(self):
         for call in ("send", "send_stream"):
             client = make_client()
-            client.is_streaming, client.cancel_request = False, True
+            client._active_streams, client._active_global_streams, client.cancel_request = 0, 0, True
             result = getattr(client, call)([{"role": "user", "content": "x"}])
             asyncio.run(drain(result) if call == "send_stream" else result)
             self.assertFalse(client.cancel_request, call)
@@ -64,7 +64,7 @@ class CancelFlagTest(unittest.TestCase):
     def test_stop_completes_while_another_request_starts(self):
         """the user-visible bug: /stop during a stream while another request begins"""
         client = make_client()
-        client.is_streaming = True
+        client._active_streams, client._active_global_streams = 1, 1
 
         async def scenario():
             stop = asyncio.create_task(client.cancel())
@@ -72,7 +72,7 @@ class CancelFlagTest(unittest.TestCase):
             await client.send([{"role": "user", "content": "background extraction"}])
             saw_stop = client.cancel_request  # what the running stream's loop checks
             client.cancel_request = False  # the stream honours it and resets, as _recv_stream does
-            client.is_streaming = False
+            client._active_streams, client._active_global_streams = 0, 0
             return saw_stop, await asyncio.wait_for(stop, timeout=2)
 
         saw_stop, cancelled = asyncio.run(scenario())

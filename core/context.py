@@ -25,6 +25,51 @@ def apply_cutoff(messages):
     return messages
 
 
+class ExecutionContext:
+    """Per-run state that temporarily overrides the channel's view state."""
+
+    def __init__(self, chat=None, channel=None, username=None, sid=None, run_id=None,
+                 chat_id=None, messages=None, cancel_token=None):
+        self.run_id = run_id
+        self.username = username
+        self.sid = sid
+        self.chat = chat
+        self.channel = channel
+        self.chat_id = chat_id if chat_id is not None else (chat.get("id") if chat else None)
+        self.messages = messages
+        self.cancel_token = cancel_token
+        self.agentic_loop_start = -1
+        self.tool_state = {
+            "name": None,
+            "raw_args": "",
+            "keys_state": {},
+        }
+        self.active_tools = []
+        self.active_names = []
+        self.active = True
+
+
+def get_execution(channel=None, chat=None):
+    """Return the current execution only while it belongs to the given owner.
+
+    Identity checks (not usernames) keep anonymous WebUI runs from capturing a
+    CLI chat, and inactive executions fall back to view state in tasks that
+    outlive their run.
+    """
+    execution = core.current_execution.get()
+    if execution is None or not execution.active:
+        return None
+    if channel is not None and execution.channel is not channel:
+        return None
+    if chat is not None and execution.chat is not chat:
+        return None
+    if execution.chat is not None and execution.chat_id is not None:
+        find_index = getattr(execution.chat, "_find_index", None)
+        if find_index is not None and find_index(execution.chat_id) is None:
+            return None
+    return execution
+
+
 class Context:
     # special message type (not intended to be added to context) that
     # will cause context.get() to cut off messages before this cutoff point
@@ -40,17 +85,42 @@ class Context:
         self.using_api_token_data = False
         self.token_encoding = None
 
-        # used to track where the current "agentic loop" starts (for reasoning preservation).
-        # lives on the context (not the channel) so that concurrent multi-user streams
-        # don't share/clobber each other's marker.
-        self.agentic_loop_start: int = -1
-
-        # per-user stream cancellation token, set by channels that track one
-        # stream per user (webui). None = no per-user stream tracking.
-        self.cancel_token = None
+        # View-state fallbacks. The active execution (if any) overrides them.
+        self._agentic_loop_start: int = -1
+        self._cancel_token = None
 
         # UI-agnostic chat history system - save/load context windows from save file!
         self.chat = core.chat.Chat(self.channel, username=username)
+
+    @property
+    def agentic_loop_start(self):
+        execution = get_execution(channel=self.channel)
+        if execution is not None:
+            return execution.agentic_loop_start
+        return self._agentic_loop_start
+
+    @agentic_loop_start.setter
+    def agentic_loop_start(self, value):
+        execution = get_execution(channel=self.channel)
+        if execution is not None:
+            execution.agentic_loop_start = value
+        else:
+            self._agentic_loop_start = value
+
+    @property
+    def cancel_token(self):
+        execution = get_execution(channel=self.channel)
+        if execution is not None:
+            return execution.cancel_token
+        return self._cancel_token
+
+    @cancel_token.setter
+    def cancel_token(self, value):
+        execution = get_execution(channel=self.channel)
+        if execution is not None:
+            execution.cancel_token = value
+        else:
+            self._cancel_token = value
 
     async def _prepare(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False):
         """

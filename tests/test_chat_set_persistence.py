@@ -10,6 +10,7 @@ tests/test_html_preview.py.
 
 Run:  venv\\Scripts\\python tests\\test_chat_set_persistence.py
 """
+import contextvars
 import importlib.util
 import os
 import shutil
@@ -30,6 +31,8 @@ _core_mod.get_data_path = lambda subpath=None, user=None: (
     os.path.join(DATA_DIR["path"], subpath) if subpath else DATA_DIR["path"])
 _core_mod.sandbox_path = lambda base, name: os.path.join(base, name)
 _core_mod.config = types.SimpleNamespace(get=lambda *a, **k: "test-model")
+_core_mod.current_execution = contextvars.ContextVar("current_execution", default=None)
+_core_mod.context = types.SimpleNamespace(get_execution=lambda **kwargs: None)
 sys.modules["core"] = _core_mod
 
 _spec = importlib.util.spec_from_file_location(

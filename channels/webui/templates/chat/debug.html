@@ -57,7 +57,9 @@ function debugData() {
         },
         
         get stream() {
-            return Alpine.store('stream') || {};
+            var chat = Alpine.store('chat');
+            var runs = Alpine.store('runs');
+            return (runs && chat && runs.activeForChat(chat.selectedChat)) || {};
         },
         
         get messages() {

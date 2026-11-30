@@ -18,8 +18,11 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store("system", SYSTEM_STORE);
     Alpine.store("ui", UI_STORE);
     Alpine.store("settings", SETTINGS_STORE);
+    // store scripts load before Alpine: promote per-chat state now that the
+    // reactive primitive exists, otherwise x-for never sees history updates
+    CHAT_STORE.activateReactivity?.();
     Alpine.store("chat", CHAT_STORE);
-    Alpine.store('stream', STREAM_STORE);
+    Alpine.store('runs', RUNS_STORE);
     Alpine.store('theme', THEME_STORE);
     Alpine.store('audio', AUDIO_STORE);
     Alpine.store('upload', UPLOAD_STORE);

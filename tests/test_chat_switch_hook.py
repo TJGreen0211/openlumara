@@ -14,6 +14,7 @@ Uses the REAL core/storage.py, core/messages.py and core/chat.py with a fake
 Run:  venv\\Scripts\\python tests\\test_chat_switch_hook.py
 """
 import asyncio
+import contextvars
 import importlib.util
 import json
 import os
@@ -36,6 +37,8 @@ _core_mod.get_data_path = lambda subpath=None, user=None: (
     os.path.join(DATA_DIR["path"], subpath) if subpath else DATA_DIR["path"])
 _core_mod.sandbox_path = lambda base, name: os.path.join(base, name)
 _core_mod.config = types.SimpleNamespace(get=lambda *a, **k: {"auto_resume_chats": False})
+_core_mod.current_execution = contextvars.ContextVar("current_execution", default=None)
+_core_mod.context = types.SimpleNamespace(get_execution=lambda **kwargs: None)
 sys.modules["core"] = _core_mod
 
 
@@ -104,6 +107,12 @@ class FakeChannel:
         self.tool_loader = FakeToolLoader()
         self.context = FakeContext()
         self.logs = []
+
+    def should_defer_chat_switch(self, old_id):
+        return False
+
+    def defer_chat_switch(self, old_id, new_id, old_messages):
+        pass
 
     def log(self, category, message):
         self.logs.append((category, message))

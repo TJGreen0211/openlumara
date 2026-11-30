@@ -6,7 +6,10 @@
 <div :class="{'reasoning-wrapper': true, 'collapsed': collapsed, 'expanded': !collapsed, 'is-reasoning-active': thinking}"
      x-data="{
         collapsed: true,
-        get thinking() { return $store.stream.state === 'thinking' && message === $store.stream.turn.messages?.at(-1) }
+         get thinking() {
+             const run = $store.runs.activeForChat($store.chat.selectedChat);
+             return run?.state === 'thinking' && message === run.turn.messages?.at(-1);
+         }
      }"
      x-init="collapsed = !(thinking && $store.ui.expandReasoning); $watch('thinking', (now) => { if (!now) collapsed = true })"
      @click="collapsed = !collapsed" @keydown.enter.prevent="collapsed = !collapsed" @keydown.space.prevent="collapsed = !collapsed" role="button" tabindex="0" :aria-expanded="!collapsed" aria-label="Toggle reasoning">

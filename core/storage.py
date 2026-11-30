@@ -3,8 +3,12 @@ import os
 import json
 import yaml
 import msgpack
+import tempfile
+import threading
 
 TEMPORARY = False
+_atomic_write_locks = {}
+_atomic_write_locks_guard = threading.Lock()
 
 def _file_ext(file_type: str):
     """file extension for a storage type, or None if the type has no files"""
@@ -38,21 +42,29 @@ def atomic_write(path: str, content, binary: bool = False):
     readers always see either the old file or the new one, never a partial
     one. raises on failure, leaving the original file untouched.
     """
-    tmp_path = f"{path}.tmp"
-    write_mode = "wb" if binary else "w"
-    encoding = None if binary else "utf-8"
-    try:
-        with open(tmp_path, write_mode, encoding=encoding) as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
+    with _atomic_write_locks_guard:
+        lock = _atomic_write_locks.setdefault(path, threading.Lock())
+    with lock:
+        # unique siblings: a fixed .tmp path lets simultaneous writers clobber
+        # each other's temp file (history saves run in worker threads)
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{os.path.basename(path)}.", suffix=".tmp",
+            dir=os.path.dirname(os.path.abspath(path)),
+        )
+        write_mode = "wb" if binary else "w"
+        encoding = None if binary else "utf-8"
         try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, write_mode, encoding=encoding) as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
 
 class StorageList(list):
     """subclassed list that handles storage of data. supports a variety of storage formats."""

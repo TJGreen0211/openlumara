@@ -2,8 +2,6 @@ let wsSocket = null;
 let isWsConnected = false;
 let wsReconnecting = false;
 let wsReconnectTimer = null;
-let responseSoundPlayed = false;
-
 // exponential backoff for reconnects: a down server used to be hammered with
 // a fresh connection attempt every second forever
 let wsReconnectDelay = 1000;
@@ -76,19 +74,12 @@ async function connectWebSocket() {
         startWsHeartbeat();
         flushSendQueue();
 
-        // a send that failed against a dead socket can leave the stream state
-        // wedged in message_sending; a fresh connection always starts idle
-        // (the backend cancels this user's stream task on disconnect, so
-        // there is no live stream to clobber here)
-        // clear() also drops stream.turn/userMsg: a mid-stream drop would
-        // otherwise leave a partial turn that the next turn_stream would
-        // append to, or that would render as an orphaned bubble
-        await Alpine.store('stream').clear();
-        Alpine.store('stream').state = 'idle';
-
-        // the first connection opens alongside the initial chat load (init.js),
-        // so only a reconnect has missed anything worth refetching
+        // runs survive a dropped socket. the backend sends a snapshot for every
+        // owned run on connect and answers an explicit resync after a reconnect;
+        // neither may cancel runs in other chats.
         if (wsHasOpened) {
+            Alpine.store('runs').beginReconcile();
+            requestStreamResync();
             await Alpine.store("chat").reloadChat();
         }
         wsHasOpened = true;
@@ -186,9 +177,7 @@ function markWsDisconnected() {
     isWsConnected = false;
 
     Alpine.store('ui').connectionState = 'disconnected';
-    // the server keeps streaming without us; stream_resume restores the
-    // turn on reconnect
-    Alpine.store("stream").state = 'idle';
+    // runs keep going on the server; stream_resume restores each turn by run id
 }
 
 function forceWsReconnect() {
@@ -294,16 +283,14 @@ async function scheduleWsReconnect() {
 }
 
 /*
- * handlers run one at a time, in arrival order. they await HTTP reloads, and
- * running them concurrently let a slow user_message_added (waiting on
- * reloadChat) finish after stream_complete and wedge the UI in message_sending.
- * a handler stuck on a dead request only holds the queue for so long
+ * events for one chat run one at a time, in arrival order. a slow reload in
+ * chat A must not hold up a stream event in chat B, so each chat has its own
+ * chain; events without a chat id (ready, log, shutdown) use the global chain.
  */
 const WS_HANDLER_TIMEOUT = 15000;
-let wsHandlerChain = Promise.resolve();
 
 function enqueueWsMessage(data) {
-    wsHandlerChain = wsHandlerChain.then(() => {
+    Alpine.store('runs').enqueue(data.chat_id || null, () => {
         let timer;
         const timeout = new Promise((resolve) => {
             timer = setTimeout(() => {
@@ -319,135 +306,186 @@ function enqueueWsMessage(data) {
 }
 
 async function handleWebSocketMessage(data) {
-    // we store all the stream-related data in an Alpine store
-    const stream = Alpine.store("stream");
+    const runs = Alpine.store("runs");
     const chat = Alpine.store("chat");
     const ui = Alpine.store('ui');
+    const chatId = data.chat_id || null;
+    const runId = data.run_id || null;
+    const visible = !!chatId && chatId === chat.selectedChat;
 
     if (data.type != 'token' && data.type != "turn_stream" && data.type != "turn_delta") {
         console.log(data);
     }
 
-    // process based on broadcast type
     switch (data.type) {
         case "sync_state":
-            /*
-             * use the token buffer from the backend
-             * to load into the frontend
-             *
-             * fun lil comment about this... this used to take me ages to get right in the old webUI
-             * i had to basically simulate a replay of the entire token stream
-             * here it's just a simple assignment!
-             * thanks alpine.js
-             */
-
-            // actually nope its not even needed anymore because we just stream an entire turn from the backend LOL
-            // this is now just here for a memory, this data type doesn't actually get broadcast anymore
+            // legacy no-op; the backend now sends whole turn segments
             break;
 
-        case "user_message_added":
-            // the backend received the message; cancel the send-ack watchdog
-            chat._clearSendAck();
+        case "resync_complete": {
+            resyncRequested = false;
+            for (const runId of runs.finishReconcile()) {
+                Alpine.store('artifact').cancelRun(runId);
+            }
+            break;
+        }
 
-            // reload chat from backend so that the new user message shows up
-            await chat.reloadChat();
+        case "run_queued": {
+            const run = runs.queue(runId, chatId, data.position);
+            chat._clearSendAck(runId, chatId);
+            if (run && visible) { await ui.forceScrollToBottom(); }
+            break;
+        }
 
-            // force scroll to bottom
-            await ui.forceScrollToBottom();
-
-            stream.state = 'message_sending';
+        case "run_started":
+            runs.start(runId, chatId);
             break;
 
-        case "user_message_confirmed":
-            stream.state = 'message_received';
+        case "run_cancelled": {
+            const existing = runs.get(runId, chatId);
+            const wasQueued = existing?.state === 'queued';
+            const run = runs.cancel(runId, chatId, data.reason);
+            chat._clearSendAck(runId, chatId);
+            Alpine.store('artifact').cancelRun(runId);
+            // a queued run never reached the backend: give its text back
+            if (wasQueued && run?.user_input) { chat.restoreRunInput(run); }
+            await chat.reloadChat(chatId);
+            if (visible) { await ui.forceScrollToBottom(); }
             break;
+        }
 
-        case "stream_resume":
-            // we reconnected while the backend was still streaming (phone came
-            // back from the background, network blip), or asked for a resync:
-            // pick the turn back up. history past the user message is left out,
-            // the backend already saved this stream's tool call messages and
-            // the bubble shows them
-            streamResyncRequested = false;
-            chat._clearSendAck();
-            stream.cutoffIndex = data.index;
-            stream.turn = data.turn.messages.length ? data.turn : [];
-            stream.state = data.state;
-            await chat.reloadChat();
-            await ui.scrollToBottom();
+        case "command_result": {
+            // commands are their own turn, not a run: never touch another run's
+            // state or a global "streaming" flag here
+            chat._clearSendAck(runId, chatId);
+            runs.finish(runId, chatId);
+            chat.addCommandTurn(chatId, data);
+            await Promise.all([chat.reloadChat(chatId), chat.reloadChats(), chat.reloadCategories()]);
+            setTimeout(() => chat.expireCommandTurn(chatId, runId), 1500);
+            if (visible) { await ui.scrollToBottom(); }
             break;
+        }
 
-        case "error":
-            // top-level command errors (e.g. oversized uploads, failed regenerate).
-            // no stream was started, so unstick the UI instead of waiting on the
-            // send-ack watchdog to recover
-            chat._clearSendAck();
-            stream.state = 'idle';
-            Alpine.store('notifications').send(data.error || 'Unknown error');
-            alert(data.error || 'Unknown error');
+        case "stream_resume": {
+            // a reconnecting tab receives one snapshot per owned run; older
+            // servers may send the whole set as a `runs` array instead
+            const entries = Array.isArray(data.runs) ? data.runs : [{
+                run_id: runId, chat_id: chatId, status: data.status || data.state,
+            }];
+            const touched = runs.upsertResume(entries);
+            resyncRequested = false;
+            const ids = new Set();
+            for (const run of touched) {
+                chat._clearSendAck(run.run_id, run.chat_id);
+                ids.add(run.chat_id);
+                if (!Array.isArray(data.runs) && data.turn) {
+                    const turn = runs.ensureTurn(run);
+                    turn.messages = data.turn.messages?.length ? data.turn.messages : [];
+                    turn.first_message_index = data.turn.first_message_index;
+                    run.cutoffIndex = data.index ?? null;
+                    run.state = data.state || run.state;
+                }
+            }
+            await Promise.all([...ids].map(id => chat.reloadChat(id)));
+            if (visible) { await ui.scrollToBottom(); }
             break;
+        }
+
+        case "user_message_added": {
+            chat._clearSendAck(runId, chatId);
+            runs.ack(runId, chatId);
+            await chat.reloadChat(chatId);
+            if (visible) { await ui.forceScrollToBottom(); }
+            break;
+        }
+
+        case "user_message_confirmed": {
+            chat._clearSendAck(runId, chatId);
+            const run = runs.get(runId, chatId) || runs.create(runId, chatId, 'message_received');
+            if (run) { runs.setState(runId, chatId, 'message_received'); run.acked = true; }
+            break;
+        }
 
         case "turn_stream": {
-            // a new segment, or a full replacement of the current one
-            const segment = data.turn;
-
-            if (!stream.turn.messages) {
-                stream.turn = {role: "assistant", messages: []};
-            }
-
-            // check if this updates the last segment or starts a new one
-            const last_idx = stream.turn.messages.length - 1;
-            const last_segment = stream.turn.messages[last_idx];
-
-            // same type and same tool_call_id = update existing segment
-            const is_update = last_segment &&
-                              last_segment.type === segment.type &&
-                              last_segment.tool_call_id === segment.tool_call_id;
-
-            if (is_update) {
-                // backend sends FULL accumulated content, so replace in place
-                stream.turn.messages[last_idx] = segment;
-            } else {
-                // new segment type (or new tool response), push it
-                stream.turn.messages.push(segment);
-            }
-
-            await afterTurnUpdate(stream, chat, ui);
+            const run = runs.appendSegment(runId, chatId, data.turn);
+            if (!run) { break; }
+            await afterTurnUpdate(run, chat, ui);
             break;
         }
 
         case "turn_delta": {
-            // growing text segments arrive as appends at a known offset
-            // (UTF-16 units, same as JS string length)
-            const msgs = stream.turn.messages;
-            const seg = msgs && msgs[msgs.length - 1];
-            const current = seg ? (seg[data.key] || '') : null;
-
-            if (current === null || current.length < data.offset) {
-                // we missed an update (or have no turn at all): get a snapshot
+            const result = runs.applyDelta(runId, chatId, data);
+            if (!result || !result.run) { break; }
+            if (result.resync) {
+                // we missed an update (a snapshot raced ahead): ask for a fresh one
                 requestStreamResync();
                 break;
             }
-            if (current.length < data.offset + data.append.length) {
-                seg[data.key] = current.slice(0, data.offset) + data.append;
-            }
-            // otherwise we already have it (a resume snapshot raced ahead)
-
-            await afterTurnUpdate(stream, chat, ui);
+            await afterTurnUpdate(result.run, chat, ui);
             break;
         }
 
-        case "push":
-            // it's a push messsage (like a scheduler reminder)
-            chat.turnHistory.push(data.content);
-            await chat.reloadChat();
+        case "token": {
+            const token = data.content || {};
+            const run = runs.get(runId, chatId);
 
+            // content/reasoning text arrives through turn_stream / turn_delta
+            switch (token.type) {
+                case "error":
+                    await chat.reloadChat(chatId);
+                    break;
+                case "tool":
+                    if (run) { runs.setState(runId, chatId, 'processing_tools'); }
+                    if (visible) { AudioManager.playProcessingSound(); }
+                    break;
+                case "prompt_progress":
+                    if (run) {
+                        if (run.state !== 'processing_tools') {
+                            runs.setState(runId, chatId, 'processing');
+                        }
+                        run.processing = token.content || {};
+                    }
+                    if (visible) { AudioManager.playProcessingSound(); }
+                    break;
+                case "token_usage":
+                    chat.setTokenUsage(chatId, token.content);
+                    if (run) { run.currentTokenUsage = token.content; }
+                    break;
+                case "tool_call_delta":
+                    if (run) {
+                        runs.setState(runId, chatId, 'calling_tools');
+                        run.processing = {};
+                    }
+                    break;
+                case "tool_calls":
+                    if (run) { runs.setState(runId, chatId, 'calling_tools'); }
+                    break;
+            }
+
+            if (visible) { await ui.scrollToBottom(); }
+            break;
+        }
+
+        case "token_usage": {
+            const usage = data.content ?? data.usage ?? data.tokens ?? 0;
+            chat.setTokenUsage(chatId, usage);
+            const run = runs.get(runId, chatId);
+            if (run) { run.currentTokenUsage = usage; }
+            break;
+        }
+
+        case "push": {
+            // a push can belong to a chat the user isn't looking at. it must
+            // land in that chat's history instead of the visible one's
+            const target = chatId || chat.selectedChat;
+            chat.addPushTurn(target, data.content);
+            await chat.reloadChat(target);
             console.log(data.content);
             await AudioManager.play('response_start');
-            await Alpine.store('notifications').send(data.content.content);
-
-            await ui.forceScrollToBottom();
+            await Alpine.store('notifications').send(data.content?.content || String(data.content || ''));
+            if (target === chat.selectedChat) { await ui.forceScrollToBottom(); }
             break;
+        }
 
         case "log":
             Alpine.store('system').logs.push(data);
@@ -457,12 +495,7 @@ async function handleWebSocketMessage(data) {
             const sys = Alpine.store("system");
             sys.running = true;
             sys.restarting = false;
-
-            // reload the system data from the backend
             await sys.loadData();
-
-            // a ready message also arrives after a restart, which is when an
-            // update can change the served assets under an open tab
             Alpine.store('update').check();
             break;
         }
@@ -476,75 +509,32 @@ async function handleWebSocketMessage(data) {
             break;
         }
 
-        case "token": {
-            const token = data.content;
-            const token_content = token.content;
-
-            // process tokens based on their type. content/reasoning tokens are
-            // not sent: their text arrives through turn_stream / turn_delta
-            switch (token.type) {
-                case "error":
-                    // force a refresh
-                    await chat.reloadChat();
-                    break;
-                case "tool":
-                    stream.state = 'processing_tools';
-                    AudioManager.playProcessingSound();
-                    break;
-                case "prompt_progress":
-                    if (stream.state != "processing_tools") {
-                        // let it stay in that state if it's been set
-                        stream.state = 'processing';
-                    }
-
-                    stream.processing = token_content;
-
-                    AudioManager.playProcessingSound();
-                    break;
-                case "token_usage":
-                    chat.currentTokenUsage = token_content;
-                    break;
-                case "tool_call_delta":
-                    stream.state = 'calling_tools';
-                    stream.processing = {};
-                    break;
-                case "tool_calls":
-                    stream.state = 'calling_tools';
-                    break;
+        case "sync": {
+            // an edit/delete/regenerate reset only the run it belongs to
+            const run = runs.get(runId, chatId);
+            if (run) {
+                run.turn = { role: 'assistant', messages: [] };
+                run.cutoffIndex = data.index ?? null;
             }
-
-            // always scroll to the bottom upon a token coming in
-            await ui.scrollToBottom();
-
+            await chat.reloadChat(chatId);
+            if (visible) {
+                if (ui.scrollToTurnIndex) {
+                    await ui.scrollToTurn(ui.scrollToTurnIndex);
+                } else {
+                    await ui.scrollToBottom();
+                }
+            }
             break;
         }
 
-        case "sync":
-            // make sure we sync chat. reloadChat patches the history, so only
-            // the turns an edit/delete/regenerate touched re-render
-            await stream.clear();
-            await chat.reloadChat();
-
-            if (ui.scrollToTurnIndex) {
-                await ui.scrollToTurn(ui.scrollToTurnIndex);
-            } else {
-                await ui.scrollToBottom();
-            }
-
-            break;
-
         case "chat_switched":
-            // make sure we sync chat switches across instances.
             // this tab's own switch echoing back: it's already showing it
             if (data.origin && data.origin === CLIENT_ID) { break; }
             await chat.followSwitch(data.id);
             break;
 
         case "chat_metadata_updated":
-            // rename or meeting-room toggle (from this tab or another one):
-            // refresh the open chat's metadata/title in place, then the sidebar
             if (data.id && data.id !== chat.selectedChat) {
-                // another chat changed - only the sidebar list carries it
                 await chat.reloadChats();
                 break;
             }
@@ -554,82 +544,90 @@ async function handleWebSocketMessage(data) {
             await chat.reloadChats();
             break;
 
-        case "stream_complete":
-            /*
-             * this prevents UI flicker that comes from re-rendering the entire turn history
-             */
-            streamResyncRequested = false;
-            responseSoundPlayed = false;
-
-            // push the fully collected assistant turn to the history (the user
-            // message is already there: user_message_added reloaded the chat)
-            if (stream.turn.messages && stream.turn.messages.length) {
-                chat.turnHistory.push(stream.turn);
-            }
-
-            // then clear the current turn
-            await stream.clear();
-
-            // finalize the stream. the input unlocks right away instead of
-            // waiting on the sync below: a message sent meanwhile bumps the
-            // reload sequence, so this sync's (older) snapshot is dropped
-            stream.state = 'idle';
-            AudioManager.play("completion");
-            await ui.scrollToBottom();
-
-            // and finally, sync back up with the backend. reloadChat patches
-            // the history in place, so only the finished turn re-renders
-            await Promise.all([chat.reloadChat(), chat.reloadChats()]);
-
-            // the turn's file writes have landed, so open a preview that was
-            // only recorded mid-stream and refresh one that's already open
-            Alpine.store('artifact').finalize();
-
+        case "error": {
+            const wasQueued = runs.get(runId, chatId)?.state === 'queued';
+            const run = runs.fail(runId, chatId, data.error || data.content);
+            Alpine.store('artifact').cancelRun(runId);
+            chat._clearSendAck(runId, chatId);
+            if (wasQueued && run?.user_input) { chat.restoreRunInput(run); }
+            const message = data.error || data.content || 'Unknown error';
+            Alpine.store('notifications').send(message);
+            alert(message);
+            await chat.reloadChat(chatId);
+            Alpine.store('speech').runFinished(runId, chatId);
             break;
+        }
+
+        case "stream_complete": {
+            // only this run is done. another run in the same or another chat
+            // keeps its active id and its composer state untouched.
+            const existing = runs.get(runId, chatId);
+            const run = runs.finish(runId, chatId);
+            resyncRequested = false;
+            responseSounds.delete(runId);
+            chat._clearSendAck(runId, chatId);
+            AudioManager.play("completion");
+            if (visible) { await ui.scrollToBottom(); }
+
+            await Promise.all([chat.reloadChat(chatId), chat.reloadChats()]);
+
+            // file writes have landed: open a preview recorded during this run
+            Alpine.store('artifact').finalize(runId);
+            if (existing?.state !== 'cancelled') {
+                Alpine.store('speech').runFinished(runId, chatId);
+            }
+            break;
+        }
     }
 }
 
-let streamResyncRequested = false;
+let resyncRequested = false;
+const responseSounds = new Set();
 
 function requestStreamResync() {
-    // one outstanding request at a time; stream_resume / stream_complete clear it
-    if (streamResyncRequested) {
+    // one outstanding request at a time; a resume snapshot clears it
+    if (resyncRequested) {
         return;
     }
-    streamResyncRequested = true;
+    resyncRequested = true;
     simpleSocketSend({ type: 'resync' }).then((sent) => {
         if (!sent) {
-            streamResyncRequested = false;
+            resyncRequested = false;
         }
     });
 }
 
-async function afterTurnUpdate(stream, chat, ui) {
-    // shared tail of turn_stream / turn_delta: scroll, state, sounds, live previews
-    await ui.scrollToBottom();
+async function afterTurnUpdate(run, chat, ui) {
+    const runs = Alpine.store('runs');
+    const visible = run.chat_id === chat.selectedChat;
+    if (visible) { await ui.scrollToBottom(); }
 
-    // handle state based on the current segment
-    const current_segment = stream.turn.messages[stream.turn.messages.length - 1];
+    const current_segment = run.turn.messages[run.turn.messages.length - 1];
+    if (!current_segment) { return; }
 
     switch (current_segment.type) {
         case "reasoning":
-            stream.state = 'thinking';
-            stream.processing = {};
-            AudioManager.stopProcessingSound();
-            AudioManager.play("token");
-            if (!responseSoundPlayed) {
-                AudioManager.play("response_start");
-                responseSoundPlayed = true;
+            runs.setState(run.run_id, run.chat_id, 'thinking');
+            run.processing = {};
+            if (visible) {
+                AudioManager.stopProcessingSound();
+                AudioManager.play("token");
+                if (!responseSounds.has(run.run_id)) {
+                    AudioManager.play("response_start");
+                    responseSounds.add(run.run_id);
+                }
             }
             break;
         case "content":
-            stream.state = 'streaming';
-            stream.processing = {};
-            AudioManager.stopProcessingSound();
-            AudioManager.play("token");
-            if (!responseSoundPlayed) {
-                AudioManager.play("response_start");
-                responseSoundPlayed = true;
+            runs.setState(run.run_id, run.chat_id, 'streaming');
+            run.processing = {};
+            if (visible) {
+                AudioManager.stopProcessingSound();
+                AudioManager.play("token");
+                if (!responseSounds.has(run.run_id)) {
+                    AudioManager.play("response_start");
+                    responseSounds.add(run.run_id);
+                }
             }
             break;
     }
@@ -639,16 +637,14 @@ async function afterTurnUpdate(stream, chat, ui) {
         await chat.reloadCategories();
     }
 
-    // track live-preview sites as the AI touches HTML files. tool calls
-    // stream BEFORE the server executes them, so file writes from this
-    // turn aren't on disk yet: file tools only *record* the site, and
-    // stream_complete opens the panel once the writes have landed.
-    // open_preview opens it immediately, since the file already exists
-    // by the time the model calls it. the store only accepts a call once
-    // its arguments are complete JSON
+    // file tools stream before their writes land: record the site against this
+    // run, then open/refresh it only when stream_complete finalizes that run
     if (current_segment.type === 'tool_calls' && Array.isArray(current_segment.tool_calls)) {
         current_segment.tool_calls.forEach((tc, i) => {
-            Alpine.store('artifact').recordToolCall(tc, tc.id || `${stream.turn.messages.length}:${i}`);
+            Alpine.store('artifact').recordToolCall(
+                tc, tc.id || `${run.run_id}:${run.turn.messages.length}:${i}`,
+                run.run_id, run.chat_id
+            );
         });
     }
 }

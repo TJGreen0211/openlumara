@@ -30,27 +30,13 @@ const SPEECH_STORE = {
     _begun: false,           // this reading has scheduled audio (so running dry is a stall)
     _reader: null,           // the stream being read (cancelled by stop())
     _gen: 0,                 // bumps on every start/stop; stale loops check it and bail
-    _autoPending: false,     // the message just sent was dictated: read its reply
-    _turnsAtSend: 0,         // turn count when it was sent
-    _wasStreaming: false,
+    _autoRuns: {},           // run id -> { chatId, turnsAtSend } for dictated sends
+    _autoQueue: [],          // completed runs whose chat was not visible yet
 
     init() {
-        // when a reply finishes streaming, read it if its message was dictated
+        // a reply whose chat is not visible waits here until that chat is shown
         Alpine.effect(() => {
-            const state = Alpine.store("stream").state;
-            const idle = state === "idle";
-            if (!idle) {
-                this._wasStreaming = true;
-                return;
-            }
-            if (this._wasStreaming) {
-                this._wasStreaming = false;
-                if (this._autoPending) {
-                    this._autoPending = false;
-                    // let the finished reply land in the turn history first
-                    setTimeout(() => this._speakLatestReply(), 400);
-                }
-            }
+            this._flushAutoQueue(Alpine.store("chat").selectedChat);
         });
     },
 
@@ -70,12 +56,39 @@ const SPEECH_STORE = {
 
     /* ------------------------ hooks from other stores ------------------ */
     // called from chat.send(), inside the send click / keypress
-    noteSend(byVoice) {
-        this.stop();
+    noteSend(byVoice, chatId, runId) {
+        // silence what is being read now, but keep auto-reads queued for other
+        // chats: sending in chat B must not drop chat A's pending reply
+        this.stopPlayback();
         this.unlock();
-        this._autoPending = !!byVoice && this.mode() === "auto";
-        // only a reply newer than this counts (a failed send must not read the previous one)
-        this._turnsAtSend = (Alpine.store("chat").turnHistory || []).length;
+        if (byVoice && chatId && runId && this.mode() === "auto") {
+            const chat = Alpine.store("chat");
+            const turns = chat.turnsForChat ? chat.turnsForChat(chatId) : (chat.turnHistory || []);
+            // only a reply newer than this counts (a failed send must not read the previous one)
+            this._autoRuns[runId] = { chatId, turnsAtSend: turns.length };
+        }
+    },
+
+    // called from stream_complete / error for the one run that finished
+    runFinished(runId, chatId) {
+        const pending = this._autoRuns[runId];
+        if (!pending) { return; }
+        delete this._autoRuns[runId];
+        // never read a reply over a different chat's conversation
+        if (chatId === Alpine.store("chat").selectedChat) {
+            setTimeout(() => this._speakLatestReply(pending), 400);
+        } else {
+            this._autoQueue.push(pending);
+        }
+    },
+
+    _flushAutoQueue(chatId) {
+        while (chatId) {
+            const i = this._autoQueue.findIndex(entry => entry.chatId === chatId);
+            if (i < 0) { return; }
+            const entry = this._autoQueue.splice(i, 1)[0];
+            setTimeout(() => this._speakLatestReply(entry), 400);
+        }
     },
 
     // a gesture is happening: make sure playback is allowed later
@@ -109,9 +122,10 @@ const SPEECH_STORE = {
         this.speakTurn(turnIndex);
     },
 
-    speakTurn(turnIndex) {
+    speakTurn(turnIndex, chatId = Alpine.store("chat").selectedChat) {
         const chat = Alpine.store("chat");
-        const turn = chat.turnHistory[turnIndex];
+        const turns = chat.turnsForChat ? chat.turnsForChat(chatId) : (chat.turnHistory || []);
+        const turn = turns[turnIndex];
         const msg = turn && turn.messages && turn.messages[turn.messages.length - 1];
         const text = msg && typeof msg.content === "string" ? msg.content : "";
         if (text.trim()) {
@@ -119,12 +133,17 @@ const SPEECH_STORE = {
         }
     },
 
-    _speakLatestReply() {
+    _speakLatestReply(entry) {
         const chat = Alpine.store("chat");
-        const turns = chat.turnHistory || [];
+        if (chat.selectedChat !== entry.chatId) {
+            // the user switched again before the delayed read fired
+            this._autoQueue.push(entry);
+            return;
+        }
+        const turns = chat.turnsForChat ? chat.turnsForChat(entry.chatId) : (chat.turnHistory || []);
         const i = turns.length - 1;
-        if (i >= 0 && i >= this._turnsAtSend && turns[i].role === "assistant") {
-            this.speakTurn(i);
+        if (i >= entry.turnsAtSend && turns[i].role === "assistant") {
+            this.speakTurn(i, entry.chatId);
         }
     },
 
@@ -275,8 +294,13 @@ const SPEECH_STORE = {
     },
 
     stop() {
+        this.stopPlayback();
+        this._autoRuns = {};
+        this._autoQueue = [];
+    },
+
+    stopPlayback() {
         this._gen++;
-        this._autoPending = false;
         // stop downloading (which also frees the TTS server) and silence what's queued
         if (this._reader) {
             try { this._reader.cancel(); } catch (e) {}

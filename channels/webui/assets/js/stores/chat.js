@@ -9,7 +9,49 @@ const CHAT_CACHE_SIZE = 8;
 const INITIAL_RENDERED_TURNS = 30;
 const OLDER_TURNS_BATCH = 20;
 
+// per-chat view state. switching chats only changes selectedChat; everything
+// below stays with its own chat so a background run cannot clobber the view.
+// it must be reactive: Alpine only tracks dependencies read through a proxy,
+// so direct writes to a plain Map never repaint the chat/token bar/composer.
+// store scripts load before Alpine's deferred script runs, so reactivity has
+// to be promoted later from alpine:init (see activateReactivity below)
+let CHAT_STATE = {};
+let stateReactive = false;
+const makeReactive = (value) => (stateReactive && typeof Alpine !== 'undefined' && Alpine.reactive)
+    ? Alpine.reactive(value)
+    : value;
+
+function activateChatStateReactivity() {
+    if (stateReactive || typeof Alpine === 'undefined' || !Alpine.reactive) { return; }
+    stateReactive = true;
+    for (const id of Object.keys(CHAT_STATE)) {
+        CHAT_STATE[id] = Alpine.reactive(CHAT_STATE[id]);
+    }
+    CHAT_STATE = Alpine.reactive(CHAT_STATE);
+}
+const COMMAND_TURNS = new Map();
+
+function chatState(chatId) {
+    if (!CHAT_STATE[chatId]) {
+        CHAT_STATE[chatId] = makeReactive({
+            chat: {},
+            turnHistory: [],
+            renderStart: 0,
+            editingMessageIndex: null,
+            editContent: '',
+            editAttached: [],
+            userInput: '',
+            lastUserInput: '',
+            currentTokenUsage: 0,
+            reloadSeq: 0
+        });
+    }
+    return CHAT_STATE[chatId];
+}
+
 CHAT_STORE = {
+    activateReactivity() { activateChatStateReactivity(); },
+
     /*
      * alpine.js store for chat state
      */
@@ -33,25 +75,35 @@ CHAT_STORE = {
     moveToast: null,
     _moveToastTimer: null,
 
-    turnHistory: [],
-    // turns before this index stay unrendered until scrolled up to
-    renderStart: 0,
+    // visible-view aliases: the data itself lives in CHAT_STATE[selectedChat]
+    get chat() { return chatState(this.selectedChat).chat; },
+    set chat(value) { chatState(this.selectedChat).chat = value; },
+    get turnHistory() { return chatState(this.selectedChat).turnHistory; },
+    set turnHistory(value) { chatState(this.selectedChat).turnHistory = value; },
+    get renderStart() { return chatState(this.selectedChat).renderStart; },
+    set renderStart(value) { chatState(this.selectedChat).renderStart = value; },
+    get editingMessageIndex() { return chatState(this.selectedChat).editingMessageIndex; },
+    set editingMessageIndex(value) { chatState(this.selectedChat).editingMessageIndex = value; },
+    get editContent() { return chatState(this.selectedChat).editContent; },
+    set editContent(value) { chatState(this.selectedChat).editContent = value; },
+    get editAttached() { return chatState(this.selectedChat).editAttached; },
+    set editAttached(value) { chatState(this.selectedChat).editAttached = value; },
+    get user_input() { return chatState(this.selectedChat).userInput; },
+    set user_input(value) { chatState(this.selectedChat).userInput = value; },
+    get last_user_input() { return chatState(this.selectedChat).lastUserInput; },
+    set last_user_input(value) { chatState(this.selectedChat).lastUserInput = value; },
+    get currentTokenUsage() { return chatState(this.selectedChat).currentTokenUsage; },
+    set currentTokenUsage(value) { chatState(this.selectedChat).currentTokenUsage = value; },
+    get _reloadSeq() { return chatState(this.selectedChat).reloadSeq; },
+    set _reloadSeq(value) { chatState(this.selectedChat).reloadSeq = value; },
+
     _historyPaging: false,
     // a switch to a chat that isn't cached yet: shows the loading skeleton
     chatLoading: false,
     _switching: false,
     _loadSeq: 0,
     _chatsSeq: 0,
-    editingMessageIndex: null,
-    editContent: '',
-    editAttached: [],
-
-    user_input: '',
-    last_user_input: '',
-    _sendAckTimer: null,
-    _reloadSeq: 0,
-
-    currentTokenUsage: 0,
+    _sendAckTimers: {},
 
     async load() {
         // called by Alpine.init
@@ -78,29 +130,12 @@ CHAT_STORE = {
      * chat manipulation
      * ----------------------- */
     async loadChat(chatId) {
-        if (this.selectedChat === chatId) { return; }
+        if (!chatId || this.selectedChat === chatId) { return; }
 
-        // don't allow chat switching if a stream is ongoing
-        if (Alpine.store("stream").state != 'idle') { return; }
-
-        // switch the view on the click and let the network catch up: a chat
-        // shown recently comes straight from memory, any other gets a loading
-        // skeleton. selecting it first also turns the chat_switched echo of
-        // this same load (which can beat the http response) into a no-op
-        // instead of a second full load
+        // switching views never touches a run: the backend keeps generating in
+        // the chat we leave behind and its badge/stop control follow the run id
         const seq = ++this._loadSeq;
-        // a reload still in flight for the previous chat must not land on this one
-        this._reloadSeq++;
         this._switching = true;
-
-        const previous = {
-            chat: this.chat,
-            selectedChat: this.selectedChat,
-            selectedCategory: this.selectedCategory,
-            turnHistory: this.turnHistory,
-            renderStart: this.renderStart,
-            currentTokenUsage: this.currentTokenUsage,
-        };
 
         const cached = CHAT_CACHE.get(chatId);
         if (cached) {
@@ -109,8 +144,8 @@ CHAT_STORE = {
         } else {
             // the sidebar entry has the title and category, so the header is right immediately
             const listed = this.visibleChats.find(c => c.id === chatId);
-            this.chat = listed ? { ...listed } : { id: chatId };
             this.selectedChat = chatId;
+            this.chat = listed ? { ...listed } : { id: chatId };
             if (listed) {
                 this.selectedCategory = listed.category;
                 this.currentTokenUsage = listed.token_usage;
@@ -122,29 +157,20 @@ CHAT_STORE = {
 
         let result = null;
         try {
-            // the backend tags its chat_switched broadcast with this, so this
-            // tab can ignore the echo of its own switch
-            result = await simpleApiFetch(`/api/chat/load/${chatId}`, { headers: { 'X-Client-Id': CLIENT_ID } });
+            result = await simpleApiFetch(`/api/chat/load/${encodeURIComponent(chatId)}`, {
+                headers: { 'X-Client-Id': CLIENT_ID }
+            });
         } catch (e) {
             console.error('failed to load chat:', e);
         }
 
-        // the user already clicked another chat
         if (seq !== this._loadSeq) { return; }
         this.chatLoading = false;
         this._switching = false;
 
-        if (!result) {
-            // the backend is still on the previous chat, so the view goes back to it
-            for (const [key, value] of Object.entries(previous)) {
-                this[key] = value;
-            }
-            return;
-        }
-
+        if (!result) { return; }
         this.selectedCategory = result.category;
-        // for a cached chat this only patches the turns that changed
-        this._showChat(result);
+        this._showChat(result, { view: result.id === this.selectedChat });
     },
 
     async followSwitch(chatId) {
@@ -155,13 +181,11 @@ CHAT_STORE = {
          * broadcast it again, so a few rapid clicks bounced every tab
          * between those chats forever
          */
-        if (this.selectedChat === chatId) { return; }
-        if (Alpine.store("stream").state != 'idle') { return; }
+        if (!chatId || this.selectedChat === chatId) { return; }
         // this tab's own switch is in flight and will land after this event
         if (this._switching) { return; }
 
         const seq = ++this._loadSeq;
-        this._reloadSeq++;
         const result = await simpleApiFetch(`/api/chat/current`);
         if (!result || seq !== this._loadSeq) { return; }
 
@@ -173,36 +197,53 @@ CHAT_STORE = {
         // the backend just switched chats on its own (new chat): a switch or
         // reload still in flight is stale and must not land
         this._loadSeq++;
-        this._reloadSeq++;
+        chatState(this.selectedChat).reloadSeq++;
         this._switching = false;
         this.chatLoading = false;
     },
 
-    _showChat(result) {
+    _showChat(result, { view = true } = {}) {
         /*
          * puts a chat payload from the server on screen. reloading the chat
          * that's already showing keeps every turn that didn't change as the
          * same object, so Alpine leaves its DOM (and rendered markdown) alone
          * and only new or edited turns render
          */
-        const sameChat = this.chat?.id === result.id && this.turnHistory.length > 0;
-        const turns = [...(this._withoutActiveStream(result.turn_history) || [])];
+        const chatId = result.id;
+        if (!chatId) { return; }
+        const state = chatState(chatId);
+        const sameChat = state.chat?.id === chatId && state.turnHistory.length > 0;
+        let turns = [...(this._withoutActiveStream(chatId, result.turn_history) || [])];
 
-        this.chat = result;
-        this.selectedChat = result.id;
-        this.currentTokenUsage = result.token_usage;
+        // command/push turns are appended immediately and must survive a later
+        // history reload; their key never collides with a numeric message index
+        // drop a local command/push bubble once the server history contains it
+        const extras = (COMMAND_TURNS.get(chatId) || []).filter((turn) => {
+            const text = turn.messages?.[0]?.content;
+            return !turns.some(serverTurn => (serverTurn.messages || []).some(msg => msg.content === text));
+        });
+        const known = new Set(turns.map(t => t.first_message_index));
+        turns = turns.concat(extras.filter(t => !known.has(t.first_message_index)));
+
+        state.chat = result;
+        state.currentTokenUsage = result.token_usage;
 
         if (sameChat) {
-            this.turnHistory = this._mergeTurns(turns);
+            state.turnHistory = this._mergeTurns(turns, chatId);
             // a deleted turn can shrink the history below the rendered window
-            this.renderStart = Math.min(this.renderStart, Math.max(0, turns.length - INITIAL_RENDERED_TURNS));
+            state.renderStart = Math.min(state.renderStart, Math.max(0, turns.length - INITIAL_RENDERED_TURNS));
         } else {
-            this.turnHistory = turns;
-            this.renderStart = Math.max(0, turns.length - INITIAL_RENDERED_TURNS);
-            this._startHistoryPaging();
+            state.turnHistory = turns;
+            state.renderStart = Math.max(0, turns.length - INITIAL_RENDERED_TURNS);
+            if (view) { this._startHistoryPaging(); }
         }
 
-        Alpine.store('artifact').restoreFromHistory(this.selectedChat, this.turnHistory);
+        Alpine.store('artifact').restoreFromHistory(chatId, state.turnHistory);
+
+        if (view) {
+            this.selectedChat = chatId;
+            this.selectedCategory = result.category;
+        }
 
         CHAT_CACHE.delete(result.id);
         CHAT_CACHE.set(result.id, result);
@@ -211,11 +252,11 @@ CHAT_STORE = {
         }
     },
 
-    _mergeTurns(incoming) {
+    _mergeTurns(incoming, chatId = this.selectedChat) {
         // turns are identified by their first message index; a delete or edit
         // shifts or changes them, which the content comparison catches
         const current = new Map();
-        for (const turn of Alpine.raw(this.turnHistory)) {
+        for (const turn of Alpine.raw(chatState(chatId).turnHistory)) {
             if (turn.first_message_index != null) {
                 current.set(turn.first_message_index, turn);
             }
@@ -230,14 +271,15 @@ CHAT_STORE = {
     async _startHistoryPaging() {
         // paging stays off until the new chat is scrolled to the bottom: right
         // after it renders, the loader at the top is briefly in view
+        const chatId = this.selectedChat;
+        const seq = chatState(chatId).reloadSeq;
         this._historyPaging = false;
-        const seq = this._loadSeq;
 
         const ui = Alpine.store('ui');
         await ui.forceScrollToBottom();
         await Alpine.nextTick();
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        if (seq !== this._loadSeq) { return; }
+        if (seq !== chatState(chatId).reloadSeq || chatId !== this.selectedChat) { return; }
 
         this._historyPaging = true;
 
@@ -259,7 +301,8 @@ CHAT_STORE = {
 
         // keep the turns the user is looking at in place while older ones appear above them
         const fromBottom = el.scrollHeight - el.scrollTop;
-        this.renderStart = Math.max(0, this.renderStart - OLDER_TURNS_BATCH);
+        const start = this.renderStart;
+        this.renderStart = Math.max(0, start - OLDER_TURNS_BATCH);
         await Alpine.nextTick();
         // the user may have jumped to the bottom while these were rendering;
         // restoring the old position would throw them back up
@@ -371,7 +414,7 @@ CHAT_STORE = {
     },
 
     async renameChat(chat_id, newTitle) {
-        await simpleApiPost(`/api/chat/rename/${chat_id}`, {title: newTitle});
+        await simpleApiPost(`/api/chat/rename/${chat_id}`, {title: newTitle, chat_id});
         if (chat_id === this.selectedChat) {
             // keep the titlebar in sync with the sidebar
             this.chat.title = newTitle;
@@ -389,7 +432,9 @@ CHAT_STORE = {
         // follow it, or the view keeps showing the deleted chat while new
         // messages go to the backend's new current chat
         if (chat_id === this.selectedChat) {
-            await this.reloadChat();
+            // the backend moved to another chat after the delete; only this
+            // explicit view change may ask what the current chat is
+            await this.reloadCurrent();
             this.currentTokenUsage = this.chat.token_usage;
         }
 
@@ -411,11 +456,9 @@ CHAT_STORE = {
         await this.reloadCategories();
     },
 
-    // shared entry point for drag/drop and the sidebar overflow menu; keeps the
-    // streaming guard and undo toast in one place
+    // shared entry point for drag/drop and the sidebar overflow menu
     async requestMove(chatId, targetCategory, fromCategory = null) {
         if (!chatId || !targetCategory) return false;
-        if (Alpine.store('stream').state !== 'idle') return false;
 
         const listed = this.visibleChats.find(c => c.id === chatId);
         const source = fromCategory ?? listed?.category ?? (this.selectedChat === chatId ? this.chat.category : null);
@@ -454,32 +497,114 @@ CHAT_STORE = {
         return category === 'general' ? 'General' : category;
     },
 
-    async reloadChat() {
-        if (!this.selectedChat) {
-            console.log("tried to reload the chat, but no chat is loaded!");
+    async reloadChat(chatId = this.selectedChat) {
+        if (!chatId) {
+            console.log("tried to reload a chat, but no chat id was given!");
             return;
         }
 
         // overlapping reloads (a reconnect, a sync and a stream_complete can all
         // fire one) may resolve out of order on a slow network; only the most
-        // recently started one may write, or an older snapshot clobbers a newer one
-        const seq = ++this._reloadSeq;
-        const result = await simpleApiFetch(`/api/chat/current`);
-        // while a chat switch is in flight the backend may still be on the old
-        // chat; the switch fetches the new one fresh anyway
-        if (!result || seq !== this._reloadSeq || this._switching) { return }
+        // recently started one for THIS chat may write
+        const state = chatState(chatId);
+        const seq = ++state.reloadSeq;
 
-        // note: deliberately not touching selectedCategory here - a plain
-        // data refresh must not change the category the user is looking at
-        this._showChat(result);
+        // read-only by id: never moves the backend's current pointer, so a run
+        // in this chat (or another one) keeps writing to the right history
+        const result = await simpleApiFetch(`/api/chat/${encodeURIComponent(chatId)}`);
+        if (!result || seq !== state.reloadSeq || result.id !== chatId) { return; }
+
+        // only a reload of the visible chat may change the visible category
+        this._showChat(result, { view: chatId === this.selectedChat });
     },
 
-    _withoutActiveStream(turns) {
+    async reloadCurrent() {
+        const result = await simpleApiFetch('/api/chat/current');
+        if (!result) { return null; }
+        this._supersedeLoads();
+        this._showChat(result);
+        return result;
+    },
+
+    _withoutActiveStream(chatId, turns) {
         // while a resumed stream is running, the backend history already holds
         // its intermediate (tool call) messages, which the live stream bubble shows
-        const cutoff = Alpine.store('stream').cutoffIndex;
-        if (cutoff == null || !Array.isArray(turns)) { return turns; }
-        return turns.filter(t => t.first_message_index == null || t.first_message_index <= cutoff);
+        if (!Array.isArray(turns)) { return turns; }
+        const runs = Alpine.store('runs');
+        const cutoffs = runs.activeRunIds(chatId)
+            .map(id => runs.get(id, chatId)?.cutoffIndex)
+            .filter(index => typeof index === 'number');
+        if (!cutoffs.length) { return turns; }
+        const cutoff = Math.min(...cutoffs);
+        return turns.filter(t => t.first_message_index == null
+            || typeof t.first_message_index !== 'number'
+            || t.first_message_index <= cutoff);
+    },
+
+    turnsForChat(chatId) {
+        return chatState(chatId).turnHistory;
+    },
+
+    setTokenUsage(chatId, usage) {
+        if (!chatId) { return; }
+        chatState(chatId).currentTokenUsage = Number(usage) || 0;
+    },
+
+    addCommandTurn(chatId, data) {
+        if (!chatId) { return; }
+        const key = `cmd:${data.run_id || newRunId()}`;
+        const turn = {
+            role: 'assistant',
+            first_message_index: key,
+            last_message_index: key,
+            messages: [{
+                role: 'assistant',
+                content: String(data.reply ?? ''),
+                is_cmd: !!data.is_cmd,
+                command: data.command || ''
+            }]
+        };
+        const extras = COMMAND_TURNS.get(chatId) || [];
+        if (!extras.some(t => t.first_message_index === key)) {
+            extras.push(turn);
+            COMMAND_TURNS.set(chatId, extras);
+        }
+        const state = chatState(chatId);
+        if (!state.turnHistory.some(t => t.first_message_index === key)) {
+            state.turnHistory = [...state.turnHistory, turn];
+        }
+    },
+
+    addPushTurn(chatId, content) {
+        if (!chatId) { return; }
+        const key = `push:${newRunId()}`;
+        const message = typeof content === 'string' ? { role: 'assistant', content } : content;
+        const turn = { role: 'assistant', first_message_index: key, last_message_index: key, messages: [message] };
+        const extras = COMMAND_TURNS.get(chatId) || [];
+        extras.push(turn);
+        COMMAND_TURNS.set(chatId, extras);
+        chatState(chatId).turnHistory = [...chatState(chatId).turnHistory, turn];
+    },
+
+    // temporary commands are not saved to history; drop their local bubble
+    // once the reply has been on screen briefly
+    expireCommandTurn(chatId, runId) {
+        if (!chatId || !runId) { return; }
+        const key = `cmd:${runId}`;
+        COMMAND_TURNS.set(chatId, (COMMAND_TURNS.get(chatId) || [])
+            .filter(turn => turn.first_message_index !== key));
+        const state = chatState(chatId);
+        if (state.turnHistory.some(turn => turn.first_message_index === key)) {
+            state.turnHistory = state.turnHistory.filter(turn => turn.first_message_index !== key);
+        }
+    },
+
+    restoreRunInput(run) {
+        if (!run?.chat_id || !run.user_input) { return; }
+        const state = chatState(run.chat_id);
+        state.userInput = state.userInput
+            ? `${run.user_input}\n\n${state.userInput}`
+            : run.user_input;
     },
 
     async reloadCategories() {
@@ -515,7 +640,7 @@ CHAT_STORE = {
 
     focusComposer(input) {
         // kept in the store so x-effect stays a single Alpine expression
-        if (Alpine.store('stream').state !== 'idle' || Alpine.store('meets').attendeesOpen) {
+        if (Alpine.store('meets').attendeesOpen) {
             return;
         }
         Alpine.nextTick(() => input?.focus());
@@ -523,19 +648,27 @@ CHAT_STORE = {
 
 
     async send(text) {
-        const stream = Alpine.store('stream');
-        if (stream.state !== 'idle') {
-            // don't allow sending during a stream
-            // (TODO: allow nudging (interrupting the stream and sending a new message))
+        const chatId = this.selectedChat;
+        const content = String(text ?? '');
+        if (!chatId) { return; }
+
+        // /stop is a transport message now: cancel the active run for THIS chat
+        // without adding a chat message or queuing a new run
+        if (/^\/stop(?:\s|$)/i.test(content.trim())) {
+            await this.stopGeneration();
+            await this.clearInput();
             return;
         }
+
+        const runs = Alpine.store('runs');
+        const runId = newRunId();
+        const run = runs.beginSend({ run_id: runId, chat_id: chatId, content });
+        if (!run) { return; }
 
         // stop any reply being read aloud; if this message was dictated (and not edited
         // since), its reply is read out automatically when it finishes (voice_output auto).
         // still inside the send gesture, which also unlocks audio playback for later
-        Alpine.store("speech").noteSend(Alpine.store("voice").isDictated(text));
-
-        Alpine.store("stream").state = "message_sending";
+        Alpine.store("speech").noteSend(Alpine.store("voice").isDictated(content), chatId, runId);
 
         // still inside the send click/keypress, so the browser allows the prompt.
         // not awaited: the message shouldn't wait on the user answering it
@@ -567,8 +700,12 @@ CHAT_STORE = {
          */
         const success = await simpleSocketSend({
             type: "user_message",
-            content: text,
-            files: files,
+            content,
+            files,
+            chat_id: chatId,
+            run_id: runId,
+            client_id: CLIENT_ID,
+            sid: SESSION_ID,
             // image/video attachments also get saved into the site open in the
             // preview panel, so the AI can use them in the html
             site: files ? Alpine.store('artifact').attachTarget : null
@@ -577,8 +714,10 @@ CHAT_STORE = {
         if (!success) {
             // the websocket is gone; the payload would have been dropped
             // silently. put the message back so it isn't lost.
-            this.user_input = text;
-            stream.state = 'idle';
+            runs.cancel(runId, chatId, 'send_failed');
+            runs.ack(runId, chatId);
+            const state = chatState(chatId);
+            state.userInput = state.userInput ? `${content}\n\n${state.userInput}` : content;
             return;
         }
 
@@ -586,39 +725,60 @@ CHAT_STORE = {
         // arrives the socket was half-dead (TCP gone but readyState still
         // OPEN), so restore the message and force a reconnect instead of
         // silently eating it.
-        this._sendAckTimer = setTimeout(() => this._checkSendAck(text), 10000);
+        this._sendAckTimers[runId] = setTimeout(() => this._checkSendAck(content, runId, chatId), 10000);
 
         uploadStore.clear();
     },
 
-    _checkSendAck(text) {
-        this._sendAckTimer = null;
+    async _sendStop(chatId, runId = null) {
+        if (!chatId) { return false; }
+        const target = runId
+            ? { run_id: runId }
+            : Alpine.store('runs').stopTarget(chatId);
+        if (!target) { return false; }
+        return await simpleSocketSend({ type: 'stop', run_id: target.run_id, chat_id: chatId });
+    },
 
-        const stream = Alpine.store('stream');
-        if (stream.state !== 'message_sending') {
+    stopGeneration(runId = null) {
+        return this._sendStop(this.selectedChat, runId);
+    },
+
+    stopGenerationOnChat(chatId) {
+        return this._sendStop(chatId);
+    },
+
+    _checkSendAck(text, runId, chatId) {
+        delete this._sendAckTimers[runId];
+
+        const run = Alpine.store('runs').get(runId, chatId);
+        if (!run || run.acked || !['message_sending', 'queued', 'message_received'].includes(run.state)) {
             // the backend acknowledged, or the stream already resolved
             return;
         }
 
         // no ack within the window: the send went into a dead socket.
         // restore the message and close the socket so onclose reconnects.
-        if (this.user_input) {
+        const state = chatState(chatId);
+        if (state.userInput) {
             // the user already started a new draft in the meantime; keep both
-            this.user_input = text + '\n\n' + this.user_input;
+            state.userInput = text + '\n\n' + state.userInput;
         } else {
-            this.user_input = text;
+            state.userInput = text;
         }
-        stream.state = 'idle';
+        Alpine.store('runs').cancel(runId, chatId, 'ack_timeout');
         // not socket.close(): on a dead socket that waits on a close handshake
         // that never comes, and nothing reconnects until it gives up
         forceWsReconnect();
     },
 
-    _clearSendAck() {
-        if (this._sendAckTimer) {
-            clearTimeout(this._sendAckTimer);
-            this._sendAckTimer = null;
+    _clearSendAck(runId = null, chatId = null) {
+        if (runId) {
+            clearTimeout(this._sendAckTimers[runId]);
+            delete this._sendAckTimers[runId];
+            return;
         }
+        for (const timer of Object.values(this._sendAckTimers)) { clearTimeout(timer); }
+        this._sendAckTimers = {};
     },
 
     async transcribeVoice() {
@@ -658,22 +818,18 @@ CHAT_STORE = {
         if (!turn) return;
         await simpleSocketSend({
             "type": "message_delete",
-            "index": turn.first_message_index
+            "index": turn.first_message_index,
+            "chat_id": this.selectedChat
         });
     },
 
     async regenerateMessage(turnIndex) {
         const turn = this.turnHistory[turnIndex];
         if (!turn) return;
-
-        Alpine.store('stream').userMsg = null;
-        Alpine.nextTick(async () => {
-            await simpleSocketSend({
-                "type": "message_regenerate",
-                "index": turn.first_message_index
-            });
-
-            Alpine.store('stream').state = 'message_sending';
+        await simpleSocketSend({
+            "type": "message_regenerate",
+            "index": turn.first_message_index,
+            "chat_id": this.selectedChat
         });
     },
 
@@ -764,7 +920,8 @@ CHAT_STORE = {
             "index": index,
             "content": content,
             "filenames": filenames,
-            "files": files
+            "files": files,
+            "chat_id": this.selectedChat
         });
 
         this.editingMessageIndex = null;
@@ -775,12 +932,11 @@ CHAT_STORE = {
         // commands in order, so the regenerate sees the edited content.
         // assistant edits are just corrections and keep the history as-is
         if (msg?.role === 'user') {
-            Alpine.store('stream').userMsg = null;
             await simpleSocketSend({
                 "type": "message_regenerate",
-                "index": index
+                "index": index,
+                "chat_id": this.selectedChat
             });
-            Alpine.store('stream').state = 'message_sending';
         }
     },
 
@@ -866,7 +1022,8 @@ CHAT_STORE = {
     get promptprogress() {
         // does the math for the prompt processing indicator over in components/promptprocess.html
         // the math was ported straight over from the old webUI because, well, it works, and it's clean code
-        const progressData = Alpine.store("stream").processing;
+        const run = Alpine.store('runs').activeForChat(this.selectedChat);
+        const progressData = run?.processing || {};
 
         const cache = progressData.cache || 0;
         const processed = progressData.processed - cache;

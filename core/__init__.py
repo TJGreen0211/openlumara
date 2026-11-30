@@ -10,6 +10,10 @@ debug_stream = False
 proceed_migration = False
 
 current_user: contextvars.ContextVar[str] = contextvars.ContextVar("current_user", default=None)
+# Set for the duration of a WebUI run (or an immediate command). Modules and
+# helpers read the active chat through properties instead of taking an extra
+# argument, so spawned tasks see the originating chat until the run is done.
+current_execution: contextvars.ContextVar = contextvars.ContextVar("current_execution", default=None)
 
 from core.functions import *
 import core.exceptions

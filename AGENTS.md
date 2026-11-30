@@ -1,108 +1,112 @@
 # AGENTS.md
 
-OpenLumara: local-first, modular Python AI agent framework. Single app, no build
-step, no monorepo, no CI. Entrypoint: `main.py`.
+OpenLumara: local-first, modular Python AI agent framework. One app, `main.py`;
+no app build step, no npm, no monorepo, no CI. `.kilo/package.json` is Kilo tooling only.
 
-## Running
+## Run and verify
 
-- `run.bat` / `run.sh` (or `venv\Scripts\python main.py` / `venv/bin/python main.py`).
-  First run creates the venv and installs `requirements.txt`.
-- WebUI: `http://127.0.0.1:3000` (port from `channels.settings.webui.port`), login
-  on in the local config (admin/admin). Use the `.kilo/skills/webui-verify` skill for
-  browser QA — it handles this machine's Windows/playwright-cli hang quirks.
-- Useful flags: `--cli` (CLI only), `--tmp` (no data persistence), `--pure` (no modules),
-  `--quiet`.
-- `update.sh` / `update.bat` are end-user auto-updaters, not dev commands.
+- `run.bat` / `run.sh` create `venv`, install `requirements.txt`, then run `python main.py`.
+  Linux gotcha: `run.sh` checks `.venv` but creates `venv`, so setup repeats every invocation;
+  use `venv/bin/python main.py ...` directly after first setup.
+- WebUI defaults: `http://127.0.0.1:3000`, `network_mode: local`, login off.
+  Set `channels.settings.webui.require_login` for multi-user; admin bootstrap uses
+  `webui.username/password` if present, otherwise admin/admin.
+- Flags in `main.py`: `--cli`, `--tmp`, `--pure`, `--coder`, `--quiet`, `--debug`,
+  `--insecure_tls`, `--disable_auto_installer`. Enabling modules/channels can pip
+  install/uninstall packages unless auto-install is disabled.
+- `update.bat` / `update.sh` are end-user git auto-updaters, not dev commands.
+- Browser QA: use `.kilo/skills/webui-verify`; ad hoc playwright-cli calls hang on this
+  Windows box. That skill is gitignored local tooling, not part of the app.
+- Lint: `venv\Scripts\python -m flake8 .` (`.flake8`, max line length 120).
+  No formatter, typecheck, pre-commit, or CI.
 
-## Config gotchas
+## Config and data
 
-- `config.yml` is gitignored and **auto-synced by the framework on every startup**
-  (adds missing schema keys, prunes removed ones, writes it back). Define new
-  settings defaults in code (the `settings` dict of the module/channel class, or
-  `core_settings_schema` in `core/config.py`), never by hand-editing `config.yml`.
-- Never commit `config.yml`, `data/`, or `user_modules/` / `user_channels/` —
-  local config holds real API URLs/keys.
-- Per-user data (WebUI multi-user mode): `data/{username}/`; global: `data/`.
-  Use `self.user_storage(name, type, cache, storage_cls)` from modules so data is
-  per-user, not `core.storage.StorageDict` directly.
+- `config.yml` is gitignored and schema-synced on startup: missing keys are added,
+  retired keys are pruned, and unchanged files are left alone (comments preserved).
+  Define defaults in code (`core.config.default_config` or a module/channel `settings`
+  dict), never only by editing `config.yml`.
+- `main.py` runs `core.config.migrate_to_multiuser()` before modules/channels start;
+  migration failure aborts startup.
+- Never commit `config.yml`, `data/`, `data_backups/`, `user_modules/`, or `user_channels/`.
+  Global data is `data/`; WebUI multi-user data is `data/{username}/`. Non-webui
+  channels always use the global root.
+- `core.current_user` is a ContextVar. Storage paths, config merges, and
+  `Webui.context` key off it; `Context`/`Chat` pin paths at construction. Modules must
+  use `self.user_storage(name, type, cache, storage_cls)` for user data; direct
+  `StorageDict` bypasses per-user isolation.
+- `core.storage.atomic_write` is the standard file-write path (temp + fsync +
+  `os.replace`). Failed or corrupt loads keep the in-memory copy instead of clearing it.
 
-## Modules & channels (auto-discovery)
+## Modules and channels
 
-- Drop a `.py` file into `modules/`, `channels/`, `user_modules/`, or `user_channels/`
-  with a class subclassing `core.module.Module` / `core.channel.Channel`. No
-  registration, no imports elsewhere — loaded by pkgutil scan at startup.
-- **The class name must exactly map to the snake_case filename** (e.g.
-  `ExampleModule` in `example_module.py`). Enabled/disabled lists in config track
-  file names; settings keys and CLI arg groups derive from the class name — they
-  diverge if the two don't match.
-- Class docstring = module description shown throughout the framework.
-- `settings = {"key": {"description": ..., "default": ..., ...}}` defines the
-  config schema. Optional keys: `type` (`select`, `text`, `long_text`, `boolean`,
-  `number`, `object`, `list`; inferred from `default` if omitted), `options`
-  (for `select`), `min`/`max`/`step` (numbers), `depends` (string or dict of
-  parent-setting values), `unsafe: true`.
-  Full example: `openlumara_docs/dev_docs/core/module.md`.
-- `dependencies = ["pip-pkg>=1.x"]` — framework auto pip-installs/uninstalls on
-  enable/disable (extracted via AST, module file is never imported to read it).
-  Missing deps silently skip loading with a log warning.
-- Any public method is an AI tool (JSON schema auto-generated from signature +
-  docstring). Methods named `on_*` are event hooks, not tools. `_private` methods
-  are hidden. Tools should return `self.result(data, success=True)`.
-- Async init happens in `on_ready()`, not `__init__`. `on_background()` runs as a
-  persistent asyncio task if its body isn't empty.
-- Slash commands: `@core.module.command("name", help=...)` decorator.
-- Channels: `async def run()` is the main loop; deliver via `self.send()`,
-  `self.send_stream()`, `self.announce()`. Each channel owns its own context/chat.
-- Log with `core.log(category, message)` / `self.log(...)`.
+- Auto-discovery scans `modules/`, `channels/`, `user_modules/`, `user_channels/`
+  with pkgutil; no registration or imports elsewhere.
+- Class name must map exactly to the snake_case filename (`ExampleModule` ->
+  `example_module.py`). Config keys and CLI arg groups derive from it.
+- Class docstring is the description. `settings` defines the config schema:
+  `type` (`select`, `text`, `long_text`, `boolean`, `number`, `object`, `list`),
+  `options`, `min`/`max`/`step`, `depends`, `unsafe`. Full example:
+  `openlumara_docs/dev_docs/core/module.md`.
+- `dependencies = ["pip-pkg>=1.x"]` is extracted via AST without importing the file;
+  install/uninstall runs on enable/disable. Missing deps skip the module with a warning.
+- Public methods are AI tools; `on_*` are event hooks, `_private` methods are hidden.
+  Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
+  `on_background()` is a persistent task only when its body is non-empty.
+- Slash commands use `@core.module.command("name", help=...)`.
+- Channels implement `async def run()` and deliver via `self.send()`,
+  `self.send_stream()`, `self.announce()`. Each channel owns its context/chat.
+- Log with `core.log(category, message)` / `self.log(...)`. Core and channels are
+  async-first (asyncio).
 
 ## WebUI
 
-- `channels/webui.py`: FastAPI + uvicorn + Jinja2 + WebSockets. Its deps
-  (fastapi, uvicorn, bcrypt, ...) are auto-installed since webui is an enabled channel.
-- Frontend is Alpine.js + vanilla JS, **no build step, no npm, no bundler**.
-  Templates in `channels/webui/templates/`, assets in
-  `channels/webui/assets/` — `js/stores/*` are the Alpine stores, `css/` is
-  hand-organized. New JS files must be referenced from the template(s) manually.
-- `openlumara_docs/dev_docs/channels/webui_frontend.md` describes the OLD
-  pre-rewrite frontend — it is stale; trust the code.
+- `channels/webui.py` is FastAPI + uvicorn + Jinja2 + WebSockets; its deps are
+  auto-installed with the channel. Frontend is Alpine.js + vanilla JS, no bundler.
+- `root()` auto-includes CSS, JS, utils, and stores from `channels/webui/assets/`;
+  new stores must still be registered with `Alpine.store(...)` in `assets/js/init.js`.
+  New partial templates must be included from a parent template manually.
+- `Webui._compute_cache_version()` hashes served files. That hash drives `?v=` asset
+  URLs, the service-worker cache name, and `/api/system/version` for the stale-tab
+  refresh toast. Restart the server after asset edits; do not hand-bump versions.
+- Do not weaken `websocket_origin_allowed()`: WebSocket handshakes bypass CORS, so a
+  foreign origin could otherwise drive the agent. Covered by `tests/test_ws_origin_guard.py`.
+- `openlumara_docs/dev_docs/channels/webui_frontend.md` documents the old pre-rewrite
+  frontend; trust the code.
 
 ## Tests
 
-- stdlib `unittest` only; no pytest config, no CI. Each file in `tests/` is
-  self-contained and injects fake `core`/`core.config` modules into `sys.modules`
-  so the app is never bootstrapped. Run one: `venv\Scripts\python tests\test_diarization_proxy.py`
-  (same pattern per file).
-- `tests/test_diarization_host.py` boots `diarization_host/` as a subprocess —
-  needs `uvicorn`+`httpx` installed (WebUI deps) and runs the host in mock mode
-  (`DIARIZE_MOCK=1`), so no GPU/ffmpeg/models required.
+- stdlib `unittest`; run each Python test file in its own process, e.g.
+  `venv\Scripts\python tests\test_stt.py`. Do not use `unittest discover`: files inject
+  fake `core` modules into `sys.modules` at import time and collide across files.
+- JS tests are standalone and not discovered by unittest:
+  `node tests\test_artifact_store.js`.
+- `tests/test_diarization_host.py` is intended to boot `diarization_host/` in mock mode
+  (`DIARIZE_MOCK=1`, no GPU/ffmpeg/models), but both that host and
+  `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.
+- `tests/test_diarization_merge.js` is stale: it expects a removed
+  `olDiagAssignSpeakers` helper. Current speaker labels come from the speech server.
 
-## Audio / STT
+## Audio and STT
 
-- `core/stt.py` powers the WebUI mic/voice/meetings features. There is no on-device
-  engine: transcription goes to the speech server (`stt_whisper_server_url`, e.g.
-  tj-server-tools/Parakeet or a whisper.cpp server), or to the main API's
-  `/audio/transcriptions` when none is set.
-- Dictation (`js/stores/voice.js`) transcribes the whole recording so far for the live
-  caption, and reuses the last caption on stop when it covers everything said;
-  meetings still commit VAD segments.
-- Server URL resolution: the global channel key
-  `channels.settings.webui.stt_whisper_server_url` wins over the per-user
-  `api.voice_url` (see `_server_url()` in core/stt.py).
+- `core/stt.py` is remote-only: transcription goes to the speech server
+  (`stt_whisper_server_url`, e.g. Parakeet or whisper.cpp) or, if unset, the main API's
+  `/audio/transcriptions`. There is no on-device engine.
+- `_server_url()` gives the global channel key
+  `channels.settings.webui.stt_whisper_server_url` priority over per-user
+  `api.voice_url`. A 501 usually means the wrong endpoint is being called.
+- Dictation (`js/stores/voice.js`) transcribes the whole recording for the live caption
+  and reuses that caption on stop when it covers everything said; meetings still
+  commit VAD segments.
+- Meeting mode (`js/stores/meets.js`) auto-picks system audio via `getDisplayMedia`
+  with a `getUserMedia` mic fallback, no in-app source choice. Its mic DSP keeps
+  `echoCancellation` and `noiseSuppression` off for far-end room audio.
+- Meeting diarization is server-side (`diarize=true` / meeting sessions), not in-process;
+  no PyTorch is added to the core.
 
-## WIP areas (mostly untracked)
+## Style and process
 
-- `diarization_host/`: separate FastAPI service (pyannote, CUDA) that runs on a
-  GPU box, not in the main venv (`pip install -r diarization_host/requirements.txt`
-  there).
-- The in-app proxy `core/diarization.py` referenced by `tests/` is **missing** —
-  speaker diarization is mid-implementation. Check git status before assuming
-  those tests pass.
-
-## Style & process
-
-- Lint: `.flake8` only (max-line-length 120). No formatter, no pre-commit.
-- Async-first (asyncio) everywhere in core/channels/modules.
-- PRs go to the `dev` branch upstream (see `CONTRIBUTING.md`); fully
-  AI-generated code is not accepted upstream — AI is assistive only.
-- Architecture overview: `openlumara_docs/dev_docs/architecture.md` (accurate as
-  of the last rewrite of the docs; verify against code when unsure).
+- PRs go to the `dev` branch upstream; fully or predominantly AI-generated PRs are
+  not accepted (see `CONTRIBUTING.md`). AI is assistive only.
+- Architecture docs under `openlumara_docs/dev_docs/` are guides; executable code wins
+  when they disagree.

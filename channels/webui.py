@@ -21,6 +21,7 @@ import collections
 import datetime
 import hashlib
 import time
+import uuid
 
 # webui stuff
 import fastapi, fastapi.templating, fastapi.staticfiles
@@ -177,6 +178,9 @@ class Webui(core.channel.Channel):
 
         # per-user context instances
         self.user_contexts = {}
+        # context creation is awaited by HTTP and WS concurrently; cache the
+        # task so two callers can't build duplicate per-user chats
+        self._context_tasks = {}
 
         # user management
         self.user_manager = core.auth.UserManager(core.get_data_path())
@@ -281,10 +285,46 @@ class Webui(core.channel.Channel):
 
     async def _get_user_context(self, username):
         """Get or create Context for a user."""
-        if username not in self.user_contexts:
-            self.user_contexts[username] = core.context.Context(self, username=username)
-            await self.user_contexts[username].chat.autoload()
-        return self.user_contexts[username]
+        context = self.user_contexts.get(username)
+        if context is not None:
+            return context
+        task = self._context_tasks.get(username)
+        if task is None or task.done():
+            task = asyncio.create_task(self._create_user_context(username))
+            self._context_tasks[username] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done() and self._context_tasks.get(username) is task:
+                self._context_tasks.pop(username, None)
+
+    async def _create_user_context(self, username):
+        """Async constructor for a per-user context."""
+        context = core.context.Context(self, username=username)
+        await context.chat.autoload()
+        self.user_contexts[username] = context
+        return context
+
+    async def _discard_user_context(self, username):
+        """Evict a context, including one still being created."""
+        task = self._context_tasks.pop(username, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self.user_contexts.pop(username, None)
+
+    def should_defer_chat_switch(self, old_id):
+        """Don't mine a chat's memory while its run is still writing to it."""
+        manager = getattr(self, "websocket_manager", None)
+        return bool(manager and manager.has_runs(core.current_user.get(), old_id))
+
+    def defer_chat_switch(self, old_id, new_id, old_messages):
+        manager = getattr(self, "websocket_manager", None)
+        if manager:
+            manager.defer_chat_switch(core.current_user.get(), old_id, new_id, old_messages)
 
     async def run(self):
         # on_log can be called from worker threads; it hands log lines to this loop
@@ -378,16 +418,16 @@ class Webui(core.channel.Channel):
         files_to_cache.sort()
         return files_to_cache
 
-    async def on_push(self, message, username=None):
+    async def on_push(self, message, username=None, chat_id=None):
         # deliver the push only to the user it belongs to (None = everyone).
         # username is captured at push() time and carried through the push queue,
         # because this handler runs in the push queue's own background task
-        await self.websocket_manager.broadcast({
-            "type": "push",
-            "content": message
-        }, username=username)
+        payload = {"type": "push", "content": message}
+        if chat_id:
+            payload["chat_id"] = chat_id
+        await self.websocket_manager.broadcast(payload, username=username)
 
-    async def push(self, message, username=None):
+    async def push(self, message, username=None, chat_id=None):
         """persist the pushed message into the owning user's chat.
 
         without this override a push for a user whose context isn't currently
@@ -420,11 +460,18 @@ class Webui(core.channel.Channel):
         if uctx is None:
             uctx = self._default_context
 
+        execution = core.context.get_execution(channel=self)
+        if chat_id is None and execution is not None:
+            chat_id = execution.chat_id
+
         if not isinstance(message, dict):
             message = {"role": "assistant", "content": str(message)}
 
-        await uctx.chat.messages.add(message)
-        await self.push_queue.put((message, username))
+        history = await uctx.chat.get_messages(chat_id) if chat_id else uctx.chat.messages
+        if history is None:
+            history = uctx.chat.messages
+        await history.add(message)
+        await self.push_queue.put((message, username, chat_id))
 
     def on_log(self, category, message):
         if not hasattr(self, 'websocket_manager'):
@@ -462,14 +509,17 @@ class Webui(core.channel.Channel):
         await self.websocket_manager.broadcast({"type": "shutdown"})
         await self.websocket_manager.drain(timeout=1.0)
 
+        # stop every run before its user's files can be touched
+        await self.websocket_manager.cancel_all_commands()
+        await self.websocket_manager.cancel_all_runs()
+
         # flush any pending debounced message saves for every cached user
         # context (the base Channel._shutdown only flushes the default
         # context), so a restart within the debounce window of a user's
         # last message can't lose it
         for uctx in list(getattr(self, "user_contexts", {}).values()):
             try:
-                if uctx.chat.messages:
-                    await uctx.chat.messages.save()
+                await uctx.chat.flush_pending_saves()
             except Exception:
                 pass
 
@@ -795,14 +845,18 @@ async def create_fastapi(channel):
         """Logs the user out by clearing their session."""
         username = request.session.get("username")
         sid = request.session.get("_csrf")
-        if username and hasattr(channel, 'user_contexts'):
-            channel.user_contexts.pop(username, None)
         request.session.clear()
         # an already-open socket was authenticated at handshake time and would
         # otherwise keep working after logout. only this session's sockets:
         # the user's other devices stay logged in
         if sid:
+            await channel.websocket_manager.cancel_sid_commands(sid)
+            await channel.websocket_manager.cancel_sid_runs(sid)
             await channel.websocket_manager.close_where(sid=sid, code=4001, reason="Logged out")
+        if username:
+            # keep the context if other login sessions still have live runs
+            if not channel.websocket_manager.user_runs.get(username):
+                await channel._discard_user_context(username)
         return fastapi.responses.RedirectResponse(url="/login", status_code=303)
 
     # ------------------
@@ -822,7 +876,8 @@ async def create_fastapi(channel):
     def _current_chat_id(uctx):
         # chat.get() raises when no chat is loaded yet
         try:
-            return uctx.chat.get("id")
+            index = uctx.chat._current
+            return uctx.chat.data[index].get("id") if index is not None else None
         except Exception:
             return None
 
@@ -832,18 +887,16 @@ async def create_fastapi(channel):
     async def chat_load(chat_id: str, request: fastapi.Request):
         """Loads a specific chat by its id"""
         uctx, username = await _get_uctx(request)
-        if chat_id != _current_chat_id(uctx):
-            # a stream still writing into the current chat would continue
-            # into the loaded one
-            await channel.websocket_manager.cancel_stream(username)
         try:
             success = await uctx.chat.load(chat_id)
         except Exception as e:
             return api_result(f"error while loading chat: {core.detail_error(e)}", success=False)
 
         if not success:
-            chat = dict(uctx.chat.get())
-            chat["turn_history"] = await channel.group_history(await uctx.chat.messages.get())
+            index = uctx.chat._find_index(chat_id)
+            chat = dict(uctx.chat.data[index]) if index is not None else {}
+            history = await uctx.chat.get_messages(chat_id)
+            chat["turn_history"] = await channel.group_history(await history.get())
             return api_result(chat, success=True)
 
         # origin lets the tab that asked for the switch ignore its own echo
@@ -853,8 +906,12 @@ async def create_fastapi(channel):
             "origin": request.headers.get("x-client-id"),
         }, username=username)
 
-        chat = dict(uctx.chat.get())
-        chat["turn_history"] = await channel.group_history(await uctx.chat.messages.get())
+        # build the response from the target index: a background run still
+        # owns the public Chat.current property until it finishes
+        index = uctx.chat._find_index(chat_id)
+        chat = dict(uctx.chat.data[index]) if index is not None else {}
+        history = await uctx.chat.get_messages(chat_id)
+        chat["turn_history"] = await channel.group_history(await history.get())
         return api_result(chat, success=True)
 
     @app.get("/api/chat/current")
@@ -863,13 +920,17 @@ async def create_fastapi(channel):
         uctx, _ = await _get_uctx(request)
 
         try:
-            chat = dict(uctx.chat.get())
+            index = uctx.chat._current
+            chat = dict(uctx.chat.data[index]) if index is not None else None
+            if chat is None:
+                raise ValueError("No chat loaded")
         except Exception:
             # No chat loaded yet, create a new one
             await uctx.chat.new()
-            chat = dict(uctx.chat.get())
+            chat = dict(uctx.chat.data[uctx.chat._current])
 
-        chat["turn_history"] = await channel.group_history(await uctx.chat.messages.get())
+        history = await uctx.chat.get_messages(chat["id"])
+        chat["turn_history"] = await channel.group_history(await history.get())
         return api_result(chat)
 
     @app.get("/api/chat/export")
@@ -945,9 +1006,7 @@ async def create_fastapi(channel):
     @app.post("/api/chat/new")
     async def chat_new(request: fastapi.Request):
         """Creates a new chat"""
-        uctx, username = await _get_uctx(request)
-        # the new chat becomes current: stop a stream that would continue into it
-        await channel.websocket_manager.cancel_stream(username)
+        uctx, _ = await _get_uctx(request)
         category = "general"
         title = None
         metadata = None
@@ -992,8 +1051,10 @@ async def create_fastapi(channel):
     async def chat_delete(chat_id: str, request: fastapi.Request):
         """Deletes a chat by its ID"""
         uctx, username = await _get_uctx(request)
-        if chat_id == _current_chat_id(uctx):
-            await channel.websocket_manager.cancel_stream(username)
+        # drop the pending hook before cancelling: a draining worker could
+        # otherwise fire it while the chat is being removed
+        channel.websocket_manager.deferred_switches.pop((username, chat_id), None)
+        await channel.websocket_manager.cancel_chat_runs(username, chat_id)
         await uctx.chat.delete(chat_id)
         return api_result(success=True)
 
@@ -1083,21 +1144,17 @@ async def create_fastapi(channel):
             if index is None:
                 return api_result("Chat not found", success=False)
 
-            # messages.add always targets the currently loaded chat, so switch
-            # to the target chat first and let the user's other tabs follow
-            if uctx.chat.get("id") != chat_id:
-                await uctx.chat.load(chat_id)
-                await channel.websocket_manager.broadcast({
-                    "type": "chat_switched", "id": chat_id
-                }, username=username)
-
-            history = await uctx.chat.messages.get()
+            # a meeting can start while another chat is being viewed: write
+            # straight into the target chat's canonical history
+            history = await uctx.chat.get_messages(chat_id)
+            if history is None:
+                return api_result("Chat not found", success=False)
             if not history:
                 # first meeting in a fresh room needs no divider
                 return api_result({"appended": False}, success=True)
 
             now = datetime.datetime.now()
-            await uctx.chat.messages.add({
+            await history.add({
                 "role": "user",
                 "content": f"New meeting · {now.strftime('%Y-%m-%d %H:%M')}",
                 "_metadata": {
@@ -1112,6 +1169,19 @@ async def create_fastapi(channel):
             return api_result({"appended": True}, success=True)
         except Exception as e:
             return api_result(str(e), success=False)
+
+    # keep this catch-all after the specific /api/chat/* routes
+    @app.get("/api/chat/{chat_id}")
+    async def chat_read(chat_id: str, request: fastapi.Request):
+        """Read a chat's history without changing the backend's viewed chat."""
+        uctx, _ = await _get_uctx(request)
+        index = uctx.chat._find_index(chat_id)
+        if index is None:
+            return api_result("Chat not found", success=False)
+        history = await uctx.chat.get_messages(chat_id)
+        chat = dict(uctx.chat.data[index])
+        chat["turn_history"] = await channel.group_history(await history.get())
+        return api_result(chat, success=True)
 
     # --- Settings
     # -- GET
@@ -1553,7 +1623,9 @@ async def create_fastapi(channel):
         # chat's pending (debounced) saves now rather than into a missing folder
         # later (written, not dropped: if the deletion fails, nothing is lost)
         await channel.websocket_manager.close_where(username=username, code=4001, reason="User deleted")
-        await channel.websocket_manager.cancel_stream(username)
+        channel.websocket_manager.purge_deferred(username)
+        await channel.websocket_manager.cancel_user_commands(username)
+        await channel.websocket_manager.cancel_user_runs(username)
         user_context = channel.user_contexts.get(username)
         if user_context is not None:
             await user_context.chat.flush_pending_saves()
@@ -1574,7 +1646,7 @@ async def create_fastapi(channel):
         # evict the cached per-user context so that a user recreated with the
         # same name can't inherit the deleted user's in-memory chat state (whose
         # storage paths point at the deleted data dir)
-        channel.user_contexts.pop(username, None)
+        await channel._discard_user_context(username)
 
         # drop each module's per-user in-memory state (per-user storage caches)
         for module in channel.manager.modules.values():
@@ -2037,6 +2109,10 @@ async def create_fastapi(channel):
                     # with a turn_delta offset: resend the whole snapshot
                     if msg_type == "resync":
                         ws_mgr.send_resume(websocket, ws_username)
+                        # one snapshot per run; a terminal ack lets the client
+                        # retire local runs the server no longer owns and clear
+                        # its one-outstanding-request guard
+                        ws_mgr.send(websocket, {"type": "resync_complete"})
                         continue
 
                     # Set user context for per-user data isolation
@@ -2046,35 +2122,65 @@ async def create_fastapi(channel):
                     # Get per-user context
                     uctx = await channel._get_user_context(ws_username) if ws_username else channel.context
 
+                    data_chat_id = data.get("chat_id") or _current_chat_id(uctx)
+                    data_run_id = data.get("run_id")
+
+                    # slash commands bypass the run queue entirely; the receive
+                    # loop stays free to answer stop/heartbeats while they work
+                    if msg_type == "user_message" and isinstance(data.get("content"), str):
+                        prefix, cmd, _ = await channel.commands._extract_cmd(data["content"])
+                        if prefix is not None:
+                            if (cmd or "").lower() == "stop":
+                                active = next((
+                                    entry for (user, _), entry in ws_mgr.runs.items()
+                                    if user == ws_username and entry["chat_id"] == data_chat_id
+                                    and entry["status"] == "running"
+                                ), None)
+                                if active:
+                                    await ws_mgr.stop(ws_username, active["run_id"], reason="typed stop")
+                                else:
+                                    await ws_mgr.broadcast({
+                                        "type": "error", "error": "No active run to stop",
+                                        "chat_id": data_chat_id, "run_id": data_run_id,
+                                    }, username=ws_username)
+                                continue
+
+                            command_run_id = data_run_id or f"cmd-{uuid.uuid4().hex}"
+                            command_task = asyncio.create_task(execute_command(
+                                channel, ws_mgr, data["content"], data_chat_id, ws_username, ws_sid,
+                                command_run_id, data.get("client_id"),
+                            ))
+                            ws_mgr.register_command(ws_username, ws_sid, command_run_id, command_task)
+                            continue
+
                     match msg_type:
                         case "stop":
-                            # stop only THIS user's own stream (per-user cancel token).
-                            # the old global API.cancel() would also cancel/collide
-                            # with other users' in-flight streams
-                            stream_entry = ws_mgr.streams.get(ws_username or None)
-                            if stream_entry and not stream_entry["cancel"].is_set():
-                                stream_entry["cancel"].set()
+                            # run ids are client supplied: ownership is checked
+                            # by the (username, run_id) key in stop()
+                            await ws_mgr.stop(ws_username, data_run_id, data_chat_id, reason="stop button")
                         case "reload_messages":
                             # only the user who requested the reload should resync
                             await ws_mgr.broadcast({
-                                "type": "sync"
+                                "type": "sync",
+                                "chat_id": data_chat_id,
                             }, username=ws_username)
                         case "rename":
                             new_title = data.get("title")
                             if channel and new_title:
-                                await uctx.chat.set("title", new_title)
+                                rename_index = uctx.chat._find_index(data_chat_id)
+                                if rename_index is not None:
+                                    await uctx.chat.set("title", new_title, index=rename_index)
                                 await ws_mgr.broadcast({
                                     "type": "chat_metadata_updated",
-                                    "id": uctx.chat.get("id"),
+                                    "id": data_chat_id,
                                     "title": new_title,
-                                    "tags": uctx.chat.get("tags") or []
+                                    "tags": (
+                                        uctx.chat.data[rename_index].get("tags") or []
+                                    ) if rename_index is not None else [],
                                 }, username=ws_username)
                         case "switch_chat":
                             new_chat_id = data.get("chat_id")
                             if new_chat_id:
-                                # cancel only this user's own in-flight stream
-                                await ws_mgr.cancel_stream(ws_username)
-
                                 try:
                                     await uctx.chat.load(new_chat_id)
                                 except Exception as e:
@@ -2085,9 +2191,6 @@ async def create_fastapi(channel):
                                     "id": new_chat_id,
                                 }, username=ws_username)
                         case "new_chat":
-                            # cancel only this user's own in-flight stream
-                            await ws_mgr.cancel_stream(ws_username)
-
                             new_id = await uctx.chat.new()
 
                             await ws_mgr.broadcast({
@@ -2100,19 +2203,21 @@ async def create_fastapi(channel):
                             if not chat_id:
                                 continue
 
-                            # the stream may be writing into the chat being deleted
-                            if chat_id == _current_chat_id(uctx):
-                                await ws_mgr.cancel_stream(ws_username)
+                            ws_mgr.deferred_switches.pop((ws_username, chat_id), None)
+                            await ws_mgr.cancel_chat_runs(ws_username, chat_id)
                             await uctx.chat.delete(chat_id)
+                            current_index = uctx.chat._current
+                            current_id = (uctx.chat.data[current_index].get("id")
+                                          if current_index is not None else None)
                             await ws_mgr.broadcast({
                                 "type": "chat_switched",
-                                "id": uctx.chat.get("id"),
+                                "id": current_id,
                                 "buffer": []
                             }, username=ws_username)
                         case "user_message":
                             text = data.get("content")
                             files_data = data.get("files")
-                            target_chat_id = data.get("chat_id")
+                            target_chat_id = data.get("chat_id") or _current_chat_id(uctx)
 
                             if not text and not files_data:
                                 continue
@@ -2129,32 +2234,6 @@ async def create_fastapi(channel):
 
                                 files_list = await decode_upload_files(files_data)
 
-                            # finish off a running stream before touching the chat:
-                            # loading the target chat first would let the old
-                            # stream's partial reply land in it
-                            await ws_mgr.cancel_stream(ws_username)
-
-                            chat_id = uctx.chat.get("id") or "default"
-
-                            # explicit chat targeting (meeting transcripts must land
-                            # in the meeting chat even if the user navigated away).
-                            # the UI follows the transcript via chat_switched.
-                            if target_chat_id and target_chat_id != chat_id:
-                                try:
-                                    await uctx.chat.load(target_chat_id)
-                                except Exception as e:
-                                    await ws_mgr.broadcast({
-                                        "type": "error",
-                                        "error": f"Failed to load chat: {e}"
-                                    }, username=ws_username)
-                                    continue
-
-                                await ws_mgr.broadcast({
-                                    "type": "chat_switched",
-                                    "id": target_chat_id,
-                                }, username=ws_username)
-                                chat_id = target_chat_id
-
                             # the client names the site open in the preview panel; its
                             # media attachments get saved there. the note rides along in
                             # metadata so it reaches the AI without showing in the bubble
@@ -2164,13 +2243,26 @@ async def create_fastapi(channel):
                             if attachment_note:
                                 message = {"content": text or "", "_metadata": {"attachment_note": attachment_note}}
 
-                            await ws_mgr.start_stream(channel, chat_id, message=message, files=files_list, ws_username=ws_username)
+                            # no view switch and no cancel: meeting transcripts and
+                            # background chats target their chat by id directly
+                            await ws_mgr.start_stream(
+                                channel, target_chat_id, message=message, files=files_list,
+                                ws_username=ws_username, run_id=data_run_id,
+                                sid=ws_sid, client_id=data.get("client_id"),
+                            )
                         case "message_edit":
                             index = data.get("index")
                             if index is None or index < 0:
                                 continue
 
-                            message = await uctx.chat.messages.get(index)
+                            await ws_mgr.cancel_chat_runs(ws_username, data_chat_id)
+                            history = await uctx.chat.get_messages(data_chat_id) if data_chat_id else None
+                            if history is None:
+                                await ws_mgr.broadcast({
+                                    "type": "error", "error": "Chat not found", "chat_id": data_chat_id
+                                }, username=ws_username)
+                                continue
+                            message = await history.get(index)
                             content = data.get("content")
                             filenames = data.get("filenames")
 
@@ -2209,10 +2301,10 @@ async def create_fastapi(channel):
                             if filenames is not None:
                                 message.setdefault("_metadata", {})["filenames"] = filenames
 
-                            await uctx.chat.messages.edit(index, message)
+                            await history.edit(index, message)
 
                             await ws_mgr.broadcast({
-                                "type": "sync"
+                                "type": "sync", "chat_id": data_chat_id
                             }, username=ws_username)
                         case "message_delete":
                             index = data.get("index")
@@ -2220,20 +2312,30 @@ async def create_fastapi(channel):
                                 continue
 
                             # a running stream would append after the cut
-                            await ws_mgr.cancel_stream(ws_username)
-                            await uctx.chat.messages.delete_from(index)
+                            await ws_mgr.cancel_chat_runs(ws_username, data_chat_id)
+                            history = await uctx.chat.get_messages(data_chat_id) if data_chat_id else None
+                            if history is None:
+                                await ws_mgr.broadcast({
+                                    "type": "error", "error": "Chat not found", "chat_id": data_chat_id
+                                }, username=ws_username)
+                                continue
+                            await history.delete_from(index)
                             await ws_mgr.broadcast({
-                                "type": "sync"
+                                "type": "sync", "chat_id": data_chat_id
                             }, username=ws_username)
                         case "message_regenerate":
                             index = data.get("index")
 
                             if index is not None and channel:
-                                # stop the current stream before truncating the
-                                # history it is still writing to
-                                await ws_mgr.cancel_stream(ws_username)
+                                await ws_mgr.cancel_chat_runs(ws_username, data_chat_id)
+                                history = await uctx.chat.get_messages(data_chat_id) if data_chat_id else None
+                                if history is None:
+                                    await ws_mgr.broadcast({
+                                        "type": "error", "error": "Chat not found", "chat_id": data_chat_id
+                                    }, username=ws_username)
+                                    continue
 
-                                last_user_message_index = await uctx.chat.messages.get_last_message_with_role("user", cutoff_index=index)
+                                last_user_message_index = await history.get_last_message_with_role("user", cutoff_index=index)
 
                                 if last_user_message_index == -1:
                                     await ws_mgr.broadcast({
@@ -2242,15 +2344,18 @@ async def create_fastapi(channel):
                                     }, username=ws_username)
                                     continue
 
-                                user_message = await uctx.chat.messages.get(last_user_message_index)
+                                user_message = await history.get(last_user_message_index)
 
                                 # delete_from deletes all messages AFTER the target, so we need to do index-1
                                 # max(0, index) clamps it so that it never goes below 0
-                                await uctx.chat.messages.delete_from(max(0, last_user_message_index))
+                                await history.delete_from(max(0, last_user_message_index))
 
-                                await ws_mgr.broadcast({"type": "sync"}, username=ws_username)
+                                await ws_mgr.broadcast({"type": "sync", "chat_id": data_chat_id}, username=ws_username)
                                 # pass the full message so _metadata survives re-sending
-                                await ws_mgr.start_stream(channel, uctx.chat.get("id"), user_message, ws_username=ws_username)
+                                await ws_mgr.start_stream(
+                                    channel, data_chat_id, user_message, ws_username=ws_username,
+                                    run_id=data_run_id, sid=ws_sid, client_id=data.get("client_id"),
+                                )
                         case _:
                             channel.log(channel.name, f"Unknown websocket command received: {msg_type}")
 
@@ -2272,6 +2377,94 @@ async def create_fastapi(channel):
 # -------------------
 # Websocket Manager
 # -------------------
+
+
+async def execute_command(channel, ws_mgr, text, chat_id, username, sid, run_id, client_id):
+    """Run a slash command as its own task, scoped by chat_id."""
+    user_token = core.current_user.set(username) if username else None
+    exec_token = None
+    execution = None
+    try:
+        uctx = await channel._get_user_context(username) if username else channel.context
+        history = await uctx.chat.get_messages(chat_id) if chat_id else uctx.chat.messages
+        if history is None:
+            history = uctx.chat.messages
+        prefix, cmd, args = await channel.commands._extract_cmd(text)
+        command = (cmd or "").lower()
+        # /new and /chat <n> move the view pointer on purpose; /chat rename and
+        # /chat category only mutate metadata and must stay scoped to chat_id
+        is_chat_view = command == "chat" and (
+            not args or args[0].lower() not in ("rename", "category")
+        )
+        view_commands = {"new", "load"}
+        if is_chat_view:
+            view_commands.add("chat")
+        if command in ("clear", "compress"):
+            await ws_mgr.cancel_chat_runs(username, chat_id)
+
+        await ws_mgr.broadcast({
+            "type": "user_message_added",
+            "message": {
+                "role": "user",
+                "content": text,
+                "_metadata": {"is_cmd": True, "ghost": channel.commands._check_if_temporary(cmd or "")},
+            },
+            "run_id": run_id,
+            "chat_id": chat_id,
+            "is_cmd": True,
+        }, username=username)
+
+        execution = core.context.ExecutionContext(
+            chat=uctx.chat, channel=channel, username=username, sid=sid,
+            run_id=None, chat_id=chat_id, messages=history,
+        )
+        view_before = None
+        if uctx.chat._current is not None:
+            view_before = uctx.chat.data[uctx.chat._current].get("id")
+        if command not in view_commands:
+            exec_token = core.current_execution.set(execution)
+            # commands use the same per-chat tool set as runs
+            channel.tool_loader.reset_for_new_chat()
+            channel.tool_loader.restore_chat_tools()
+
+        # a module's slash command must act on this channel, not whichever
+        # other channel happened to be active last
+        await channel._set_as_active_channel()
+
+        result = await channel.commands.process_input(
+            text, authorized=channel._commands_authorized_for(username)
+        )
+        await ws_mgr.broadcast({
+            "type": "command_result",
+            "run_id": run_id,
+            "chat_id": chat_id,
+            "command": text,
+            "reply": str(result),
+            "is_cmd": True,
+        }, username=username)
+
+        if command in view_commands and uctx.chat._current is not None:
+            new_id = uctx.chat.data[uctx.chat._current].get("id")
+            if new_id and new_id != view_before:
+                await ws_mgr.broadcast({
+                    "type": "chat_switched", "id": new_id, "buffer": []
+                }, username=username)
+    except Exception as e:
+        await ws_mgr.broadcast({
+            "type": "error",
+            "error": core.detail_error(e),
+            "run_id": run_id,
+            "chat_id": chat_id,
+        }, username=username)
+    finally:
+        if execution is not None:
+            execution.active = False
+        if exec_token is not None:
+            core.current_execution.reset(exec_token)
+        if user_token is not None:
+            core.current_user.reset(user_token)
+
+
 def _utf16_len(text):
     # offsets are checked against JS string lengths, which count UTF-16 units
     return len(text.encode("utf-16-le")) // 2
@@ -2344,6 +2537,8 @@ class _TurnSender:
             WebSocketManager._merge_segment(self.entry["turn"], segment)
             payload = {"type": "turn_stream", "turn": segment}
 
+        payload["run_id"] = self.entry["run_id"]
+        payload["chat_id"] = self.entry["chat_id"]
         await self.manager.broadcast(payload, username=self.username)
 
     async def close(self):
@@ -2369,8 +2564,16 @@ class WebSocketManager:
         # websocket -> {"queue", "task", "sid"} (sid identifies the login session)
         self.outboxes = {}
 
-        # one stream task per connected user (keyed by username, or None for anonymous)
-        self.streams = {}
+        # runs are keyed by (username, run_id); run_id is client-supplied
+        self.runs = {}
+        self.user_runs = {}
+        # command tasks run outside the run registry but still belong to a login
+        self.command_tasks = {}
+        self.chat_queues = {}
+        self.chat_workers = {}
+        self._worker_lock = asyncio.Lock()
+        # (username, chat_id) -> (new_id, old_messages) for delayed exit hooks
+        self.deferred_switches = {}
         self.roles = {}
 
     async def connect(self, websocket: fastapi.WebSocket, username=None, sid=None):
@@ -2401,16 +2604,59 @@ class WebSocketManager:
         self.send_resume(websocket, username)
 
     def send_resume(self, websocket, username):
-        """send the user's running stream (if any) as a snapshot that later
-        turn_stream/turn_delta updates continue on top of"""
-        entry = self.streams.get(username)
-        if entry and not entry["task"].done():
-            self.send(websocket, {
-                "type": "stream_resume",
-                "turn": entry["turn"],
-                "state": entry["state"],
-                "index": entry["index"],
-            })
+        """send every owned active run as a snapshot for a reconnecting tab"""
+        for key in list(self.user_runs.get(username, ())):
+            entry = self.runs.get(key)
+            if entry and entry["status"] in ("queued", "running"):
+                self.send(websocket, {
+                    "type": "stream_resume",
+                    "run_id": entry["run_id"],
+                    "chat_id": entry["chat_id"],
+                    "status": entry["status"],
+                    "turn": entry["turn"],
+                    "state": entry["state"],
+                    "index": entry["index"],
+                })
+
+    def has_runs(self, username, chat_id):
+        """Whether a chat has queued or running work (for deferred hooks)."""
+        return any(
+            entry["chat_id"] == chat_id and entry["status"] in ("queued", "running")
+            for (user, _), entry in self.runs.items() if user == username
+        )
+
+    def defer_chat_switch(self, username, old_id, new_id, old_messages):
+        self.deferred_switches[(username, old_id)] = (new_id, old_messages)
+
+    def purge_deferred(self, username):
+        """Drop postponed switch hooks before an account's data is removed."""
+        for key in [key for key in self.deferred_switches if key[0] == username]:
+            self.deferred_switches.pop(key, None)
+
+    async def _maybe_fire_deferred(self, channel, username, chat_id):
+        """Fire a postponed on_chat_switch once a chat's queue has drained."""
+        pending = self.deferred_switches.pop((username, chat_id), None)
+        if pending is None:
+            return
+        if self.has_runs(username, chat_id):
+            self.deferred_switches[(username, chat_id)] = pending
+            return
+        new_id, _stale_messages = pending
+        token = core.current_user.set(username)
+        try:
+            uctx = await channel._get_user_context(username) if username else channel.context
+            # hooks fire only after the user has left the chat; a view switch
+            # while it was busy takes care of them itself
+            viewed = uctx.chat._current
+            viewed_id = uctx.chat.data[viewed].get("id") if viewed is not None else None
+            if viewed_id != chat_id and uctx.chat._find_index(chat_id) is not None:
+                # the snapshot taken at switch time was mid-run; mine the
+                # canonical history now that the queue has drained
+                messages = await uctx.chat.get_messages(chat_id)
+                if messages is not None:
+                    await uctx.chat._run_chat_switch_hooks(chat_id, new_id, list(messages.data))
+        finally:
+            core.current_user.reset(token)
 
     def send(self, websocket, message: dict):
         """queue a message for one connection (in order with its broadcasts)"""
@@ -2456,9 +2702,8 @@ class WebSocketManager:
         if username and not any(u == username for _, u in self.active_connections):
             self.roles.pop(username, None)
 
-        # the user's stream (if any) deliberately keeps running: it finishes and
-        # saves the full reply, and a reconnecting tab picks it up through
-        # stream_resume. only stop, a chat switch or a new message cancel it
+        # runs deliberately keep going after a disconnect: they save their full
+        # reply, and a reconnecting tab picks them up through stream_resume
 
     async def close(self, websocket, code=1000, reason=None):
         self.disconnect(websocket)
@@ -2496,17 +2741,100 @@ class WebSocketManager:
             for j in joins:
                 j.cancel()
 
-    async def cancel_stream(self, username=None):
-        entry = self.streams.pop(username, None)
-        if entry and not entry["task"].done():
-            entry["cancel"].set()
-            entry["task"].cancel()
-            # wait for its cleanup: the cancelled stream still saves its partial
-            # reply into whatever chat is loaded when it gets there, and sends
-            # stream_complete. left running, it would write into the chat the
-            # caller loads next and finalize the client mid-way through the
-            # next stream
-            await asyncio.wait({entry["task"]}, timeout=5)
+    def _forget_run(self, key):
+        entry = self.runs.pop(key, None)
+        if entry is not None:
+            user = entry["username"]
+            runs = self.user_runs.get(user)
+            if runs is not None:
+                runs.discard(key)
+                if not runs:
+                    self.user_runs.pop(user, None)
+        return entry
+
+    def register_command(self, username, sid, run_id, task):
+        key = (username, run_id)
+        self.command_tasks[key] = {"task": task, "sid": sid}
+        task.add_done_callback(lambda _task, key=key: self.command_tasks.pop(key, None))
+
+    async def _cancel_commands(self, matches):
+        targets = [
+            meta["task"] for key, meta in list(self.command_tasks.items())
+            if matches(key, meta)
+        ]
+        for task in targets:
+            task.cancel()
+        if targets:
+            await asyncio.gather(*targets, return_exceptions=True)
+
+    async def cancel_sid_commands(self, sid):
+        if sid:
+            await self._cancel_commands(lambda key, meta: meta["sid"] == sid)
+
+    async def cancel_user_commands(self, username):
+        await self._cancel_commands(lambda key, meta: key[0] == username)
+
+    async def cancel_all_commands(self):
+        await self._cancel_commands(lambda key, meta: True)
+
+    async def stop(self, username, run_id=None, chat_id=None, reason=None):
+        """Cancel one owned run by id, or the active run of one chat."""
+        key = (username, run_id) if run_id is not None else None
+        entry = self.runs.get(key) if key else None
+        if entry is None and chat_id is not None:
+            for candidate_key, candidate in list(self.runs.items()):
+                if candidate_key[0] != username or candidate["chat_id"] != chat_id:
+                    continue
+                if candidate["status"] in ("queued", "running"):
+                    key, entry = candidate_key, candidate
+                    break
+        if entry is None or key[0] != username:
+            return False  # wrong user or already finished
+
+        if entry["status"] == "queued":
+            entry["status"] = "cancelled"
+            self._forget_run(key)
+            await self.broadcast({
+                "type": "run_cancelled",
+                "run_id": entry["run_id"],
+                "chat_id": entry["chat_id"],
+                "reason": reason or "stopped",
+                "content": entry["message"] if isinstance(entry["message"], str) else "",
+            }, username=username)
+            return True
+
+        entry["cancel"].set()
+        entry["final_status"] = "cancelled"
+        entry["cancel_reason"] = reason or "stopped"
+        task = entry.get("task")
+        if task and not task.done():
+            task.cancel()
+            # wait for the task's finally block to save its partial reply;
+            # a timed wait would let shutdown/delete proceed under a live writer
+            await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    async def cancel_chat_runs(self, username, chat_id):
+        """Mutation of one chat cancels only that chat's runs."""
+        for key, entry in list(self.runs.items()):
+            if key[0] == username and entry["chat_id"] == chat_id:
+                await self.stop(username, entry["run_id"], reason="chat mutated")
+
+    async def cancel_user_runs(self, username):
+        for key, entry in list(self.runs.items()):
+            if key[0] == username:
+                await self.stop(username, entry["run_id"], reason="user deleted")
+
+    async def cancel_sid_runs(self, sid):
+        if not sid:
+            return
+        for key, entry in list(self.runs.items()):
+            if entry["sid"] == sid:
+                await self.stop(key[0], entry["run_id"], reason="logged out")
+
+    async def cancel_all_runs(self):
+        for key, entry in list(self.runs.items()):
+            await self.stop(key[0], entry["run_id"], reason="shutdown")
 
     # stream state a reconnecting client resumes in, by raw token type
     # (mirrors what the frontend derives from the same tokens)
@@ -2529,21 +2857,22 @@ class WebSocketManager:
         else:
             messages.append(segment)
 
-    async def _stream_task(self, message: str, index, files: list = None, ws_username=None,
-                           cancel_token=None, entry=None):
+    async def _stream_task(self, entry, channel, message, index, files=None):
+        """One run's agentic loop. Broadcasts are scoped by run_id/chat_id."""
+        ws_username = entry["username"]
+        scope = {"run_id": entry["run_id"], "chat_id": entry["chat_id"]}
         user_message_confirmed = False
         sender = _TurnSender(self, entry, ws_username)
 
         try:
-            async for partial in self.channel.turncollector.group_stream(
-                    self.channel.send_stream(
+            async for partial in channel.turncollector.group_stream(
+                    channel.send_stream(
                         message=message,
                         files=files,
-                        commands_authorized=self.channel._commands_authorized_for(ws_username),
-                        cancel_token=cancel_token
+                        commands_authorized=channel._commands_authorized_for(ws_username),
+                        cancel_token=entry["cancel"]
                     )
                 ):
-
                 if partial.get("type") == "token":
                     token = partial.get("content")
                     token_type = token.get("type")
@@ -2551,7 +2880,8 @@ class WebSocketManager:
                         case "user_message":
                             try:
                                 user_msg_payload = token.copy()
-                                user_msg_payload['index'] = index
+                                user_msg_payload["index"] = index
+                                user_msg_payload.update(scope)
 
                                 # the client already has the files locally, and the
                                 # full blocks come back via reloadChat() anyway -
@@ -2567,27 +2897,23 @@ class WebSocketManager:
                                 await self.broadcast({
                                     "type": "user_message_added",
                                     "message": user_msg_payload,
+                                    **scope,
                                 }, username=ws_username)
                             except Exception as e:
-                                self.channel.log(self.channel.name, f"error sending user message: {core.detail_error(e)}")
+                                channel.log(channel.name, f"error sending user message: {core.detail_error(e)}")
                                 return
                         case "error":
-                            # for an error, just force a chat reload so that it shows up (core/channel takes care of adding it to context)
                             await self.broadcast({
-                                "type": "user_message_confirmed",
-                                "index": index
+                                "type": "user_message_confirmed", "index": index, **scope
                             }, username=ws_username)
-                            await self.broadcast({
-                                "type": "sync"
-                            }, username=ws_username)
+                            await self.broadcast({"type": "sync", **scope}, username=ws_username)
                             return
                         case _:
                             if not user_message_confirmed:
                                 user_message_confirmed = True
                                 entry["state"] = "message_received"
                                 await self.broadcast({
-                                    "type": "user_message_confirmed",
-                                    "index": index
+                                    "type": "user_message_confirmed", "index": index, **scope
                                 }, username=ws_username)
 
                             previous_state = entry["state"]
@@ -2604,8 +2930,7 @@ class WebSocketManager:
                             # keep the client's view of the turn ahead of state changes
                             await sender.flush()
                             await self.broadcast({
-                                "type": "token",
-                                "content": token
+                                "type": "token", "content": token, **scope
                             }, username=ws_username)
 
                 elif partial.get("type") == "turn":
@@ -2614,43 +2939,197 @@ class WebSocketManager:
                     await sender.update(dict(partial.get("content")))
         finally:
             await sender.close()
+            entry["final_status"] = entry.get("final_status", "done")
+            if entry["final_status"] == "cancelled":
+                # no success completion for a stopped run: the client would
+                # play the completion sound and finalize artifacts for a reply
+                # the user deliberately cancelled
+                await self.broadcast({
+                    "type": "run_cancelled",
+                    "reason": entry.get("cancel_reason", "stopped"),
+                    **scope,
+                }, username=ws_username)
+            else:
+                await self.broadcast({
+                    "type": "stream_complete",
+                    "status": entry["final_status"],
+                    "index": entry.get("index"),
+                    "state": entry["state"],
+                    **scope,
+                }, username=ws_username)
 
-            # a finished stream must not be resumed by the next connection
-            if self.streams.get(ws_username) is entry:
-                self.streams.pop(ws_username, None)
+    async def _execute_run(self, channel, entry):
+        """Set up a run's ContextVars, then execute it in its own task."""
+        username = entry["username"]
+        user_token = core.current_user.set(username) if username else None
+        exec_token = None
+        execution = None
+        uctx = None
+        try:
+            uctx = await channel._get_user_context(username) if username else channel.context
+            history = await uctx.chat.get_messages(entry["chat_id"])
+            if history is None:
+                await self.broadcast({
+                    "type": "error",
+                    "error": "Chat not found",
+                    "run_id": entry["run_id"],
+                    "chat_id": entry["chat_id"],
+                }, username=username)
+                return
 
-            # always finalize the stream, no matter what
+            uctx.chat.pin_messages(entry["chat_id"])
+            # index is computed inside the per-chat worker, after earlier runs
+            entry["index"] = len(await history.get())
+            if entry["status"] == "cancelled" or entry["cancel"].is_set():
+                # stop() may have cancelled this while setup was on disk I/O;
+                # it already told the client, so just abandon the run here
+                entry["final_status"] = "cancelled"
+                return
+            execution = core.context.ExecutionContext(
+                chat=uctx.chat, channel=channel, username=username, sid=entry["sid"],
+                run_id=entry["run_id"], chat_id=entry["chat_id"], messages=history,
+                cancel_token=entry["cancel"],
+            )
+            # tool-loader properties are execution-backed: install the token
+            # before resetting/restoring so this run gets its own tool set
+            exec_token = core.current_execution.set(execution)
+            channel.tool_loader.reset_for_new_chat()
+            channel.tool_loader.restore_chat_tools()
+            if entry["status"] == "cancelled" or entry["cancel"].is_set():
+                entry["final_status"] = "cancelled"
+                return
+            entry["status"] = "running"
+
             await self.broadcast({
-                "type": "stream_complete"
+                "type": "run_started", "run_id": entry["run_id"], "chat_id": entry["chat_id"]
+            }, username=username)
+
+            entry["task"] = asyncio.create_task(self._stream_task(
+                entry, channel, entry["message"], entry["index"], files=entry["files"]
+            ))
+            try:
+                await entry["task"]
+            except asyncio.CancelledError:
+                entry["final_status"] = "cancelled"
+                entry["status"] = "cancelled"
+                if entry["task"] is None:
+                    # cancelled during setup, before _stream_task could finalize
+                    await self.broadcast({
+                        "type": "run_cancelled",
+                        "run_id": entry["run_id"],
+                        "chat_id": entry["chat_id"],
+                        "reason": entry.get("cancel_reason", "stopped"),
+                    }, username=username)
+        except asyncio.CancelledError:
+            entry["final_status"] = "cancelled"
+            entry["status"] = "cancelled"
+        except Exception as e:
+            channel.log(channel.name, f"Background run error: {core.detail_error(e)}")
+            await self.broadcast({
+                "type": "error",
+                "error": core.detail_error(e),
+                "run_id": entry["run_id"],
+                "chat_id": entry["chat_id"],
+            }, username=username)
+        finally:
+            # a finished or cancelled run must not stay resumable
+            self._forget_run((username, entry["run_id"]))
+            if uctx is not None and not self.has_runs(username, entry["chat_id"]):
+                uctx.chat.unpin_messages(entry["chat_id"])
+            if execution is not None:
+                execution.active = False
+            if exec_token is not None:
+                core.current_execution.reset(exec_token)
+            if user_token is not None:
+                core.current_user.reset(user_token)
+
+    async def _ensure_worker(self, key, channel, queue):
+        async with self._worker_lock:
+            if key not in self.chat_workers:
+                # a producer may have taken a reference to a queue that the
+                # previous worker removed while it was broadcasting; register
+                # this queue before starting the replacement worker
+                self.chat_queues[key] = queue
+                self.chat_workers[key] = asyncio.create_task(self._chat_worker(key, channel))
+
+    async def _chat_worker(self, key, channel):
+        """Serialize runs for one chat; different chats run concurrently."""
+        async with self._worker_lock:
+            queue = self.chat_queues[key]
+        try:
+            while True:
+                entry = await queue.get()
+                try:
+                    if entry["status"] != "cancelled":
+                        await self._execute_run(channel, entry)
+                finally:
+                    queue.task_done()
+
+                # decide whether to exit while holding the same lock used by
+                # _ensure_worker: otherwise a producer can enqueue between the
+                # empty check and unregistration and strand its run
+                async with self._worker_lock:
+                    exiting = queue.empty()
+                    if exiting:
+                        self.chat_workers.pop(key, None)
+                        if self.chat_queues.get(key) is queue:
+                            self.chat_queues.pop(key, None)
+                if exiting:
+                    break
+        finally:
+            async with self._worker_lock:
+                if self.chat_workers.get(key) is asyncio.current_task():
+                    self.chat_workers.pop(key, None)
+                    if self.chat_queues.get(key) is queue:
+                        self.chat_queues.pop(key, None)
+            await self._maybe_fire_deferred(channel, key[0], key[1])
+
+    async def start_stream(self, channel, chat_id: str, message: str, files: list = None,
+                           ws_username=None, run_id=None, sid=None, client_id=None):
+        """Enqueue a chat run and return immediately."""
+        run_id = run_id or uuid.uuid4().hex
+        key = (ws_username, run_id)
+        if key in self.runs:
+            await self.broadcast({
+                "type": "error", "error": "Duplicate run_id", "run_id": run_id, "chat_id": chat_id
             }, username=ws_username)
+            return None
 
-    async def start_stream(self, channel, chat_id: str, message: str, files: list = None, ws_username=None):
-        # only cancel this user's existing stream, so other users can stream concurrently
-        await self.cancel_stream(ws_username)
+        uctx = await channel._get_user_context(ws_username) if ws_username else channel.context
+        if uctx.chat._find_index(chat_id) is None:
+            await self.broadcast({
+                "type": "error", "error": "Chat not found", "run_id": run_id, "chat_id": chat_id
+            }, username=ws_username)
+            return None
 
-        if ws_username:
-            uctx = await channel._get_user_context(ws_username)
-            next_index = len(await uctx.chat.messages.get())
-        else:
-            uctx = channel.context
-            next_index = len(await uctx.chat.messages.get())
-
-        # keep the cancel token on the user's context so in-stream commands
-        # (e.g. /stop) can stop THIS user's stream without hitting the global
-        # API.cancel() that would cancel every other user's stream
-        token = asyncio.Event()
-        uctx.cancel_token = token
-
-        # turn/state/index are what stream_resume hands a reconnecting client
+        chat_key = (ws_username, chat_id)
+        queue = self.chat_queues.get(chat_key)
+        if queue is None:
+            queue = asyncio.Queue()
+            self.chat_queues[chat_key] = queue
+        position = queue.qsize() + 1
         entry = {
-            "cancel": token,
+            "run_id": run_id,
+            "chat_id": chat_id,
+            "username": ws_username,
+            "sid": sid,
+            "client_id": client_id,
+            "message": message,
+            "files": files,
+            "cancel": asyncio.Event(),
             "turn": {"role": "assistant", "messages": []},
             "state": "message_sending",
-            "index": next_index,
+            "status": "queued",
+            "final_status": "done",
+            "index": None,
+            "task": None,
         }
-        try:
-            entry["task"] = asyncio.create_task(self._stream_task(
-                message, next_index, files=files, ws_username=ws_username, cancel_token=token, entry=entry))
-            self.streams[ws_username] = entry
-        except Exception as e:
-            channel.log(channel.name, f"Background stream error: {core.detail_error(e)}")
+        self.runs[key] = entry
+        self.user_runs.setdefault(ws_username, set()).add(key)
+        queue.put_nowait(entry)
+
+        await self.broadcast({
+            "type": "run_queued", "run_id": run_id, "chat_id": chat_id, "position": position
+        }, username=ws_username)
+        await self._ensure_worker(chat_key, channel, queue)
+        return run_id

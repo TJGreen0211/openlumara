@@ -37,7 +37,10 @@ class APIClient():
 
         self.connected = False
         self._AI = None # replaced later using .connect()
-        self.is_streaming = False
+        self._active_streams = 0
+        # WebUI runs carry their own cancel token and ignore cancel_request;
+        # only token-less streams can consume a global /stop
+        self._active_global_streams = 0
 
         self._messages = []
 
@@ -172,6 +175,14 @@ class APIClient():
         """check whether a per-request cancel token has been set"""
         return cancel_token is not None and cancel_token.is_set()
 
+    @property
+    def is_streaming(self):
+        return self._active_streams > 0
+
+    def _cancelled(self, cancel_token):
+        """A global stop only applies to token-less (non-WebUI) requests."""
+        return (cancel_token is None and self.cancel_request) or self._token_set(cancel_token)
+
     async def _request(self, context, tools=None, stream=False, use_thinking=True, cancel_token=None, **kwargs):
         """send a request to the LLM and return the response object"""
 
@@ -271,7 +282,7 @@ class APIClient():
             # if at this point a cancel was already requested,
             # it was likely from a toolcalling chain, so abort EVERYTHING
             #if self.cancel_request and not self.prompt_warming_up:
-            if self.cancel_request or self._token_set(cancel_token):
+            if self._cancelled(cancel_token):
                 raise asyncio.CancelledError("Request cancelled")
 
             request_task = asyncio.create_task(self._AI.chat.completions.create(**req))
@@ -285,7 +296,7 @@ class APIClient():
             # (per-request cancel_token) on non-streaming requests and during the
             # first-token window of streams, before _recv_stream() starts checking.
             while not request_task.done():
-                if self.cancel_request or self._token_set(cancel_token):
+                if self._cancelled(cancel_token):
                     request_task.cancel()
                 await asyncio.sleep(0.1)
 
@@ -498,10 +509,12 @@ class APIClient():
             return
 
         try:
-            self.is_streaming = True
+            self._active_streams += 1
+            if cancel_token is None:
+                self._active_global_streams += 1
 
             async for token in self._recv_stream(response, cancel_token=cancel_token):
-                if self.cancel_request or self._token_set(cancel_token):
+                if self._cancelled(cancel_token):
                     # cancel the entire stream
                     raise asyncio.CancelledError("Request cancelled")
 
@@ -516,19 +529,21 @@ class APIClient():
         except Exception as e:
             yield {"type": "error", "content": f"While sending request to AI: {core.detail_error(e)}"}
         finally:
-            self.is_streaming = False
+            self._active_streams -= 1
+            if cancel_token is None:
+                self._active_global_streams -= 1
 
     def _clear_stale_cancel(self):
         """forget a leftover stop request before a new request starts, but only when
         no stream is running: while one is, a pending stop belongs to that stream.
         clearing it unconditionally meant any concurrent request (another user's
         message, a background memory extraction) silently swallowed a /stop"""
-        if not self.is_streaming:
+        if self._active_global_streams == 0:
             self.cancel_request = False
 
     async def cancel(self):
         """cancel a request that's been sent to the AI"""
-        if not self.is_streaming:
+        if self._active_global_streams == 0:
             return False
 
         self.cancel_request = True
@@ -598,7 +613,7 @@ class APIClient():
                     # (for example due to an error the inference server, i.e. llamacpp, failed to send)
                     response_started = True
 
-                if self.cancel_request or self._token_set(cancel_token):
+                if self._cancelled(cancel_token):
                     if hasattr(response, "close"):
                         # support closing
                         await response.close()

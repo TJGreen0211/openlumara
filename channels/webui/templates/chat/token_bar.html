@@ -19,7 +19,7 @@
         'warm': percentage >= 50 && percentage < 75,
         'caution': percentage >= 75,
         'danger': percentage >= 90,
-        'busy': $store.stream.state !== 'idle'
+        'busy': $store.runs.isBusy($store.chat.selectedChat)
     }"
     role="meter"
     aria-label="Context usage"

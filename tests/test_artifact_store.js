@@ -9,8 +9,9 @@ const source = fs.readFileSync(
 
 function makeStore() {
     const values = new Map();
+    let selectedChat = 'chat-1';
     const context = {
-        Alpine: { store: () => ({ selectedChat: 'chat-1' }) },
+        Alpine: { store: () => ({ get selectedChat() { return selectedChat; } }) },
         localStorage: {
             getItem: key => values.get(key) ?? null,
             setItem: (key, value) => values.set(key, value)
@@ -23,7 +24,7 @@ function makeStore() {
     vm.runInNewContext(`${source}\nthis.artifactStore = ARTIFACT_STORE;`, context);
     const store = context.artifactStore;
     store.init();
-    return { store, values };
+    return { store, values, selectChat: id => { selectedChat = id; } };
 }
 
 const call = (name, sandbox, path, id) => ({
@@ -135,6 +136,42 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
     assert.equal(store.mediaUrl({ path: 'media/hero.jpg' }), '/api/artifact/T(bakery)/coder/bakery/media/hero.jpg');
     store.saveAttachments = false;
     assert.equal(store.attachTarget, null);
+}
+
+// pending previews are keyed by run, not by the globally visible chat
+{
+    const { store, selectChat } = makeStore();
+    const visible = call('coder_file_create', 'coder', 'run-1/index.html', 'r1');
+    const hidden = call('coder_file_create', 'coder', 'run-2/index.html', 'r2');
+    store.recordToolCall(visible, 'r1', 'run-1', 'chat-1');
+    store.recordToolCall(hidden, 'r2', 'run-2', 'chat-2');
+
+    // finalizing a background run must not open a panel over the active chat
+    store.finalize('run-2');
+    assert.equal(store.open, false);
+    assert.deepEqual(plain(Object.keys(store.pendingByRun)), ['run-1']);
+
+    store.finalize('run-1');
+    assert.equal(store.open, true);
+    assert.deepEqual(plain(Object.keys(store.pendingByRun)), []);
+
+    // a manual close still wins across the run boundary
+    store.recordToolCall(hidden, 'r4', 'run-4', 'chat-2');
+    store.close();
+    selectChat('chat-2');
+    store.finalize('run-4');
+    assert.equal(store.open, false);
+}
+
+// stopped runs release their artifact state without opening a preview
+{
+    const { store } = makeStore();
+    const callSite = call('coder_file_create', 'coder', 'cancelled/index.html', 'rx');
+    store.recordToolCall(callSite, 'rx', 'run-x', 'chat-1');
+    assert.ok(store.pendingByRun['run-x']);
+    store.cancelRun('run-x');
+    assert.equal(store.pendingByRun['run-x'], undefined);
+    assert.equal(store._seenByRun.get('run-x'), undefined);
 }
 
 console.log('artifact store: ok');

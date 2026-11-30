@@ -45,9 +45,35 @@ class ToolLoader:
     def __init__(self, channel):
         self.channel = channel
         self.catalog = {}  # name -> {"tool": dict, "module": str, "method": str, "description": str}
-        self.active_tools = []  # tool dicts sent to the API
-        self.active_names = []  # active tool names
+        self._active_tools = []  # view-state tool dicts sent to the API
+        self._active_names = []  # view-state active tool names
         self._meta_def = None  # tools_load meta tool dict (part of the baseline)
+
+    @property
+    def active_tools(self):
+        execution = core.context.get_execution(channel=self.channel)
+        return execution.active_tools if execution is not None else self._active_tools
+
+    @active_tools.setter
+    def active_tools(self, value):
+        execution = core.context.get_execution(channel=self.channel)
+        if execution is not None:
+            execution.active_tools = value
+        else:
+            self._active_tools = value
+
+    @property
+    def active_names(self):
+        execution = core.context.get_execution(channel=self.channel)
+        return execution.active_names if execution is not None else self._active_names
+
+    @active_names.setter
+    def active_names(self, value):
+        execution = core.context.get_execution(channel=self.channel)
+        if execution is not None:
+            execution.active_names = value
+        else:
+            self._active_names = value
 
     # ------------------------------------------------------------------
     # Internal helpers

@@ -1,0 +1,334 @@
+/*
+ * concurrent run state
+ *
+ * one WebUI tab can have several chats generating at once. a run is the unit of
+ * state: stream events carry both a run_id and a chat_id, and only the matching
+ * run is updated. the per-chat lists are just indexes into runs, so a finished
+ * run in one chat cannot unlock another chat's composer or stop button.
+ *
+ * handler chains are also per chat: a reload waiting on a slow HTTP request in
+ * chat A must not hold up events for chat B.
+ */
+const SESSION_ID = (typeof document === 'undefined'
+    ? ''
+    : (document.documentElement?.getAttribute?.('data-csrf-token') || ''));
+
+function newRunId() {
+    const part = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    return `run-${part}`;
+}
+
+const RUNS_STORE = {
+    runs: {},
+    byChat: {},
+    _chains: new Map(),
+    _resyncRequested: false,
+    _finished: [],
+    _reconcileToken: 0,
+    _reconcileTimer: null,
+
+    _state(chatId) {
+        if (!this.byChat[chatId]) {
+            this.byChat[chatId] = { active: [], queued: [] };
+        }
+        return this.byChat[chatId];
+    },
+
+    get(runId, chatId = null) {
+        if (!runId) { return null; }
+        const run = this.runs[runId];
+        if (!run) { return null; }
+        if (chatId != null && run.chat_id !== chatId) { return null; }
+        return run;
+    },
+
+    // streams that arrive after a reconnect may name a run this tab never saw
+    getOrCreate(runId, chatId, state = 'streaming') {
+        if (!runId || !chatId) { return null; }
+        const run = this.get(runId, chatId);
+        if (run) {
+            if (run.state === 'complete' || run.state === 'cancelled' || run.state === 'error') {
+                run.state = state;
+                this._move(run, state);
+            }
+            return run;
+        }
+        // an id claimed by another chat is not ours to render
+        if (this.runs[runId]) { return null; }
+        return this.create(runId, chatId, state);
+    },
+
+    create(runId, chatId, state = 'queued') {
+        if (!runId || !chatId || this.runs[runId]) { return null; }
+        const run = {
+            run_id: runId,
+            chat_id: chatId,
+            state,
+            status: state,
+            position: null,
+            turn: { role: 'assistant', messages: [] },
+            cutoffIndex: null,
+            processing: {},
+            userMsg: null,
+            user_input: '',
+            currentTokenUsage: 0,
+            renderStart: 0,
+            reloadSeq: 0,
+            editingMessageIndex: null,
+            editContent: '',
+            editAttached: [],
+            isCommand: false,
+            acked: false,
+            reason: null
+        };
+        this.runs[runId] = run;
+        this._move(run, state);
+        return run;
+    },
+
+    // called from the send gesture before the socket payload goes out
+    beginSend({ run_id: runId, chat_id: chatId, content = '' }) {
+        if (!runId || !chatId || this.runs[runId]) { return null; }
+        const state = this.isBusy(chatId) ? 'queued' : 'message_sending';
+        const run = this.create(runId, chatId, state);
+        if (run) {
+            run.user_input = content;
+        }
+        return run;
+    },
+
+    _move(run, state) {
+        const chatState = this._state(run.chat_id);
+        chatState.active = chatState.active.filter(id => id !== run.run_id);
+        chatState.queued = chatState.queued.filter(id => id !== run.run_id);
+        if (state === 'queued') {
+            chatState.queued.push(run.run_id);
+        } else if (state && state !== 'idle') {
+            chatState.active.push(run.run_id);
+        }
+    },
+
+    queue(runId, chatId, position = null) {
+        const run = this.getOrCreate(runId, chatId, 'queued');
+        if (!run) { return null; }
+        run.state = 'queued';
+        run.status = 'queued';
+        run.position = position;
+        this._move(run, 'queued');
+        return run;
+    },
+
+    start(runId, chatId) {
+        const run = this.getOrCreate(runId, chatId, 'message_received');
+        if (!run) { return null; }
+        if (['thinking', 'streaming', 'processing', 'processing_tools', 'calling_tools'].includes(run.state)) {
+            return run;
+        }
+        run.state = 'message_received';
+        run.status = 'running';
+        run.position = null;
+        this._move(run, 'active');
+        return run;
+    },
+
+    setState(runId, chatId, state) {
+        const run = this.getOrCreate(runId, chatId, state);
+        if (!run) { return null; }
+        run.state = state;
+        run.status = state === 'queued' ? 'queued' : 'running';
+        this._move(run, state);
+        return run;
+    },
+
+    ack(runId, chatId) {
+        const run = this.get(runId, chatId);
+        if (run) { run.acked = true; }
+        return run;
+    },
+
+    ensureTurn(run) {
+        if (!run.turn || !Array.isArray(run.turn.messages)) {
+            run.turn = { role: 'assistant', messages: [] };
+        }
+        return run.turn;
+    },
+
+    appendSegment(runId, chatId, segment) {
+        const run = this.getOrCreate(runId, chatId, 'streaming');
+        if (!run || !segment) { return null; }
+        const turn = this.ensureTurn(run);
+        const last = turn.messages[turn.messages.length - 1];
+        const update = last && last.type === segment.type && last.tool_call_id === segment.tool_call_id;
+        if (update) {
+            // the backend sends the full accumulated segment on every chunk
+            turn.messages[turn.messages.length - 1] = segment;
+        } else {
+            turn.messages.push(segment);
+        }
+        if (segment.type === 'content' || segment.type === 'reasoning') {
+            run.state = segment.type === 'content' ? 'streaming' : 'thinking';
+            this._move(run, 'active');
+        }
+        return run;
+    },
+
+    applyDelta(runId, chatId, { key, offset = 0, append = '' } = {}) {
+        const run = this.getOrCreate(runId, chatId, 'streaming');
+        if (!run) { return null; }
+        const turn = this.ensureTurn(run);
+        const segment = turn.messages[turn.messages.length - 1];
+        if (!segment) { return null; }
+        const current = segment[key] || '';
+        if (current.length < offset) {
+            // we missed a chunk: ask the backend for a snapshot
+            return { run, resync: true };
+        }
+        if (current.length < offset + append.length) {
+            segment[key] = current.slice(0, offset) + append;
+        }
+        return { run, resync: false };
+    },
+
+    _retire(run, state) {
+        if (!run) { return null; }
+        const chatState = this._state(run.chat_id);
+        chatState.active = chatState.active.filter(id => id !== run.run_id);
+        chatState.queued = chatState.queued.filter(id => id !== run.run_id);
+        run.state = state;
+        run.status = state;
+        this._finished.push(run.run_id);
+        if (this._finished.length > 100) {
+            const old = this._finished.shift();
+            if (this.runs[old]?.state !== 'active') { delete this.runs[old]; }
+        }
+        return run;
+    },
+
+    finish(runId, chatId) {
+        return this._retire(this.get(runId, chatId), 'complete');
+    },
+
+    cancel(runId, chatId, reason = null) {
+        const run = this._retire(this.get(runId, chatId), 'cancelled');
+        if (run) { run.reason = reason; }
+        return run;
+    },
+
+    fail(runId, chatId, reason = null) {
+        const run = this._retire(this.get(runId, chatId), 'error');
+        if (run) { run.reason = reason; }
+        return run;
+    },
+
+    activeForChat(chatId) {
+        const chatState = this._state(chatId);
+        const id = chatState.active[0] || chatState.queued[0];
+        return id ? this.runs[id] || null : null;
+    },
+
+    activeRunIds(chatId) {
+        return [...this._state(chatId).active].filter(id => !!this.runs[id]);
+    },
+
+    queuedRunIds(chatId) {
+        return [...this._state(chatId).queued].filter(id => !!this.runs[id]);
+    },
+
+    stateForChat(chatId) {
+        const chatState = this._state(chatId);
+        const active = chatState.active.find(id => !!this.runs[id]);
+        if (active) { return this.runs[active].state; }
+        if (chatState.queued.some(id => !!this.runs[id])) { return 'queued'; }
+        return 'idle';
+    },
+
+    isBusy(chatId) {
+        return this.stateForChat(chatId) !== 'idle';
+    },
+
+    hasQueued(chatId) {
+        return this.queuedRunIds(chatId).length > 0;
+    },
+
+    // the stop button and typed /stop both resolve their target from a chat id
+    stopTarget(chatId) {
+        const run = this.activeForChat(chatId);
+        if (!run) { return null; }
+        return { run_id: run.run_id, chat_id: chatId, state: run.state };
+    },
+
+    // stream_resume only carries identity + status; the chat's history is
+    // reloaded separately by the caller
+    upsertResume(entries) {
+        const touched = [];
+        for (const item of Array.isArray(entries) ? entries : []) {
+            if (!item?.run_id || !item?.chat_id) { continue; }
+            const state = item.status === 'queued' || item.status === 'pending' ? 'queued' : 'streaming';
+            let run = this.get(item.run_id, item.chat_id);
+            if (!run) {
+                run = this.create(item.run_id, item.chat_id, state);
+            } else {
+                run.resumeStatus = item.status;
+                if (run.state === 'complete' || run.state === 'cancelled' || run.state === 'error'
+                    || (state === 'streaming' && run.state !== 'streaming')) {
+                    run.state = state;
+                    run.status = item.status || state;
+                    this._move(run, state);
+                }
+            }
+            run._reconcileToken = null;
+            if (run) { touched.push(run); }
+        }
+        return touched;
+    },
+
+    // a reconnecting tab starts with every local live run marked stale; each
+    // stream_resume marks its run seen, and resync_complete retires the rest
+    beginReconcile() {
+        const token = ++this._reconcileToken;
+        for (const run of Object.values(this.runs)) {
+            if (!['complete', 'cancelled', 'error'].includes(run.state)) {
+                run._reconcileToken = token;
+            }
+        }
+        if (this._reconcileTimer) { clearTimeout(this._reconcileTimer); }
+        this._reconcileTimer = setTimeout(() => this.finishReconcile(token), 1500);
+    },
+
+    finishReconcile(token = this._reconcileToken) {
+        if (token !== this._reconcileToken) { return []; }
+        const retired = [];
+        for (const run of Object.values(this.runs)) {
+            if (run._reconcileToken === token) {
+                this._retire(run, 'cancelled');
+                retired.push(run.run_id);
+            }
+        }
+        return retired;
+    },
+
+    // per-chat websocket chains: a slow reload in one chat never blocks another
+    enqueue(chatId, fn) {
+        const key = chatId || 'global';
+        const previous = this._chains.get(key) || Promise.resolve();
+        const next = previous.then(() => fn(), () => fn());
+        const tracked = next.catch((e) => {
+            console.error('WebSocket handler failed:', e);
+        });
+        this._chains.set(key, tracked);
+        return tracked;
+    },
+
+    whenIdle(chatId) {
+        return this._chains.get(chatId || 'global') || Promise.resolve();
+    },
+
+    clearChat(chatId) {
+        const chatState = this._state(chatId);
+        for (const id of [...chatState.active, ...chatState.queued]) {
+            delete this.runs[id];
+        }
+        chatState.active = [];
+        chatState.queued = [];
+    }
+};

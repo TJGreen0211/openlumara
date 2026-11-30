@@ -1,0 +1,346 @@
+"""
+Self-contained tests for the WebUI run registry (channels/webui.py):
+
+  - two chats run at once and a view switch does not cancel either
+  - stop/delete are scoped by chat and (username, run_id)
+  - same-chat sends queue behind one worker; cancelling a queued run returns
+    the unsent text in run_cancelled
+  - resume reports every active owned run
+
+The real WebSocketManager is loaded with a fake `core` package and a fake
+channel, so no server, browser or LLM is involved.
+
+Run:  venv\\Scripts\\python tests\\test_webui_concurrent_runs.py
+"""
+import asyncio
+import contextvars
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DATA_DIR = {"path": None}
+
+
+def _fake_get(section=None, key=None, default=None):
+    if section == "model" and key == "dynamic_tool_loading":
+        return True
+    if section == "core":
+        return {"auto_resume_chats": False}
+    return default if default is not None else {}
+
+
+_core = types.ModuleType("core")
+_core.debug = False
+_core.debug_stream = False
+_core.log = lambda *a, **k: None
+_core.detail_error = lambda e: f"{type(e).__name__}: {e}"
+_core.get_data_path = lambda subpath=None, user=None: (
+    os.path.join(DATA_DIR["path"], subpath) if subpath else DATA_DIR["path"])
+_core.sandbox_path = lambda base, name: os.path.join(base, name)
+_core.config = types.SimpleNamespace(get=_fake_get)
+_core.current_user = contextvars.ContextVar("current_user", default=None)
+_core.current_execution = contextvars.ContextVar("current_execution", default=None)
+sys.modules["core"] = _core
+
+
+def _load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, *rel.split("/")))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_core.storage = _load("ol_wcon_storage", "core/storage.py")
+_core.messages = _load("ol_wcon_messages", "core/messages.py")
+_core.chat = _load("ol_wcon_chat", "core/chat.py")
+_core.context = _load("ol_wcon_context", "core/context.py")
+_core.tool_loader = _load("ol_wcon_tool_loader", "core/tool_loader.py")
+
+
+class _BaseChannel:
+    pass
+
+
+_core.channel = types.SimpleNamespace(Channel=_BaseChannel)
+_core.modules = types.SimpleNamespace(get_name=lambda cls: "webui")
+_core.api = types.ModuleType("core.api")
+_core.api.APIClient = lambda manager: types.SimpleNamespace()
+sys.modules["core.api"] = _core.api
+
+webui_mod = _load("ol_webui_concurrent_under_test", "channels/webui.py")
+
+
+class TestContext(_core.context.Context):
+    async def get_total_tokens(self):
+        return 0
+
+
+class FakeTurnCollector:
+    async def group_stream(self, source):
+        async for item in source:
+            yield item
+
+
+class FakeToolLoader:
+    def __init__(self, channel):
+        self.channel = channel
+        self.view_tools = ["view"]
+
+    @property
+    def active_names(self):
+        execution = _core.context.get_execution(channel=self.channel)
+        return execution.active_names if execution is not None else self.view_tools
+
+    @active_names.setter
+    def active_names(self, value):
+        execution = _core.context.get_execution(channel=self.channel)
+        if execution is not None:
+            execution.active_names = value
+        else:
+            self.view_tools = value
+
+    def reset_for_new_chat(self):
+        self.active_names = ["baseline"]
+
+    def restore_chat_tools(self):
+        pass
+
+
+class FakeChannel:
+    name = "webui"
+
+    def __init__(self):
+        self.manager = types.SimpleNamespace(modules={}, API=_core.api.APIClient(None))
+        self.user_contexts = {}
+        self._context_tasks = {}
+        self.turncollector = FakeTurnCollector()
+        self.tool_loader = FakeToolLoader(self)
+        self.gates = {}
+        self.seen_tools = []
+        self.active_channel_calls = 0
+        self.logs = []
+        self.context = None
+        self.websocket_manager = None
+
+    async def _get_user_context(self, username):
+        uctx = self.user_contexts.get(username)
+        if uctx is None:
+            uctx = TestContext(self, username=username)
+            self.context = uctx  # Chat.new() reads token usage through it
+            await uctx.chat.new()
+            self.user_contexts[username] = uctx
+        return uctx
+
+    def _commands_authorized_for(self, username):
+        return True
+
+    async def _set_as_active_channel(self):
+        self.active_channel_calls += 1
+
+    def should_defer_chat_switch(self, old_id):
+        return bool(self.websocket_manager and self.websocket_manager.has_runs(_core.current_user.get(), old_id))
+
+    def defer_chat_switch(self, old_id, new_id, old_messages):
+        pass
+
+    def log(self, *args):
+        self.logs.append(args)
+
+    async def send_stream(self, message, files=None, commands_authorized=False, cancel_token=None):
+        # runs resolve this through their execution context, not the view
+        self.seen_tools.append(list(self.tool_loader.active_names))
+        await self.context.chat.messages.add({"role": "assistant", "content": f"reply:{message}"})
+        yield {"type": "token", "content": {"type": "user_message", "content": message, "index": 0}}
+        yield {"type": "token", "content": {"type": "content", "content": "reply"}}
+        gate = self.gates.setdefault(message, asyncio.Event())
+        await gate.wait()
+        if cancel_token is not None and cancel_token.is_set():
+            raise asyncio.CancelledError()
+
+    @property
+    def context(self):
+        return self._context
+
+    @context.setter
+    def context(self, value):
+        self._context = value
+
+
+class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_webui_runs_")
+        self.channel = FakeChannel()
+        self.uctx = await self.channel._get_user_context("u")
+        self.channel.context = self.uctx
+        self.chat_a = await self.uctx.chat.new(title="A")
+        self.chat_b = await self.uctx.chat.new(title="B")
+        self.manager = webui_mod.WebSocketManager(self.channel)
+        self.channel.websocket_manager = self.manager
+        self.events = []
+
+        async def record(message, username=None, admins_only=False):
+            self.events.append((username, dict(message)))
+
+        self.manager.broadcast = record
+        self.sent = []
+        self.manager.send = lambda websocket, message: self.sent.append(dict(message))
+
+    async def asyncTearDown(self):
+        await self.manager.cancel_all_runs()
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    def _events(self, event_type):
+        return [msg for _, msg in self.events if msg.get("type") == event_type]
+
+    async def _wait(self, predicate, timeout=2):
+        for _ in range(int(timeout / 0.01)):
+            if predicate():
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async def _start(self, chat_id, run_id, message=None):
+        return await self.manager.start_stream(
+            self.channel, chat_id, message or run_id, ws_username="u",
+            run_id=run_id, sid="sid-1", client_id="tab-1",
+        )
+
+    async def test_two_chats_run_concurrently_and_switch_does_not_cancel(self):
+        await self._start(self.chat_a, "run-a", "A")
+        await self._start(self.chat_b, "run-b", "B")
+        self.assertTrue(await self._wait(lambda: len(self._events("run_started")) == 2))
+        self.assertEqual(len(self.manager.chat_workers), 2)
+        self.assertEqual(len(self.manager.runs), 2)
+
+        # a view switch touches only the view pointer
+        await self.uctx.chat.load(self.chat_a)
+        self.assertEqual(len(self.manager.runs), 2)
+        self.assertTrue(all(run["status"] == "running" for run in self.manager.runs.values()))
+
+        await self.manager.stop("u", "run-a", reason="stop button")
+        self.assertEqual(self.manager.runs.get(("u", "run-a")), None)
+        self.assertTrue(await self._wait(lambda: len(self._events("run_cancelled")) == 1))
+        self.assertIsNotNone(self.manager.runs.get(("u", "run-b")))
+
+        self.channel.gates["B"].set()
+        self.assertTrue(await self._wait(lambda: not self.manager.runs))
+        self.assertEqual(len(self._events("run_cancelled")), 1)
+        self.assertEqual(len(self._events("stream_complete")), 1)
+
+    async def test_run_tools_are_initialized_under_execution_scope(self):
+        self.channel.tool_loader.view_tools = ["view"]
+        await self._start(self.chat_a, "run-a", "A")
+        self.assertTrue(await self._wait(lambda: len(self._events("run_started")) == 1))
+        self.assertEqual(self.channel.seen_tools, [["baseline"]])
+        self.assertEqual(self.channel.tool_loader.view_tools, ["view"])
+        self.channel.gates["A"].set()
+        await self._wait(lambda: not self.manager.runs)
+
+    async def test_run_enqueued_from_completion_event_is_not_stranded(self):
+        queued_second = False
+
+        async def record(message, username=None, admins_only=False):
+            nonlocal queued_second
+            self.events.append(dict(message))
+            if (message.get("type") == "stream_complete"
+                    and message.get("run_id") == "run-1" and not queued_second):
+                queued_second = True
+                await self.manager.start_stream(
+                    self.channel, self.chat_a, "second", ws_username="u",
+                    run_id="run-2", sid="sid-1", client_id="tab-1",
+                )
+
+        self.manager.broadcast = record
+        await self._start(self.chat_a, "run-1", "first")
+        self.assertTrue(await self._wait(
+            lambda: any(e.get("run_id") == "run-1" and e.get("type") == "run_started"
+                        for e in self.events)))
+        self.channel.gates["first"].set()
+        self.assertTrue(await self._wait(lambda: "second" in self.channel.gates))
+        self.channel.gates["second"].set()
+        self.assertTrue(await self._wait(lambda: not self.manager.runs))
+        self.assertEqual(len([e for e in self.events if e.get("type") == "stream_complete"]), 2)
+
+    async def test_stop_during_setup_prevents_the_run_from_starting(self):
+        original = self.uctx.chat.get_messages
+        entered = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def slow_get_messages(chat_id):
+            entered.set()
+            await gate.wait()
+            return await original(chat_id)
+
+        self.uctx.chat.get_messages = slow_get_messages
+        try:
+            await self._start(self.chat_a, "run-a", "A")
+            self.assertTrue(await self._wait(lambda: entered.is_set()))
+            await self.manager.stop("u", "run-a", reason="during setup")
+            gate.set()
+            await asyncio.sleep(0.05)
+            self.assertEqual(self._events("run_started"), [])
+            self.assertEqual(self.manager.runs, {})
+        finally:
+            gate.set()
+            self.uctx.chat.get_messages = original
+
+    async def test_same_chat_sends_queue_and_queued_cancel_returns_text(self):
+        await self._start(self.chat_a, "run-1", "first")
+        await self._start(self.chat_a, "run-2", "second")
+        self.assertTrue(await self._wait(lambda: len(self._events("run_started")) == 1))
+        self.assertEqual(len(self.manager.chat_workers), 1)
+        queued = [e for e in self._events("run_queued")]
+        self.assertEqual([e["position"] for e in queued], [1, 2])
+
+        self.assertTrue(await self.manager.stop("u", "run-2", reason="queued stop"))
+        cancelled = self._events("run_cancelled")[-1]
+        self.assertEqual(cancelled["content"], "second")
+        self.assertEqual(cancelled["run_id"], "run-2")
+
+        self.channel.gates["first"].set()
+        self.assertTrue(await self._wait(lambda: not self.manager.runs))
+        self.assertEqual(len(self._events("run_started")), 1)
+
+    async def test_stop_is_owned_by_username(self):
+        await self._start(self.chat_a, "run-owned", "owned")
+        self.assertTrue(await self._wait(lambda: len(self._events("run_started")) == 1))
+        self.assertFalse(await self.manager.stop("someone-else", "run-owned"))
+        self.assertIsNotNone(self.manager.runs.get(("u", "run-owned")))
+        self.channel.gates["owned"].set()
+        await self._wait(lambda: not self.manager.runs)
+
+    async def test_cancel_chat_runs_leaves_other_chats_alone(self):
+        await self._start(self.chat_a, "run-a", "A")
+        await self._start(self.chat_b, "run-b", "B")
+        await self._wait(lambda: len(self._events("run_started")) == 2)
+        await self.manager.cancel_chat_runs("u", self.chat_a)
+        self.assertIsNone(self.manager.runs.get(("u", "run-a")))
+        self.assertIsNotNone(self.manager.runs.get(("u", "run-b")))
+        self.channel.gates["B"].set()
+        await self._wait(lambda: not self.manager.runs)
+
+    async def test_resume_and_duplicate_run_ids(self):
+        await self._start(self.chat_a, "run-a", "A")
+        await self._wait(lambda: len(self._events("run_started")) == 1)
+        await self._start(self.chat_a, "run-b", "queued-text")
+        self.manager.send_resume(object(), "u")
+        snapshots = [m for m in self.sent if m["type"] == "stream_resume"]
+        by_id = {m["run_id"]: m for m in snapshots}
+        self.assertEqual(set(by_id), {"run-a", "run-b"})
+        self.assertEqual(by_id["run-a"]["status"], "running")
+        self.assertEqual(by_id["run-b"]["status"], "queued")
+
+        self.assertIsNone(await self._start(self.chat_a, "run-a", "duplicate"))
+        self.assertTrue(any(e.get("error") == "Duplicate run_id" for e in self._events("error")))
+        self.channel.gates["A"].set()
+        await self._wait(lambda: not self.manager.runs)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

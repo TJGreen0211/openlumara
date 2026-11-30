@@ -44,12 +44,12 @@ UI_STORE = {
     // chats whose id has not arrived yet keep the normal bottom-composer layout.
     get isNewChat() {
         const chat = Alpine.store('chat');
-        const stream = Alpine.store('stream');
+        const runs = Alpine.store('runs');
         const meets = Alpine.store('meets');
         if (chat.selectedChat == null) { return false; }
         return chat.turnHistory?.length === 0 &&
             !chat.chatLoading &&
-            stream.state === 'idle' &&
+            !runs.isBusy(chat.selectedChat) &&
             !meets.active;
     },
 

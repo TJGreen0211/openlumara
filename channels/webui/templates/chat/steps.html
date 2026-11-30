@@ -19,7 +19,7 @@
                 {% include 'svg/checkmark.svg' %}
             </template>
         </span>
-        <span class="steps-label" x-text="live ? stepsActivity(seg.items, $store.stream.state) + '…' : summary.label"></span>
+        <span class="steps-label" x-text="live ? stepsActivity(seg.items, $store.runs.activeForChat($store.chat.selectedChat)?.state) + '…' : summary.label"></span>
         <span class="steps-tools" x-show="summary.tools" x-text="summary.tools"></span>
         <svg class="steps-toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"></polyline>
@@ -31,7 +31,7 @@
             <div class="step" :class="'step-' + item.kind" x-data="{ get message() { return item.message } }">
                 <template x-if="item.kind === 'reasoning'">
                     <div class="step-thought"
-                         :class="{'is-thinking': $store.stream.state === 'thinking' && message === $store.stream.turn.messages?.at(-1)}">
+                         :class="{'is-thinking': $store.runs.activeForChat($store.chat.selectedChat)?.state === 'thinking' && message === $store.runs.activeForChat($store.chat.selectedChat)?.turn.messages?.at(-1)}">
                         <div class="step-title">
                             {% include 'svg/thought_bubble.svg' %}
                             <span>Thoughts</span>

@@ -35,12 +35,11 @@ const ARTIFACT_STORE = {
     tab: 'preview',
     // chatId -> { sites: [{ sandbox, folder, entry, explicit, pages: [path] }], active: key, page: path }
     byChat: {},
-    // the chat a site was recorded for during the current stream ({ chatId }
-    // or null), so stream_complete can open the panel once the files the AI
-    // wrote exist
-    pending: null,
-    // tool calls already recorded during the current stream
-    _seen: new Set(),
+    // one pending entry per run: a background chat's stream must not pop the
+    // preview open for the chat the user is currently looking at
+    pendingByRun: {},
+    // run id -> tool call keys already recorded for that run
+    _seenByRun: new Map(),
     // site key -> signed url token (see _token()); not persisted, they expire
     tokens: {},
     _tokenRequests: new Set(),
@@ -296,42 +295,49 @@ const ARTIFACT_STORE = {
      * streaming hooks
      * ---------------------- */
 
-    // record a coder tool call for the currently selected chat. the site is
-    // tied to whichever chat is active when the stream emits the tool call.
-    // `key` identifies the call: the whole segment is re-sent on every stream
-    // chunk, and each call must only be handled once (or a panel the user
-    // closed mid-stream would pop back open on the next chunk)
-    recordToolCall(toolCall, key) {
-        if (this._seen.has(key)) return;
+    // record a coder tool call for the chat that owns the run. the site is tied
+    // to that chat, never to whichever chat happens to be visible. `key`
+    // identifies the call: the whole segment is re-sent on every chunk
+    recordToolCall(toolCall, key, runId = '_legacy', chatId = null) {
+        const seen = this._seenByRun.get(runId) || new Set();
+        if (seen.has(key)) return;
         const call = this._parseCall(toolCall);
         if (!call) return;
-        const chatId = Alpine.store('chat')?.selectedChat;
-        if (!chatId) return;
+        const selectedChat = Alpine.store('chat')?.selectedChat;
+        const owner = chatId || selectedChat;
+        if (!owner) return;
 
-        this._seen.add(key);
-        this._record(this._chatEntry(chatId), call.sandbox, call.path, call.explicit);
-        this.pending = { chatId };
+        seen.add(key);
+        this._seenByRun.set(runId, seen);
+        this._record(this._chatEntry(owner), call.sandbox, call.path, call.explicit);
+        this.pendingByRun[runId] = { chatId: owner };
         this._persist();
 
         // open_preview implies the file already exists, so open the panel right
         // away. file tools stream before their writes land on disk, so those
         // only record - the panel opens on finalize()
-        if (call.explicit) this.open = true;
+        if (call.explicit && owner === selectedChat) this.open = true;
     },
 
-    // runs on stream completion: the turn's writes have landed, so a recorded
-    // (but not yet open) preview can safely be shown now.
-    finalize() {
-        if (!this.open && this.pending
-            && this.pending.chatId === Alpine.store('chat')?.selectedChat) {
+    // called when ONE run completes: other runs keep their pending sites
+    finalize(runId = '_legacy') {
+        const pending = this.pendingByRun[runId];
+        if (!this.open && pending
+            && pending.chatId === Alpine.store('chat')?.selectedChat) {
             this.open = true;
         }
-        this.pending = null;
-        this._seen.clear();
+        delete this.pendingByRun[runId];
+        this._seenByRun.delete(runId);
         if (this.open) {
             this.refresh();
             if (this.tab === 'media') this.loadMedia();
         }
+    },
+
+    // a stopped or failed run never opens a preview or keeps seen-call state
+    cancelRun(runId = '_legacy') {
+        delete this.pendingByRun[runId];
+        this._seenByRun.delete(runId);
     },
 
     /* ----------------------
@@ -368,9 +374,12 @@ const ARTIFACT_STORE = {
         if (iframe) iframe.src = this.entryUrl;
     },
 
-    // a manual close is respected across the stream boundary: clearing pending
-    // means finalize() won't pop the panel back open.
-    close() { this.open = false; this.pending = null; },
+    // a manual close is respected across the run boundary: no finalize() may
+    // pop the panel back open for any run
+    close() {
+        this.open = false;
+        this.pendingByRun = {};
+    },
 
     toggle() {
         if (!this.current) return;
