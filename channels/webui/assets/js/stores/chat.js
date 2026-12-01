@@ -111,17 +111,23 @@ CHAT_STORE = {
 
     async load() {
         // called by Alpine.init
-        // always land in the store-default category ('general'),
-        // even if the backend's current chat belongs to a different category
-
         // the sidebar lists load alongside the chat; the chat shows as soon as it arrives
+        const listedCategory = this.selectedCategory;
         const lists = Promise.allSettled([this.reloadChats(), this.reloadCategories()]);
 
         const result = await simpleApiFetch(`/api/chat/current`);
         if (!result) { return }
 
+        // showing the chat selects its category; the list above was fetched for the
+        // default one, and the sidebar hides every chat outside the selected category,
+        // so it came up empty until a category was clicked. fetch the right list
+        // (a newer reloadChats supersedes the one still in flight)
         this._showChat(result);
-        await lists;
+        if (this.selectedCategory !== listedCategory) {
+            await Promise.allSettled([lists, this.reloadChats()]);
+        } else {
+            await lists;
+        }
 
         // ensure the chat exists in the visible sidebar list before scrolling
         // (only possible when it belongs to the currently selected category)
