@@ -173,8 +173,7 @@
     <div class="meet-row">
         <span class="meet-dot"></span>
         <span class="meet-rec">REC</span>
-        <span class="meet-source" x-text="$store.meets.sourceLabel"
-            :title="$store.meets.sourceLabel === 'Mic' ? 'Recording the microphone' : 'Recording the shared tab / screen audio'"></span>
+        <span class="meet-source" title="Recording the microphone">Mic</span>
         <span class="meet-timer" x-text="$store.meets.timerLabel()"></span>
         <span class="meet-words" x-text="$store.meets.wordCount + ' words'"></span>
         <span class="meet-sens">

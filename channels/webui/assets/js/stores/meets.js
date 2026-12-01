@@ -1,9 +1,8 @@
 /*
  * meeting session store ("Record meeting" mode)
  *
- * sits the app open during a meeting and streams the auto-picked audio source
- * (screen/tab audio via getDisplayMedia when the browser offers it, else the
- * mic) through the EXISTING voice store (and its STT pipeline) into a
+ * sits the app open during a meeting and streams the microphone (the room
+ * audio) through the EXISTING voice store (and its STT pipeline) into a
  * timestamped transcript, on stop sending that transcript with meeting-notes
  * instructions into a dedicated chat.
  *
@@ -51,9 +50,7 @@ const MEETS_STORE = {
     _sessionBroken: false,        // streaming failed; the whole recording is uploaded at stop instead
     _upload: null,                // promise chain: recorder chunks are sent strictly in order
     _partSeq: {},                 // part -> number of the last piece queued (pieces are numbered from 0)
-    _stream: null,                // the shared MediaStream
-    _displayStream: null,         // the original getDisplayMedia stream (its video track too); stopped on teardown
-    _source: null,                // "screen" | "mic" - where _stream came from (auto-picked)
+    _stream: null,                // the shared MediaStream (the microphone)
     _pauseBusy: false,            // a pause / resume is in flight (serialises rapid clicks)
     _stopping: false,             // latch while stopMeeting runs (onended re-entrancy guard)
     _wakeLock: null,              // the WakeLockSentinel (best effort)
@@ -163,11 +160,6 @@ const MEETS_STORE = {
     /* -------------------------- derived ----------------------------- */
     get attendeeCount() {
         return this.attendeeList().length;
-    },
-
-    // which audio source the meeting records (shown in the meeting bar)
-    get sourceLabel() {
-        return this._source === "screen" ? "Tab audio" : "Mic";
     },
 
     get lastSegmentText() {
@@ -500,63 +492,16 @@ const MEETS_STORE = {
     },
 
     /* ------------------------ audio source --------------------------- */
-    // auto-pick the meeting's audio source: getDisplayMedia audio first (the
-    // meeting is usually in another tab or app - that capture is cleaner than
-    // the room mic), then the mic. browsers/platforms without display capture or
-    // without display-capture audio (iOS Safari, Firefox, Win10 Chrome, a share
-    // without "share audio" ticked, ...) degrade to the mic, so the button always
-    // does something; a cancelled picker cancels the meeting. the mic runs
+    // the meeting records the microphone - never screen / tab capture. it runs
     // room-friendly constraints: echo cancellation + noise suppression are
     // tuned for solo dictation and can eat far-end speakers in a conference
     // room; raw audio goes straight to whisper, and the sensitivity slider
     // covers quiet speakers
     async _acquireMeetingStream() {
-        const md = navigator.mediaDevices;
-        if (typeof md.getDisplayMedia === "function") {
-            let sys = null;
-            try {
-                // browsers reject video: false with a TypeError, so video is requested
-                // and its track stopped right away (only the audio is used)
-                sys = await md.getDisplayMedia({
-                    video: true, audio: true, selfBrowserSurface: "exclude", systemAudio: "include"
-                });
-            } catch (err) {
-                // the user cancelling the share picker cancels the meeting. a refusal
-                // by the OS or a policy (macOS Screen Recording permission, managed
-                // browsers, embedded frames; Chrome says "... by system") is not the
-                // user's choice: fall back to the mic like an unsupported browser
-                const msg = String(err?.message || "");
-                const userCancelled = err?.name === "NotAllowedError" && !/system|policy/i.test(msg);
-                if (userCancelled) {
-                    this.setError("Meeting not started: screen / tab sharing was cancelled.");
-                    return null;
-                }
-                if (err?.name === "NotAllowedError" || err?.name === "SecurityError") {
-                    this.setError("Screen / tab audio capture isn't allowed here, "
-                        + "so the meeting records the microphone instead.");
-                }
-                sys = null;   // display capture unavailable here -> mic fallback
-            }
-            if (sys) {
-                const audio = sys.getAudioTracks();
-                if (audio.length) {
-                    // the video track is never used: stop it now. downstream (voice
-                    // pipeline, recorder) gets an audio-only stream; the original is
-                    // kept so every one of its tracks is stopped on teardown
-                    try { sys.getVideoTracks().forEach((t) => t.stop()); } catch (e) {}
-                    return { stream: new MediaStream(audio), source: "screen", display: sys };
-                }
-                // capture succeeded but carries no audio -> release it and use the mic
-                try { sys.getTracks().forEach((t) => t.stop()); } catch (e) {}
-                this.setError("The shared screen / tab had no audio (tick \"Share audio\" in the picker), "
-                    + "so the meeting records the microphone instead.");
-            }
-        }
         try {
-            const mic = await md.getUserMedia({
+            return await navigator.mediaDevices.getUserMedia({
                 audio: { echoCancellation: false, noiseSuppression: false }
             });
-            return { stream: mic, source: "mic" };
         } catch (err) {
             this.setError(err.name === "NotAllowedError"
                 ? "Microphone access was denied. Please allow microphone access in the browser settings."
@@ -640,37 +585,15 @@ const MEETS_STORE = {
             if (speech.stopPlayback) { speech.stopPlayback(); } else { speech.stop(); }
         } catch (e) {}
 
-        // open the audio source once; the voice (PCM) and the MediaRecorder
-        // (retention) share this single stream. the source is auto-picked:
-        // screen/tab audio first (one native picker), mic as the fallback
-        const acq = await this._acquireMeetingStream();
-        if (!acq) {
+        // open the mic once; the voice (PCM) and the MediaRecorder (retention)
+        // share this single stream
+        const stream = await this._acquireMeetingStream();
+        if (!stream) {
             this._clearLock();
             voice._dropPrimedAudio();
             return;
         }
-        const stream = acq.stream;
-        this._source = acq.source;
         this._stream = stream;
-        this._displayStream = acq.display || null;
-
-        // display capture can be ended mid-meeting from the browser chrome -
-        // without this the meeting would sit "active" on a dead stream, so stop
-        // it gracefully (the stop path flushes the recorder + transcript)
-        if (this._source === "screen") {
-            let ended = false;
-            const self = this;
-            stream.getAudioTracks().forEach((t) => {
-                t.onended = () => {
-                    if (ended || !self.active || self._stopping) {
-                        return;
-                    }
-                    ended = true;
-                    self.setError("Audio capture ended (screen sharing was stopped). The meeting was stopped.");
-                    self.stopMeeting();
-                };
-            });
-        }
 
         // retention: drop all but the most recent recordings before this one starts
         // saving (not awaited; a failed prune just leaves the old recordings)
@@ -848,9 +771,8 @@ const MEETS_STORE = {
     },
 
     async stopMeeting() {
-        // _stopping guards re-entry: releasing the stream fires the screen
-        // capture's track onended handlers mid-stop, which would otherwise call
-        // stopMeeting again while the first run is still in flight
+        // _stopping guards re-entry: a second stop (a double click) while the
+        // first run is still in flight
         if (!this.active || this._stopping) {
             return;
         }
@@ -1244,16 +1166,12 @@ const MEETS_STORE = {
         this._clearLock();
     },
 
-    // stops every track of the meeting's audio stream and, for tab / screen audio,
-    // of the original display-capture stream it was taken from
+    // stops every track of the meeting's mic stream
     _releaseStreams() {
-        for (const s of [this._stream, this._displayStream]) {
-            if (s) {
-                try { s.getTracks().forEach((t) => t.stop()); } catch (e) {}
-            }
+        if (this._stream) {
+            try { this._stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
         }
         this._stream = null;
-        this._displayStream = null;
     },
 
     _fmtStamp() {

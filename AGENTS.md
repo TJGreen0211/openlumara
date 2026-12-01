@@ -98,8 +98,8 @@ no app build step, no npm, no monorepo, no CI. `.kilo/package.json` is Kilo tool
 - Dictation (`js/stores/voice.js`) transcribes the whole recording for the live caption
   and reuses that caption on stop when it covers everything said; meetings still
   commit VAD segments.
-- Meeting mode (`js/stores/meets.js`) auto-picks system audio via `getDisplayMedia`
-  with a `getUserMedia` mic fallback, no in-app source choice. Its mic DSP keeps
+- Meeting mode (`js/stores/meets.js`) records the microphone only (`getUserMedia`); never
+  add `getDisplayMedia` / screen sharing, it is not wanted. Its mic DSP keeps
   `echoCancellation` and `noiseSuppression` off for far-end room audio.
 - Meeting diarization is server-side (`diarize=true` / meeting sessions), not in-process;
   no PyTorch is added to the core.
