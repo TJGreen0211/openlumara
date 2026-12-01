@@ -247,10 +247,15 @@
                                         @blur="setTimeout(() => { if (renaming) { renaming = false; renameValue = ''; } }, 150)"
                                         class="rename-input"
                                     >
-                                    <button @click="if (renameValue.trim()) { $store.chat.renameChat(chat.id, renameValue.trim()); } renaming = false; renameValue = ''" class="rename-action-btn save" title="Save">
+                                    <!-- mousedown.prevent keeps focus in the input: otherwise pressing a
+                                         button blurs it, and the blur handler cancels the rename before
+                                         the click lands. click.stop keeps the row from opening the chat -->
+                                    <button type="button" @mousedown.prevent
+                                        @click.stop="if (renameValue.trim()) { $store.chat.renameChat(chat.id, renameValue.trim()); } renaming = false; renameValue = ''" class="rename-action-btn save" title="Save">
                                         {% include 'svg/checkmark.svg' %}
                                     </button>
-                                    <button @click="renaming = false; renameValue = ''" class="rename-action-btn cancel" title="Cancel">
+                                    <button type="button" @mousedown.prevent
+                                        @click.stop="renaming = false; renameValue = ''" class="rename-action-btn cancel" title="Cancel">
                                         {% include 'svg/cross.svg' %}
                                     </button>
                                 </div>
