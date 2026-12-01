@@ -203,6 +203,9 @@ const SPEECH_STORE = {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             const activation = navigator.userActivation;
             const inGesture = activation ? activation.isActive : true;
+            if (inGesture) {
+                this._kickMediaSession();
+            }
             const broken = !this._ctx || this._ctx.state === "closed";
             if (broken || (renew && this._stale && inGesture)) {
                 if (this._ctx && this._ctx.state !== "closed") {
@@ -222,6 +225,55 @@ const SPEECH_STORE = {
             this._ctx = null;
         }
         return this._ctx;
+    },
+
+    /* -------------------------- iOS audio session ---------------------- */
+    // iOS puts Web Audio in the "ambient" session: the ring/silent switch mutes it,
+    // and an installed (standalone) PWA often gets no output at all - the context
+    // runs and the UI plays through, silently. "playback" routes it like media.
+    // only while reading: the mic needs "auto" (play-and-record) back, and every
+    // recording start calls stopPlayback() first, which restores it
+    _setSessionType(type) {
+        try {
+            const session = navigator.audioSession;
+            if (session && session.type !== type) {
+                session.type = type;
+            }
+        } catch (err) {}
+    },
+
+    _playbackSession() {
+        this._setSessionType("playback");
+    },
+
+    // iOS before 17 has no navigator.audioSession: playing an HTML media element
+    // during the gesture is what promotes the page's session to "playback" there
+    _silentEl: null,
+    _kickMediaSession() {
+        if (navigator.audioSession) {
+            return;
+        }
+        try {
+            if (!this._silentEl) {
+                // 0.1 s of 8 kHz mono 16-bit silence as a WAV
+                const n = 800;
+                const buf = new ArrayBuffer(44 + n * 2);
+                const v = new DataView(buf);
+                const str = (o, s) => { for (let i = 0; i < s.length; i++) { v.setUint8(o + i, s.charCodeAt(i)); } };
+                str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE");
+                str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+                v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+                str(36, "data"); v.setUint32(40, n * 2, true);
+                const el = document.createElement("audio");
+                el.setAttribute("playsinline", "");
+                el.setAttribute("x-webkit-airplay", "deny");
+                el.preload = "auto";
+                el.src = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+                this._silentEl = el;
+            }
+            const p = this._silentEl.play();
+            if (p && p.catch) { p.catch(() => {}); }
+        } catch (err) {}
     },
 
     /* ----------------------------- playback ---------------------------- */
@@ -300,6 +352,7 @@ const SPEECH_STORE = {
         this.playingChat = chatId;
         this.loading = true;
         this.error = null;
+        this._playbackSession();
         const ctx = this.unlock();
         try {
             if (!ctx) {
@@ -334,6 +387,7 @@ const SPEECH_STORE = {
                 this.loading = false;
                 this._reader = null;
                 this._abort = null;
+                this._setSessionType("auto");
             }
         }
     },
@@ -531,5 +585,6 @@ const SPEECH_STORE = {
         this.playingKey = null;
         this.playingChat = null;
         this.loading = false;
+        this._setSessionType("auto");
     }
 };

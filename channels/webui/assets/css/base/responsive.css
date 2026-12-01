@@ -387,3 +387,29 @@
         color: #000;
     }
 }
+
+/* ==========================================================================
+ *  Installed app (home-screen PWA)
+ *
+ *  standalone only, so a browser tab (desktop or mobile) is untouched. the
+ *  status bar sits over the page here: give the header room below it and a
+ *  visible edge so it doesn't run into the top of the screen, and keep the
+ *  composer clear of the home indicator (the mobile #input rule above loses
+ *  to #chat-window #input, so its safe-area padding never applied)
+ *  ========================================================================== */
+@media (display-mode: standalone) and (max-width: 768px) {
+    /* html: outranks chat/header.css, which loads after this file */
+    html header {
+        max-height: none;
+        padding-top: calc(14px + env(safe-area-inset-top, 0px));
+        padding-bottom: 10px;
+        box-shadow: 0 1px 0 var(--border-sidebar), 0 6px 16px -10px rgba(0, 0, 0, 0.6);
+        position: relative;
+        z-index: 5;
+    }
+
+    #chat-window #input {
+        padding-top: 10px;
+        padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    }
+}
