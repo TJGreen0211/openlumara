@@ -520,28 +520,72 @@ const SPEECH_STORE = {
         }
     },
 
+    // stream sample rate -> context sample rate, continuous across blocks. a buffer at
+    // a rate other than the context's is resampled by the browser on its own, edges
+    // included, so the seams between blocks click - audibly so when the ratio isn't
+    // whole (24 kHz speech on a 44.1 kHz headphone output). linear interpolation that
+    // carries its position and last sample over keeps the joins seamless
+    _rs: null,
+    _resample(x, inRate, outRate) {
+        let rs = this._rs;
+        if (!rs || rs.inRate !== inRate || rs.outRate !== outRate) {
+            rs = this._rs = { inRate, outRate, step: inRate / outRate, pos: 0, prev: 0 };
+        }
+        const n = x.length;
+        const out = new Float32Array(Math.ceil((n + 2) / rs.step) + 1);
+        let k = 0;
+        let pos = rs.pos;
+        // pos is an input index; -1 is the previous block's last sample
+        while (true) {
+            const i = Math.floor(pos);
+            if (i + 1 > n - 1) {
+                break;
+            }
+            const a = i < 0 ? rs.prev : x[i];
+            out[k++] = a + (x[i + 1] - a) * (pos - i);
+            pos += rs.step;
+        }
+        rs.pos = pos - n;
+        rs.prev = x[n - 1];
+        return out.subarray(0, k);
+    },
+
     // little-endian 16-bit PCM -> an AudioBuffer scheduled right after the previous one
+    _cursorFrame: 0,         // _cursor in whole context frames, so blocks join sample-exactly
     _schedule(bytes, rate, gen) {
         if (gen !== this._gen || !this._ctx) {
             return;
         }
         const ctx = this._ctx;
+        const sr = ctx.sampleRate;
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const n = bytes.byteLength / 2;
-        const buffer = ctx.createBuffer(1, n, rate);
-        const data = buffer.getChannelData(0);
-        for (let i = 0; i < n; i++) {
-            data[i] = view.getInt16(i * 2, true) / 32768;
+        if (!n) {
+            return;
         }
+        let samples = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+            samples[i] = view.getInt16(i * 2, true) / 32768;
+        }
+        if (rate !== sr) {
+            samples = this._resample(samples, rate, sr);
+            if (!samples.length) {
+                return;
+            }
+        }
+        const buffer = ctx.createBuffer(1, samples.length, sr);
+        buffer.getChannelData(0).set(samples);
         // starting fresh, or after the stream fell behind: begin a short lead from now
-        const start = Math.max(this._cursor, ctx.currentTime + (this._sources.size ? 0.02 : this.LEAD_SEC));
+        const earliest = Math.ceil((ctx.currentTime + (this._sources.size ? 0.02 : this.LEAD_SEC)) * sr);
+        const startFrame = Math.max(this._cursor > 0 ? this._cursorFrame : 0, earliest);
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         source.connect(ctx.destination);
         source.onended = () => this._sources.delete(source);
         this._sources.add(source);
-        source.start(start);
-        this._cursor = start + buffer.duration;
+        source.start(startFrame / sr);
+        this._cursorFrame = startFrame + samples.length;
+        this._cursor = this._cursorFrame / sr;
         this._begun = true;
         this.loading = false;
     },
@@ -581,6 +625,7 @@ const SPEECH_STORE = {
         }
         this._sources.clear();
         this._cursor = 0;
+        this._rs = null;
         this._begun = false;
         this.playingKey = null;
         this.playingChat = null;
