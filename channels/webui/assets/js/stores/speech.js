@@ -2,8 +2,13 @@
  * reading replies aloud (text-to-speech)
  *
  * - "button": a speaker button on each assistant reply reads it on demand
- * - "auto": additionally, a reply to a message you sent by voice (dictated, not
- *   edited afterwards) is read out as soon as it finishes
+ * - "auto": additionally, a chat can be put in "talk" mode, where every reply to a
+ *   message you send is read out as soon as it finishes. it turns on when you send a
+ *   message dictated with the mic (not edited afterwards) or tap a reply's speaker
+ *   button - the latter is the way in on iPhone, where keyboard dictation can't be
+ *   told apart from typing. it covers that one chat in this tab only (never saved)
+ *   and turns off when you press stop on a reply being read, switch chats, reload,
+ *   or send nothing for TALK_IDLE_MS
  *
  * the server turns a reply into a "plan": the text cleaned for speech (no code,
  * tables, markdown symbols or urls) split into runs of one language. each run is
@@ -26,32 +31,60 @@ const SPEECH_STORE = {
     error: null,
 
     _ctx: null,              // the playback AudioContext
+    _stale: false,           // _ctx may be broken: replace it at the next user gesture
+    _bytesAt: 0,             // when the TTS stream last delivered audio (watchdog)
+    _readingGen: 0,          // the _gen of the reading in progress (0: none)
     _sources: new Set(),     // scheduled blocks not yet finished
     _cursor: 0,              // audio-clock time where the next block starts
     _begun: false,           // this reading has scheduled audio (so running dry is a stall)
     _reader: null,           // the stream being read (cancelled by stop())
     _abort: null,            // AbortController of the reading in progress (aborted by stopPlayback)
     _gen: 0,                 // bumps on every start/stop; stale loops check it and bail
-    _autoRuns: {},           // run id -> { chatId, turnsAtSend } for dictated sends
-    _autoQueue: [],          // completed runs whose chat was not visible yet
+    _autoRuns: {},           // run id -> { chatId, turnsAtSend } for sends in talk mode
+    _autoQueue: [],          // completed runs waiting for a recording to end
+    _talkChat: null,         // the chat in talk mode (auto mode only), or null
+    _talkTimer: null,        // ends talk mode after TALK_IDLE_MS without a send
+    TALK_IDLE_MS: 10 * 60 * 1000,
 
     init() {
         let shownChat;
+        let wasCapturing = false;
+        // any tap or key repairs a playback context that broke since the last reading,
+        // so an auto-read that arrives later (with no gesture of its own) can play.
+        // a context playing right now is only resumed, never replaced
+        const heal = () => {
+            if (this._ctx) {
+                this.unlock(this.playingKey === null);
+            }
+        };
+        for (const type of ["pointerup", "touchend", "keydown"]) {
+            document.addEventListener(type, heal, { capture: true, passive: true });
+        }
         // a reply whose chat is not visible waits here until that chat is shown (and
         // until no recording is running, so the reply isn't recorded); switching chats
-        // stops a reply being read from the chat left behind
+        // stops a reply being read from the chat left behind, and ends talk mode there
         Alpine.effect(() => {
             const chatId = Alpine.store("chat").selectedChat;
             const capturing = this._capturing();
             if (shownChat !== undefined && chatId !== shownChat) {
                 // outside the effect, so stopPlayback's reads don't become its dependencies
                 setTimeout(() => {
-                    if (this.playingKey !== null && this.playingChat !== Alpine.store("chat").selectedChat) {
+                    const shown = Alpine.store("chat").selectedChat;
+                    if (this.playingKey !== null && this.playingChat !== shown) {
                         this.stopPlayback();
+                    }
+                    if (this._talkChat !== null && this._talkChat !== shown) {
+                        this.endTalk();
                     }
                 }, 0);
             }
             shownChat = chatId;
+            // using the mic switches the phone's audio session (iOS), which can leave a
+            // context made before it silent with its clock stopped: retire it
+            if (wasCapturing && !capturing) {
+                this._stale = true;
+            }
+            wasCapturing = capturing;
             if (!capturing) {
                 this._flushAutoQueue(chatId);
             }
@@ -86,16 +119,23 @@ const SPEECH_STORE = {
     /* ------------------------ hooks from other stores ------------------ */
     // called from chat.send(), inside the send click / keypress
     noteSend(byVoice, chatId, runId) {
-        // silence what is being read now, but keep auto-reads queued for other
-        // chats: sending in chat B must not drop chat A's pending reply
+        // silence what is being read now (talk mode stays on: a new send isn't a stop)
         this.stopPlayback();
         this.unlock();
-        if (byVoice && chatId && runId && this.mode() === "auto") {
-            const chat = Alpine.store("chat");
-            const turns = chat.turnsForChat ? chat.turnsForChat(chatId) : (chat.turnHistory || []);
-            // only a reply newer than this counts (a failed send must not read the previous one)
-            this._autoRuns[runId] = { chatId, turnsAtSend: turns.length };
+        if (!chatId || !runId || this.mode() !== "auto") {
+            return;
         }
+        if (byVoice) {
+            this._startTalk(chatId);
+        }
+        if (this._talkChat !== chatId) {
+            return;
+        }
+        this._armTalkTimer();
+        const chat = Alpine.store("chat");
+        const turns = chat.turnsForChat ? chat.turnsForChat(chatId) : (chat.turnHistory || []);
+        // only a reply newer than this counts (a failed send must not read the previous one)
+        this._autoRuns[runId] = { chatId, turnsAtSend: turns.length };
     },
 
     // called from stream_complete / error for the one run that finished
@@ -103,6 +143,8 @@ const SPEECH_STORE = {
         const pending = this._autoRuns[runId];
         if (!pending) { return; }
         delete this._autoRuns[runId];
+        // talk mode ended while the reply was generating: stay silent
+        if (pending.chatId !== this._talkChat) { return; }
         // never read a reply over a different chat's conversation (or into a recording:
         // the queue is flushed once the recording ends)
         if (chatId === Alpine.store("chat").selectedChat && !this._capturing()) {
@@ -124,14 +166,56 @@ const SPEECH_STORE = {
         }
     },
 
-    // a gesture is happening: make sure playback is allowed later
-    unlock() {
+    /* ---------------------------- talk mode ---------------------------- */
+    _startTalk(chatId) {
+        if (!chatId || this.mode() !== "auto") {
+            return;
+        }
+        if (this._talkChat !== chatId) {
+            // only one chat talks at a time; the other one's pending reads go with it
+            this.endTalk();
+            this._talkChat = chatId;
+        }
+        this._armTalkTimer();
+    },
+
+    _armTalkTimer() {
+        clearTimeout(this._talkTimer);
+        this._talkTimer = setTimeout(() => this.endTalk(), this.TALK_IDLE_MS);
+    },
+
+    // the next reply stays silent. doesn't touch what is playing now (the callers that
+    // want that silenced stop it themselves)
+    endTalk() {
+        clearTimeout(this._talkTimer);
+        this._talkTimer = null;
+        this._talkChat = null;
+        this._autoRuns = {};
+        this._autoQueue = [];
+    },
+
+    // a gesture is happening: make sure playback is allowed later. a missing, closed
+    // or stale context is replaced - but only during a live gesture, since iOS won't
+    // start a context made without one (outside a gesture the old one is resumed and
+    // the watchdog in speak() reports it if that doesn't work). `renew` false: resume only
+    unlock(renew = true) {
         try {
-            if (!this._ctx) {
-                const Ctx = window.AudioContext || window.webkitAudioContext;
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            const activation = navigator.userActivation;
+            const inGesture = activation ? activation.isActive : true;
+            const broken = !this._ctx || this._ctx.state === "closed";
+            if (broken || (renew && this._stale && inGesture)) {
+                if (this._ctx && this._ctx.state !== "closed") {
+                    this._ctx.close().catch(() => {});
+                }
                 this._ctx = new Ctx();
+                this._stale = false;
+                this._sources.clear();
+                this._cursor = 0;
+                this._begun = false;
             }
-            if (this._ctx.state === "suspended") {
+            // "suspended", or "interrupted" (iOS, after a call / the mic / locking)
+            if (this._ctx.state !== "running") {
                 this._ctx.resume().catch(() => {});
             }
         } catch (err) {
@@ -146,10 +230,12 @@ const SPEECH_STORE = {
         return this.playingKey === key && this.playingChat === Alpine.store("chat").selectedChat;
     },
 
-    // the speaker button: read this reply, or stop it if it's the one playing
+    // the speaker button: read this reply, or stop it if it's the one playing.
+    // in auto mode, reading puts the chat in talk mode and stopping takes it out
     toggleTurn(turnIndex) {
         if (this.isPlaying(turnIndex)) {
             this.stopPlayback();
+            this.endTalk();
             return;
         }
         if (this._capturing()) {
@@ -159,6 +245,7 @@ const SPEECH_STORE = {
             return;
         }
         this.unlock();
+        this._startTalk(Alpine.store("chat").selectedChat);
         this.speakTurn(turnIndex);
     },
 
@@ -175,6 +262,10 @@ const SPEECH_STORE = {
 
     _speakLatestReply(entry) {
         const chat = Alpine.store("chat");
+        // talk mode ended during the short delay
+        if (entry.chatId !== this._talkChat) {
+            return;
+        }
         if (chat.selectedChat !== entry.chatId || this._capturing()) {
             // the user switched again (or started recording) before the delayed read fired
             this._autoQueue.push(entry);
@@ -214,6 +305,9 @@ const SPEECH_STORE = {
             if (!ctx) {
                 throw new Error("audio playback is not available in this browser");
             }
+            this._bytesAt = performance.now();
+            this._readingGen = gen;
+            this._watch(gen);
             const plan = await simpleApiPost("/api/voice/speech_plan", { text });
             const pieces = (plan && plan.pieces) || [];
             // pieces are streamed one after another; the next request starts as soon as
@@ -231,6 +325,9 @@ const SPEECH_STORE = {
                 console.warn(this.error);
             }
         } finally {
+            if (this._readingGen === gen) {
+                this._readingGen = 0;
+            }
             if (gen === this._gen) {
                 this.playingKey = null;
                 this.playingChat = null;
@@ -241,7 +338,64 @@ const SPEECH_STORE = {
         }
     },
 
+    // how long the audio clock may stand still with audio queued before the reading
+    // is given up (it's resumed every tick before that)
+    STALL_MS: 4000,
+    // how long the TTS stream may send nothing while there's nothing left to play
+    SILENT_STREAM_MS: 30000,
+
+    // a reading must never hang in "speaking": a context whose clock doesn't move
+    // (suspended, interrupted, or broken by the mic on iOS) or a stream that stops
+    // delivering ends the reading with an error instead
+    _watch(gen) {
+        const TICK = 500;
+        let lastTime = -1;
+        let still = 0;
+        const tick = () => {
+            // stopped, replaced, or finished
+            if (gen !== this._gen || this._readingGen !== gen) {
+                return;
+            }
+            const ctx = this._ctx;
+            if (!ctx || ctx.state === "closed") {
+                this._stalled(gen, "the audio output was closed.");
+                return;
+            }
+            const queued = this._begun && this._cursor > ctx.currentTime;
+            if (queued && ctx.currentTime === lastTime) {
+                still += TICK;
+                ctx.resume().catch(() => {});
+                if (still >= this.STALL_MS) {
+                    this._stalled(gen, "the browser paused audio. Tap the speaker button on the reply to play it.");
+                    return;
+                }
+            } else {
+                still = 0;
+            }
+            lastTime = ctx.currentTime;
+            if (!queued && performance.now() - this._bytesAt > this.SILENT_STREAM_MS) {
+                this._stalled(gen, "the speech server stopped sending audio.");
+                return;
+            }
+            setTimeout(tick, TICK);
+        };
+        setTimeout(tick, TICK);
+    },
+
+    _stalled(gen, why) {
+        if (gen !== this._gen) {
+            return;
+        }
+        // replaced at the next tap, so the next reading gets a working context
+        this._stale = true;
+        this.stopPlayback();
+        this.error = `Couldn't read the reply aloud: ${why}`;
+        console.warn(this.error);
+        try { Alpine.store("ui").notify(this.error); } catch (e) {}
+    },
+
     async _streamPiece(piece, gen, signal) {
+        this._bytesAt = performance.now();
         const resp = await fetch("/api/voice/speak", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -296,6 +450,7 @@ const SPEECH_STORE = {
                     break;
                 }
                 if (value && value.length) {
+                    this._bytesAt = performance.now();
                     const joined = new Uint8Array(pending.length + value.length);
                     joined.set(pending);
                     joined.set(value, pending.length);
@@ -353,8 +508,7 @@ const SPEECH_STORE = {
 
     stop() {
         this.stopPlayback();
-        this._autoRuns = {};
-        this._autoQueue = [];
+        this.endTalk();
     },
 
     stopPlayback() {

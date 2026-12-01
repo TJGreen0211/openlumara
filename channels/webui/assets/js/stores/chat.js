@@ -712,8 +712,8 @@ CHAT_STORE = {
         const run = runs.beginSend({ run_id: runId, chat_id: chatId, content });
         if (!run) { return; }
 
-        // stop any reply being read aloud; if this message was dictated (and not edited
-        // since), its reply is read out automatically when it finishes (voice_output auto).
+        // stop any reply being read aloud; a message dictated with the mic (and not edited
+        // since) puts the chat in talk mode, where replies are read out (voice_output auto).
         // still inside the send gesture, which also unlocks audio playback for later
         Alpine.store("speech").noteSend(Alpine.store("voice").isDictated(content), chatId, runId);
 

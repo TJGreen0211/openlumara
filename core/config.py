@@ -119,7 +119,7 @@ core_settings_schema = {
                 "button": 1,
                 "auto": 2
             },
-            "description": "Reading replies aloud (needs tts_server_url in Settings -> Channels -> webui). off: never. button: a speaker button on each reply reads it on demand. auto: also read a reply aloud automatically when you sent your message by voice."
+            "description": "Reading replies aloud (needs tts_server_url in Settings -> Channels -> webui). off: never. button: a speaker button on each reply reads it on demand. auto: sending a message with the mic, or tapping a reply's speaker button, makes every following reply in that chat read aloud automatically, however you send (keyboard dictation included). It stops when you press stop on a reply being read, switch chats, reload the page, or send nothing for 10 minutes."
         },
         "voice_output_voice": {
             "type": "select",
