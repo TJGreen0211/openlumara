@@ -391,25 +391,55 @@
 /* ==========================================================================
  *  Installed app (home-screen PWA)
  *
- *  standalone only, so a browser tab (desktop or mobile) is untouched. the
- *  status bar sits over the page here: give the header room below it and a
- *  visible edge so it doesn't run into the top of the screen, and keep the
- *  composer clear of the home indicator (the mobile #input rule above loses
- *  to #chat-window #input, so its safe-area padding never applied)
+ *  html.pwa is set by an inline script in index.html when launched from the
+ *  home screen, so a browser tab (desktop or mobile) is untouched. html.pwa
+ *  also outranks chat/header.css and #chat-window #input, which win over the
+ *  plain mobile header/#input rules above.
+ *
+ *  top: the page runs under the status bar, and iOS blurs/fades whatever sits
+ *  in that edge - the header's top. a solid fixed strip fills the status bar
+ *  area (iOS takes its colour instead of blurring the page), and the header
+ *  starts below it with its own edge.
+ *  bottom: keep the composer clear of the home indicator and the rounded
+ *  corners; the floor covers a webview that reports no bottom inset.
  *  ========================================================================== */
-@media (display-mode: standalone) and (max-width: 768px) {
-    /* html: outranks chat/header.css, which loads after this file */
-    html header {
-        max-height: none;
-        padding-top: calc(14px + env(safe-area-inset-top, 0px));
-        padding-bottom: 10px;
-        box-shadow: 0 1px 0 var(--border-sidebar), 0 6px 16px -10px rgba(0, 0, 0, 0.6);
-        position: relative;
-        z-index: 5;
+@media (max-width: 768px) {
+    html.pwa body::before {
+        content: '';
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: env(safe-area-inset-top, 0px);
+        background: var(--bg-primary);
+        z-index: 1000;
+        pointer-events: none;
     }
 
-    #chat-window #input {
-        padding-top: 10px;
-        padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    html.pwa header {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        max-height: none;
+        min-height: 0;
+        padding: calc(env(safe-area-inset-top, 0px) + 12px)
+                 calc(12px + env(safe-area-inset-right, 0px))
+                 10px
+                 calc(12px + env(safe-area-inset-left, 0px));
+        background: var(--bg-secondary, var(--bg-primary));
+        border-bottom: 1px solid var(--border-color);
+        box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.6);
+    }
+
+    html.pwa #chat-window #input {
+        padding: 10px
+                 calc(12px + env(safe-area-inset-right, 0px))
+                 calc(10px + max(env(safe-area-inset-bottom, 0px), 24px))
+                 calc(12px + env(safe-area-inset-left, 0px));
+    }
+
+    /* the blank-chat composer is a centred card, not pinned to the bottom */
+    html.pwa #chat-window.is-empty-chat #input {
+        padding: 10px 12px 9px;
     }
 }

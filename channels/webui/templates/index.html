@@ -91,6 +91,19 @@
             })();
         </script>
 
+        <!--
+            launched from the home screen: flag it so the CSS can make room for the
+            status bar and home indicator (iOS sets navigator.standalone; the media
+            query alone doesn't reliably match there)
+        -->
+        <script>
+            (function () {
+                var standalone = window.navigator.standalone === true;
+                try { standalone = standalone || window.matchMedia('(display-mode: standalone)').matches; } catch (e) {}
+                if (standalone) { document.documentElement.classList.add('pwa'); }
+            })();
+        </script>
+
     </head>
     <body>
         <!-- 
