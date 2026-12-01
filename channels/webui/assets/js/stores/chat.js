@@ -543,10 +543,13 @@ CHAT_STORE = {
         return category === 'general' ? 'General' : category;
     },
 
-    async reloadChat(chatId = this.selectedChat) {
+    // beforeShow runs right before the fetched chat goes on screen (same tick), so a
+    // caller can retire a live stream bubble exactly when its saved turn replaces it.
+    // returns true if this reload was the one that landed
+    async reloadChat(chatId = this.selectedChat, { beforeShow = null } = {}) {
         if (!chatId) {
             console.log("tried to reload a chat, but no chat id was given!");
-            return;
+            return false;
         }
 
         // overlapping reloads (a reconnect, a sync and a stream_complete can all
@@ -558,10 +561,12 @@ CHAT_STORE = {
         // read-only by id: never moves the backend's current pointer, so a run
         // in this chat (or another one) keeps writing to the right history
         const result = await simpleApiFetch(`/api/chat/${encodeURIComponent(chatId)}`);
-        if (!result || seq !== state.reloadSeq || result.id !== chatId) { return; }
+        if (!result || seq !== state.reloadSeq || result.id !== chatId) { return false; }
 
+        if (beforeShow) { beforeShow(); }
         // only a reload of the visible chat may change the visible category
         this._showChat(result, { view: chatId === this.selectedChat });
+        return true;
     },
 
     async reloadCurrent() {

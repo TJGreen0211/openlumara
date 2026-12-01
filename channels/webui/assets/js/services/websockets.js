@@ -586,14 +586,33 @@ async function handleWebSocketMessage(data) {
             // only this run is done. another run in the same or another chat
             // keeps its active id and its composer state untouched.
             const existing = runs.get(runId, chatId);
-            const run = runs.finish(runId, chatId);
             resyncRequested = false;
             responseSounds.delete(runId);
             chat._clearSendAck(runId, chatId);
             AudioManager.play("completion");
-            if (visible) { await ui.scrollToBottom(); }
+            // following the reply now: still following it once it's saved
+            const stick = visible && ui.shouldScroll;
 
-            await Promise.all([chat.reloadChat(chatId), chat.reloadChats()]);
+            // the live bubble stays until the saved reply arrives and they swap in
+            // one render. retiring the run first emptied the bottom of the chat for
+            // the length of the fetch, which clamped the scroll up to the user's
+            // message, and nothing scrolled back down when the reply reappeared
+            let finished = false;
+            const finish = () => {
+                if (!finished) { finished = true; runs.finish(runId, chatId); }
+            };
+            const [landed] = await Promise.all([chat.reloadChat(chatId, { beforeShow: finish }), chat.reloadChats()]);
+            if (!landed) {
+                // a newer reload superseded this one (and may have been cut off at
+                // the live run): retire it and load the final history
+                finish();
+                await chat.reloadChat(chatId);
+            }
+            if (stick && chatId === chat.selectedChat) {
+                await ui.forceScrollToBottom();
+                // markdown/highlighting can still grow the last reply a frame later
+                requestAnimationFrame(() => { if (ui.shouldScroll) { ui.scrollToBottom(); } });
+            }
 
             // file writes have landed: open a preview recorded during this run
             Alpine.store('artifact').finalize(runId);
