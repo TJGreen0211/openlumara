@@ -99,6 +99,28 @@ function makeEnv(busy = false) {
         assert.equal(sent.length, 0, 'busy meeting chats must not get a second run');
     }
 
+    {
+        // the user opens another chat while the meeting chat is being created: the
+        // meeting must use the id the server created, not the chat on screen
+        const { meets, stores } = makeEnv(false);
+        stores.chat.newCategory = async () => {
+            stores.chat.chat = { id: 'chat-the-user-clicked', metadata: {} };
+            stores.chat.selectedChat = 'chat-the-user-clicked';
+            return 'new-meeting-chat';
+        };
+        meets.title = 'Meeting';
+        await meets._createMeetingChat();
+        assert.equal(meets.chatId, 'new-meeting-chat');
+    }
+
+    {
+        // no id back from the server: fail the start rather than fall back to the viewed chat
+        const { meets, stores } = makeEnv(false);
+        stores.chat.newCategory = async () => undefined;
+        await assert.rejects(() => meets._createMeetingChat());
+        assert.equal(meets.chatId, null);
+    }
+
     console.log('meeting chat target: ok');
 })().catch(err => {
     console.error(err);

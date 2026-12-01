@@ -438,17 +438,19 @@ CHAT_STORE = {
         await Promise.all([this.reloadChats(), this.reloadCategories()]);
     },
 
+    // returns the new chat's id: callers that must keep writing to this chat (a
+    // meeting) use it, never the chat on screen, which the user may change meanwhile
     async newCategory(categoryName, metadata = null) {
-        await simpleApiPost('/api/chat/new', { category: categoryName, metadata });
+        const newId = await simpleApiPost('/api/chat/new', { category: categoryName, metadata });
 
         this._supersedeLoads();
         const result = await simpleApiFetch('/api/chat/current');
-        if (!result) { return; }
-
-        this.selectedCategory = result.category;
-        this._showChat(result);
-
-        await Promise.all([this.reloadChats(), this.reloadCategories()]);
+        if (result) {
+            this.selectedCategory = result.category;
+            this._showChat(result);
+            await Promise.all([this.reloadChats(), this.reloadCategories()]);
+        }
+        return newId;
     },
 
     async renameChat(chat_id, newTitle) {

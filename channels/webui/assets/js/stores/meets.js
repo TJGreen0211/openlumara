@@ -690,8 +690,9 @@ const MEETS_STORE = {
     async _createMeetingChat() {
         const chat = Alpine.store("chat");
         // chats created by the record button are meeting rooms from the start
-        await chat.newCategory(this.MEETINGS_CATEGORY, { meeting_room: true });
-        this.chatId = (chat.chat && chat.chat.id) || chat.selectedChat || null;
+        // the id the server created, not the chat on screen: the user may click
+        // another chat while this one is being created and loaded
+        this.chatId = await chat.newCategory(this.MEETINGS_CATEGORY, { meeting_room: true }) || null;
         if (!this.chatId) {
             throw new Error("The new meeting chat could not be loaded.");
         }
