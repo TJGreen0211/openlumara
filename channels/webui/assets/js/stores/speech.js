@@ -51,10 +51,14 @@ const SPEECH_STORE = {
         let wasCapturing = false;
         // any tap or key repairs a playback context that broke since the last reading,
         // so an auto-read that arrives later (with no gesture of its own) can play.
-        // a context playing right now is only resumed, never replaced
+        // a context playing right now is only resumed, never replaced. only in talk
+        // mode (the one case where a reading starts without a tap) or while reading
+        // (a tap revives a reading the phone interrupted): otherwise every reading
+        // starts from its own tap, and claiming the audio output on every touch can
+        // pause music playing in other apps
         const heal = () => {
-            if (this._ctx) {
-                this.unlock(this.playingKey === null);
+            if (this._ctx && (this._talkChat !== null || this.playingKey !== null)) {
+                this.unlock(this.playingKey === null, false);
             }
         };
         for (const type of ["pointerup", "touchend", "keydown"]) {
@@ -121,6 +125,10 @@ const SPEECH_STORE = {
     noteSend(byVoice, chatId, runId) {
         // silence what is being read now (talk mode stays on: a new send isn't a stop)
         this.stopPlayback();
+        // with read-aloud off nothing will ever play: don't claim the audio output
+        if (this.mode() === "off") {
+            return;
+        }
         this.unlock();
         if (!chatId || !runId || this.mode() !== "auto") {
             return;
@@ -197,17 +205,20 @@ const SPEECH_STORE = {
     // a gesture is happening: make sure playback is allowed later. a missing, closed
     // or stale context is replaced - but only during a live gesture, since iOS won't
     // start a context made without one (outside a gesture the old one is resumed and
-    // the watchdog in speak() reports it if that doesn't work). `renew` false: resume only
-    unlock(renew = true) {
+    // the watchdog in speak() reports it if that doesn't work). `renew` false: resume only.
+    // `kick` false (the per-tap heal): play the old-iOS silent clip only when the
+    // context is being replaced, not on every touch
+    unlock(renew = true, kick = true) {
         try {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             const activation = navigator.userActivation;
             const inGesture = activation ? activation.isActive : true;
-            if (inGesture) {
+            const broken = !this._ctx || this._ctx.state === "closed";
+            const replace = broken || (renew && this._stale && inGesture);
+            if (inGesture && (kick || replace)) {
                 this._kickMediaSession();
             }
-            const broken = !this._ctx || this._ctx.state === "closed";
-            if (broken || (renew && this._stale && inGesture)) {
+            if (replace) {
                 if (this._ctx && this._ctx.state !== "closed") {
                     this._ctx.close().catch(() => {});
                 }
@@ -228,9 +239,11 @@ const SPEECH_STORE = {
     },
 
     /* -------------------------- iOS audio session ---------------------- */
-    // iOS puts Web Audio in the "ambient" session: the ring/silent switch mutes it,
-    // and an installed (standalone) PWA often gets no output at all - the context
-    // runs and the UI plays through, silently. "playback" routes it like media.
+    // reading uses the "ambient" session so music playing in other apps (Spotify,
+    // Pandora...) keeps going under the voice. the alternatives stop that music:
+    // "playback" routes like media and interrupts it, and "transient" does too
+    // (iOS offers web pages no way to duck it). the trade-off: the ring/silent
+    // switch mutes reading. tested audible in Safari and the installed app.
     // only while reading: the mic needs "auto" (play-and-record) back, and every
     // recording start calls stopPlayback() first, which restores it
     _setSessionType(type) {
@@ -242,15 +255,25 @@ const SPEECH_STORE = {
         } catch (err) {}
     },
 
-    _playbackSession() {
-        this._setSessionType("playback");
+    _readingSession() {
+        this._setSessionType("ambient");
     },
 
     // iOS before 17 has no navigator.audioSession: playing an HTML media element
-    // during the gesture is what promotes the page's session to "playback" there
+    // during the gesture is what promotes the page's session to "playback" there.
+    // nowhere else: Android has no audioSession either, but doesn't need the clip,
+    // and playing a media element there takes audio focus, pausing other apps' music
     _silentEl: null,
-    _kickMediaSession() {
+    _needsMediaKick() {
         if (navigator.audioSession) {
+            return false;
+        }
+        const ua = navigator.userAgent || "";
+        // iPadOS reports itself as a Mac; a touch screen gives it away
+        return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    },
+    _kickMediaSession() {
+        if (!this._needsMediaKick()) {
             return;
         }
         try {
@@ -352,7 +375,7 @@ const SPEECH_STORE = {
         this.playingChat = chatId;
         this.loading = true;
         this.error = null;
-        this._playbackSession();
+        this._readingSession();
         const ctx = this.unlock();
         try {
             if (!ctx) {

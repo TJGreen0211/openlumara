@@ -37,11 +37,6 @@ class AutoBackup(core.module.Module):
             "description": "How many backup zips to keep; older ones are deleted after each backup. 0 keeps all.",
             "type": "number",
             "default": 10
-        },
-        "enable_notifications": {
-            "description": "Whether to send a push notification after each backup.",
-            "type": "boolean",
-            "default": True
         }
     }
 
@@ -128,18 +123,15 @@ class AutoBackup(core.module.Module):
             self._log(self.name, "Automatic backups are disabled (interval set to 0)")
 
     async def _perform_backup(self):
-        """Perform a single backup operation."""
-        enable_notifications = self.config.get("enable_notifications")
+        """Perform a single backup operation.
+
+        backups are housekeeping: results go to the log only, never into a chat
+        """
         username = core.current_user.get()
         data_folder = core.get_data_path(user=username) if username else core.get_data_path()
 
         if not data_folder or not os.path.exists(data_folder):
-            error_msg = f"Backup failed: Data folder not found.\n"
-            self._log(self.name, error_msg)
-            if enable_notifications and self.channel:
-                await self.channel.push(
-                    f"⚠️ Data Backup Failed\n{error_msg}"
-                )
+            self._log(self.name, "Backup failed: Data folder not found.")
             return
 
         # Create the zip filename with timestamp
@@ -165,30 +157,15 @@ class AutoBackup(core.module.Module):
             # rotation: drop the oldest backups beyond keep_backups
             await asyncio.to_thread(self._prune_backups)
 
-            # Get file size for notification
             size_mb = file_size / (1024 * 1024)
-
             self._log(self.name, f"Backup completed: {zip_filename} ({size_mb:.2f} MB)")
-
-            # Send notification if enabled
-            if enable_notifications and self.channel:
-                notification = (
-                    f"✅ Data Backup Complete\n"
-                    f"File: {zip_filename}\n"
-                    f"Size: {size_mb:.2f} MB\n"
-                    f"Location: {zip_path}"
-                )
-                await self.channel.push(notification)
 
             # Update last backup time in persistent storage
             self._last_backup.set(str(datetime.now().isoformat()))
             self._log(self.name, f"Last backup time saved: {self._last_backup}")
 
         except Exception as e:
-            error_msg = f"Backup failed with error: {e}"
-            self._log(self.name, error_msg)
-            if enable_notifications and self.channel:
-                await self.channel.push(f"⚠️ Data Backup Failed\n{error_msg}")
+            self._log(self.name, f"Backup failed with error: {e}")
 
     def _create_zip(self, data_folder, zip_path, has_user_folders=True):
         """build the backup zip (synchronous, runs in a worker thread).
@@ -296,7 +273,6 @@ class AutoBackup(core.module.Module):
         Returns current settings and when the last backup was performed.
         """
         interval = self.config.get("backup_interval_days")
-        enable_notifications = self.config.get("enable_notifications")
         username = core.current_user.get()
         data_folder = core.get_data_path(user=username) if username else core.get_data_path()
 
@@ -323,7 +299,6 @@ class AutoBackup(core.module.Module):
         status = {
             "backup_interval_days": interval,
             "backup_path": self.backup_path,
-            "enable_notifications": enable_notifications,
             "data_folder_path": data_folder or "default (auto-detected)",
             "last_backup": datetime.fromisoformat(str(self._last_backup)).strftime("%Y-%m-%d %H:%M:%S") if str(self._last_backup) and str(self._last_backup) != "None" else "Never",
             "existing_backups_count": len(existing_backups),

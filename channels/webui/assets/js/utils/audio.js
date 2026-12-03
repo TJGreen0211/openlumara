@@ -75,7 +75,7 @@ const AudioManager = {
                     if (event.target.result && event.target.result.data) {
                         const arrayBuffer = event.target.result.data;
                         try {
-                            const buffer = await this.getAudioContext().decodeAudioData(arrayBuffer);
+                            const buffer = await this.decode(arrayBuffer);
                             this.buffers[id] = buffer;
                         } catch (e) {
                             console.warn(`Failed to decode audio buffer for ${id}:`, e);
@@ -107,6 +107,26 @@ const AudioManager = {
         return this.audioContext;
     },
 
+    // decodes sound files without the playback context: creating that one at page
+    // load (to decode stored custom sounds) can start audio output by itself where
+    // autoplay is allowed (e.g. an installed Android app), pausing other apps' music.
+    // an AudioBuffer plays in any context; a rate mismatch is resampled on playback
+    _decoder: null,
+    decode: function(arrayBuffer) {
+        if (!this._decoder) {
+            const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+            if (!Offline) {
+                return this.getAudioContext().decodeAudioData(arrayBuffer);
+            }
+            this._decoder = new Offline(1, 1, 48000);
+        }
+        // old Safari's decodeAudioData is callback-only and returns undefined
+        return new Promise((resolve, reject) => {
+            const p = this._decoder.decodeAudioData(arrayBuffer, resolve, reject);
+            if (p && p.then) p.then(resolve, reject);
+        });
+    },
+
     // Master mute: sounds are muted unless the user explicitly unmutes them
     isMuted: function() {
         try {
@@ -120,7 +140,14 @@ const AudioManager = {
         try {
             localStorage.setItem('sfxMuted', String(muted));
         } catch (e) {}
-        if (muted) this.stopProcessingSound();
+        if (muted) {
+            this.stopProcessingSound();
+        } else {
+            // the unmute tap is a user gesture, and the page-wide listener ran before
+            // the flag flipped (so it skipped): start the output now, or the first
+            // chime that arrives without a tap (reply start/completion) stays silent on iOS
+            this.resumeContext();
+        }
     },
 
     // Set volume (0.0 to 1.0)
@@ -163,7 +190,7 @@ const AudioManager = {
                     await putPromise;
 
                     // decodeAudioData returns a Promise, must be awaited
-                    this.buffers[id] = await this.getAudioContext().decodeAudioData(arrayBuffer);
+                    this.buffers[id] = await this.decode(arrayBuffer);
                     resolve(true);
                 } catch (err) {
                     console.error('Error saving audio file:', err);
@@ -197,7 +224,7 @@ const AudioManager = {
                 for (let i = 0; i < byteString.length; i++) {
                     ia[i] = byteString.charCodeAt(i);
                 }
-                const buffer = await this.getAudioContext().decodeAudioData(ab);
+                const buffer = await this.decode(ab);
                 this.buffers[id] = buffer;
                 resolve(true);
             } catch (err) {
@@ -207,8 +234,11 @@ const AudioManager = {
         });
     },
 
-    // Resume the AudioContext immediately (fixes mobile autoplay policies)
+    // Resume the AudioContext immediately (fixes mobile autoplay policies).
+    // never while muted: a running context claims the phone's audio output, which
+    // can pause music playing in other apps, for sounds that will never play
     resumeContext: function() {
+        if (this.isMuted()) return;
         const ctx = this.getAudioContext();
         if (ctx && ctx.state === 'suspended') {
             ctx.resume().catch(() => {});

@@ -105,7 +105,16 @@
     </button>
 
     <div class="search">
-        <input name="search" type="text" placeholder="Search chats" x-model="query" aria-label="Search chats">
+        <input name="search" type="text" placeholder="Search chats" x-model="query" aria-label="Search chats"
+               x-ref="chatSearch" @keydown.escape="query && ($event.stopPropagation(), query = '')">
+        <button type="button" class="search-clear" x-show="query" x-cloak
+                aria-label="Clear search" title="Clear search"
+                @click="query = ''; $refs.chatSearch.focus()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+        </button>
     </div>
 
     <div class="chats">

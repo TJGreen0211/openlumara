@@ -306,5 +306,60 @@ class ChatSwitchHookTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["content"] for m in self.chat.messages.data], ["one", "two"])  # ...not the chat
 
 
+class DeleteSuccessorTest(unittest.IsolatedAsyncioTestCase):
+    """deleting the open chat lands on its neighbour in the same category, as the
+    sidebar lists it (most recently updated first), never on a chat in another
+    category just because it sits next to it in storage"""
+
+    async def asyncSetUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="openlumara_chatdelete_")
+        self.chat = chat_mod.Chat(FakeChannel({}))
+
+    async def asyncTearDown(self):
+        await asyncio.sleep(0.4)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    async def make(self, *specs):
+        """specs: (category, updated) in storage order; returns their ids"""
+        ids = [await self.chat.new(category=category) for category, _ in specs]
+        for chat_id, (_, updated) in zip(ids, specs):
+            self.chat.data[self.chat._find_index(chat_id)]["updated"] = updated
+        return ids
+
+    async def delete_open(self, chat_id):
+        await self.chat.load(chat_id)
+        await self.chat.delete(chat_id)
+        return self.chat.get("id")
+
+    async def test_lands_on_the_next_chat_down_in_the_same_category(self):
+        # storage order interleaves categories; the old rule picked the storage neighbour (work)
+        newest, middle, oldest, other = await self.make(
+            ("general", "2026-01-03"), ("general", "2026-01-02"),
+            ("general", "2026-01-01"), ("work", "2026-01-04"))
+        self.assertEqual(await self.delete_open(middle), oldest)
+
+    async def test_ignores_a_storage_neighbour_in_another_category(self):
+        a, work, b = await self.make(
+            ("general", "2026-01-02"), ("work", "2026-01-03"), ("general", "2026-01-01"))
+        self.assertEqual(await self.delete_open(a), b)
+
+    async def test_bottom_of_the_list_lands_on_the_one_above(self):
+        newer, older, other = await self.make(
+            ("general", "2026-01-02"), ("general", "2026-01-01"), ("work", "2026-01-05"))
+        self.assertEqual(await self.delete_open(older), newer)
+
+    async def test_last_chat_in_a_category_falls_back_to_the_most_recent_chat(self):
+        old_work, lonely, recent_work = await self.make(
+            ("work", "2026-01-01"), ("general", "2026-01-02"), ("work", "2026-01-03"))
+        self.assertEqual(await self.delete_open(lonely), recent_work)
+
+    async def test_deleting_a_chat_that_is_not_open_keeps_the_open_one(self):
+        a, b, c = await self.make(
+            ("general", "2026-01-03"), ("general", "2026-01-02"), ("general", "2026-01-01"))
+        await self.chat.load(c)
+        await self.chat.delete(b)
+        self.assertEqual(self.chat.get("id"), c)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

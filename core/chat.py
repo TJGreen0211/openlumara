@@ -398,6 +398,9 @@ class Chat:
         if cached is not None and cached is not loaded:
             await cached.discard()
 
+        # pick where the view lands before the index file changes
+        successor_id = self._successor_id(index) if self._current == index else None
+
         # remove the chat history file
         messages_path = core.get_data_path(os.path.join(
             "chats",
@@ -421,9 +424,9 @@ class Chat:
                 # switch below doesn't hand them to on_chat_switch hooks (eg. memory
                 # must not mine a chat the user chose to delete)
                 self._messages = None
-                if self.data:
-                    # that means we've deleted the current chat
-                    await self._set_current(min(index, len(self.data) - 1))
+                successor = self._find_index(successor_id) if successor_id else None
+                if successor is not None:
+                    await self._set_current(successor)
                 else:
                     # we've ended up with blank data.. so autocreate a new one!
                     await self.autoload()
@@ -442,6 +445,24 @@ class Chat:
         #     self.channel.log("core", f"failure while sending prompt warmup to API: {core.detail_error(e)}")
 
         return self.current
+
+    def _successor_id(self, index: int):
+        """the chat to open after deleting the one at `index`: the next one down in
+        its category as the sidebar lists it (get_all order), else the one above it,
+        so the user stays where they were instead of jumping to whatever chat
+        happens to sit next to it in storage. only when the category is left empty
+        does it fall back to the most recent chat anywhere. None when no chat remains"""
+        deleted = self.data[index]
+        deleted_id = deleted.get("id")
+        ordered = self.get_all()
+        same = [c for c in ordered if c.get("category") == deleted.get("category")]
+        pos = next((i for i, c in enumerate(same) if c.get("id") == deleted_id), None)
+        if pos is not None:
+            if pos + 1 < len(same):
+                return same[pos + 1].get("id")
+            if pos > 0:
+                return same[pos - 1].get("id")
+        return next((c.get("id") for c in ordered if c.get("id") != deleted_id), None)
 
     async def flush_pending_saves(self):
         """write debounced changes now instead of in a moment. used before this
