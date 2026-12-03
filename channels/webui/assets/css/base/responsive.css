@@ -404,6 +404,16 @@
  *  corners; the floor covers a webview that reports no bottom inset.
  *  ========================================================================== */
 @media (max-width: 768px) {
+    /* the shell never scrolls: #messages is its only scroller. in standalone
+       WKWebView a fling at that scroller's boundary chains to the root and
+       rubber-bands the whole viewport, dragging the header and composer with
+       it. keep the bounce off the root; browser tabs stay untouched. this has
+       to be in a stylesheet parsed before the first touch on iOS. */
+    html.pwa,
+    html.pwa body {
+        overscroll-behavior-y: none;
+    }
+
     html.pwa body::before {
         content: '';
         position: fixed;
