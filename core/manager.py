@@ -20,6 +20,9 @@ class Manager:
         self.args = cmdline_args # store commandline args
         self.API = core.api.APIClient(self) # connect later with .connect()
         self.savedata = {}
+        # one timer for reminders, scheduled AI tasks and module jobs. created here so
+        # modules can register their job handlers in on_ready(); started once channels run
+        self.scheduler = core.scheduler.Scheduler(self)
 
         self.channels = {}
         self.channel = None # current active channel. gets dynamically switched around
@@ -365,6 +368,9 @@ class Manager:
         # send all print()'ed logs to the channels as actual log events
         self._drain_log_buffers()
 
+        # scheduled jobs deliver through the channels, so start once they're running
+        self.scheduler.start()
+
         self.started = True
 
         try:
@@ -401,6 +407,12 @@ class Manager:
         self._prevent_double_shutdown = True
 
         self.log("core", "Shutting down..")
+
+        # no new scheduled jobs while modules and channels go away
+        try:
+            await self.scheduler.stop()
+        except Exception as e:
+            self.log_error("Error stopping the scheduler", e)
 
         # shutdown modules
         for module_name, module in self.modules.items():

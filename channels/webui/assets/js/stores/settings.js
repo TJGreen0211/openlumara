@@ -44,9 +44,11 @@ SETTINGS_STORE = {
         const systemData = Alpine.store('system').data;
         const memoryAvailable = systemData?.memory_available;
         const mailAvailable = systemData?.mail_available;
+        const scheduleAvailable = systemData?.schedule_available;
         return Object.entries(this.categories)
             .filter(([cat]) => cat !== 'memories' || memoryAvailable)
             .filter(([cat]) => cat !== 'mail' || mailAvailable)
+            .filter(([cat]) => cat !== 'schedule' || scheduleAvailable)
             .sort(([a, catA], [b, catB]) => (catA.order || 0) - (catB.order || 0));
     },
 

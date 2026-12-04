@@ -260,6 +260,45 @@ class Channel:
             await self.context.chat.messages.add({"role": "assistant", "content": str(message)})
             await self.push_queue.put(({"role": "assistant", "content": str(message)}, username))
 
+    # -- scheduled jobs (core.scheduler) --
+    # channels with chats of their own (the WebUI) override these to put results in
+    # the right chat; the defaults push to the channel's current conversation
+    async def scheduled_message(self, job: dict, text: str):
+        """delivers a scheduled reminder or note to the job's owner"""
+        await self.push({
+            "role": "assistant",
+            "content": text,
+            "_metadata": {"scheduled": {"job_id": job.get("id"), "title": job.get("title")}},
+        }, username=job.get("owner"))
+
+    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list) -> str:
+        """runs a scheduled AI task in the current conversation, without the tools of
+        blocked_modules, and pushes the reply. returns a short status"""
+        chat = self.context.chat
+        if chat.current is None:
+            await chat.new()
+        # an execution gives the run its own tool set, so the blocked modules stay
+        # out of it without touching what the user's own messages can use
+        execution = core.context.ExecutionContext(
+            chat=chat, channel=self, username=job.get("owner"), chat_id=chat.get("id"),
+            messages=chat.messages, blocked_modules=blocked_modules,
+        )
+        token = core.current_execution.set(execution)
+        try:
+            self.tool_loader.reset_for_new_chat()
+            self.tool_loader.restore_chat_tools()
+            reply = await self.send(message)
+        finally:
+            execution.active = False
+            core.current_execution.reset(token)
+        failed = isinstance(reply, dict) and reply.pop("_error", False)
+        if reply:
+            # already in the conversation (send() added it): only deliver it
+            await self.push_queue.put((reply, job.get("owner")))
+        if failed:
+            return f"error: {reply.get('content') or 'the AI run failed'}"
+        return "done"
+
     async def announce(self, message: str, type: str = "info"):
         """
         Convenience helper to announce a message across the channel or push queue.
@@ -345,7 +384,11 @@ class Channel:
 
         # if no files were provided, just return the content unmodified
         if not files:
-            return {"role": "user", "content": message}
+            result = {"role": "user", "content": message}
+            # keep metadata (eg. a scheduled task's marker) on plain text messages too
+            if metadata:
+                result["_metadata"] = dict(metadata)
+            return result
 
         filenames = []
 
@@ -648,7 +691,8 @@ class Channel:
             case "module_intercept":
                 return
             case "error":
-                return {"role": "assistant", "content": processed["content"]}
+                # _error lets callers that need to know (scheduled tasks) tell a failure from a reply
+                return {"role": "assistant", "content": processed["content"], "_error": True}
 
         # request the AI response and add it to context
         response = await self.manager.API.send(processed["context"])
@@ -656,7 +700,7 @@ class Channel:
         # handle any errors
         if isinstance(response, core.api.APIError):
             self.log("api", response)
-            return {"role": "assistant", "content": str(response)}
+            return {"role": "assistant", "content": str(response), "_error": True}
 
         # make a copy of the response message and edit it
         assistant_message = dict(response)

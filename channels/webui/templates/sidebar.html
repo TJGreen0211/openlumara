@@ -77,9 +77,18 @@
                     <template x-if="category === 'general'">
                         {% include 'svg/home.svg' %}
                     </template>
-                    <template x-if="category != 'general'">
+                    <template x-if="category === {{ checkins_category | tojson | forceescape }}">
+                        {% include 'svg/checkins.svg' %}
+                    </template>
+                    <template x-if="category === {{ meetings_category | tojson | forceescape }}">
+                        {% include 'svg/meetings.svg' %}
+                    </template>
+                    <template x-if="category != 'general' && category !== {{ checkins_category | tojson | forceescape }} && category !== {{ meetings_category | tojson | forceescape }}">
                         {% include 'svg/chat.svg' %}
                     </template>
+                    <!-- on the icon, so it doesn't take the name's room -->
+                    <span class="unread-dot unread-badge" x-show="$store.chat.unreadCounts[category]"
+                          :title="$store.chat.unreadCounts[category] + ' unread'"></span>
                 </span>
                 <span class="title" x-text="$store.chat.categoryLabel(category)"></span>
                 <span class="count" x-show="$store.chat.categoryCounts[category]" x-text="$store.chat.categoryCounts[category]"></span>
@@ -216,6 +225,8 @@
                         <div>
                             <template x-if="!renaming">
                                 <div class="title-row">
+                                    <span class="unread-dot" x-show="chat.metadata?.unread && chat.id !== $store.chat.selectedChat"
+                                          title="New result"></span>
                                     <span class="title" x-text="chat.title || 'New chat'"></span>
                                     <template x-if="chat.metadata?.meeting_room">
                                         <span class="chat-mic-badge" title="Meeting room">
@@ -326,7 +337,13 @@
                                                 <template x-if="category === 'general'">
                                                     {% include 'svg/home.svg' %}
                                                 </template>
-                                                <template x-if="category !== 'general'">
+                                                <template x-if="category === {{ checkins_category | tojson | forceescape }}">
+                                                    {% include 'svg/checkins.svg' %}
+                                                </template>
+                                                <template x-if="category === {{ meetings_category | tojson | forceescape }}">
+                                                    {% include 'svg/meetings.svg' %}
+                                                </template>
+                                                <template x-if="category !== 'general' && category !== {{ checkins_category | tojson | forceescape }} && category !== {{ meetings_category | tojson | forceescape }}">
                                                     {% include 'svg/folder.svg' %}
                                                 </template>
                                                 <span x-text="$store.chat.categoryLabel(category)"></span>

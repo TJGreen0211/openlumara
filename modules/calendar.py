@@ -2,7 +2,9 @@ import core
 import datetime
 import os
 import ulid
-import asyncio
+
+REMINDER_HANDLER = "calendar"
+
 
 class Calendar(core.module.Module):
     """Lets your AI manage a calendar for you"""
@@ -47,18 +49,34 @@ class Calendar(core.module.Module):
         # None = the global (shared, non-webui) calendar
         self._events = {}
 
-        # schedule all event notifications, across all owners (user-created
-        # events must not be missed just because they were added while the
-        # module was running under a different user context)
+        # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
+        # survive restarts and show up in Settings > Schedule. events from before that
+        # get one now, across all owners
+        self.manager.scheduler.register(REMINDER_HANDLER, self._reminder_due)
         for owner in self._list_owners():
-            for event in self._owner_storage(owner):
-                if event.get("notify"):
-                    asyncio.create_task(self._schedule_notification(event, owner))
+            storage = self._owner_storage(owner)
+            changed = False
+            for event in storage:
+                if not event.get("notify"):
+                    continue
+                job_id = event.get("reminder_job")
+                if job_id:
+                    if self.manager.scheduler.get(owner, job_id) is None:
+                        # the user deleted the reminder in Settings > Schedule: keep it off
+                        event["notify"] = False
+                        event.pop("reminder_job", None)
+                        changed = True
+                    continue
+                self._arm_reminder(event, owner)
+                changed = True
+            if changed:
+                storage.save()
 
     async def on_user_deleted(self, username):
         """drop the deleted owner's cached event list, so an account recreated
         with the same name starts from its (new) file on disk instead of the
-        deleted user's in-memory events."""
+        deleted user's in-memory events. (their reminder jobs go with the scheduler's
+        own cleanup)"""
         self._events.pop(username, None)
 
     @property
@@ -109,102 +127,81 @@ class Calendar(core.module.Module):
 
         return owners
 
-    async def _schedule_notification(self, event: dict, owner: str = None):
-        """schedules a notification for an event under the event's owner."""
-        if owner is None:
-            owner = event.get("user") or core.current_user.get()
+    # -- reminders --
+    def _event_time(self, event, owner):
+        """an event's start as an aware datetime. event dates are the owner's local
+        wall-clock time, as the AI wrote them"""
+        when = datetime.datetime.fromisoformat(event["date"])
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=core.scheduler.user_timezone(owner))
+        return when
 
-        event_time = datetime.datetime.fromisoformat(event["date"])
-        now = datetime.datetime.now()
+    def _window(self, event):
+        """minutes before the event to remind the user"""
+        try:
+            return max(0, int(event.get("notification_window", self.config.get("notification_window", 30))))
+        except (TypeError, ValueError):
+            return 30
 
-        window_minutes = int(event.get("notification_window", self.config.get("notification_window")))
-        window_seconds = window_minutes * 60
+    def _disarm_reminder(self, event, owner):
+        job_id = event.pop("reminder_job", None)
+        if job_id:
+            self.manager.scheduler.remove(owner, job_id)
 
-        delay = (event_time - now).total_seconds() - window_seconds
-
-        if delay <= 0:
-            # If the event occurred in the past (beyond window), mark it
-            # without spamming (e.g. events left unnotified across a restart)
-            if (now - event_time).total_seconds() > window_seconds:
-                storage = self._owner_storage(owner)
-                index = -1
-                for i, stored in enumerate(storage):
-                    if stored.get("id") == event['id']:
-                        index = i
-                        break
-                if index != -1:
-                    storage[index]["notify"] = False
-                    storage.save()
-                return
-
-            # If the event is happening right now or started recently,
-            # trigger immediately
-            await self._notify_user(event, owner)
+    def _arm_reminder(self, event, owner, chat_id=None):
+        """gives the event a one-off scheduler job at its reminder time, replacing any
+        it had. the caller saves the event. an event already over gets no reminder"""
+        self._disarm_reminder(event, owner)
+        if not event.get("notify") or not self.config.get("notifications", True):
             return
-
         try:
-            loop = asyncio.get_running_loop()
-            # We use a lambda to wrap the async function in a task
-            # because call_later requires a sync callable.
-            loop.call_later(
-                delay,
-                lambda: asyncio.create_task(self._notify_user(event, owner))
-            )
-        except Exception as e:
-            self.log("calendar", f"failed to schedule notification: {core.detail_error(e)}")
+            starts = self._event_time(event, owner)
+        except (KeyError, TypeError, ValueError):
+            return
+        now = core.scheduler.utcnow()
+        if starts <= now - datetime.timedelta(minutes=self._window(event)):
+            # long over (eg. the server was off): don't remind about the past
+            event["notify"] = False
+            return
+        # due now (added inside its window): remind straight away
+        remind_at = max(starts - datetime.timedelta(minutes=self._window(event)),
+                        now + datetime.timedelta(seconds=1))
+        try:
+            job = self.manager.scheduler.add(
+                owner, "handler", "", {"type": "once", "at": remind_at.isoformat()},
+                title=f"Calendar: {event['title']}", handler=REMINDER_HANDLER,
+                channel=event.get("notify_channel") or self.config.get("notification_channel"),
+                chat_id=chat_id, data={"event_id": event["id"]})
+        except core.scheduler.ScheduleError as e:
+            self.log("calendar", f"couldn't schedule the reminder for {event.get('id')}: {e}")
+            return
+        event["reminder_job"] = job["id"]
 
-    async def _notify_user(self, event: dict, owner: str = None):
-        if not event.get("notify"):
-            return False
-
-        # resolve the event's owner: explicit arg > event field > caller context
-        if owner is None:
-            owner = event.get("user") or core.current_user.get()
-
+    async def _reminder_due(self, job):
+        """the scheduler's handler for a calendar reminder (runs as the job's owner)"""
+        owner = job.get("owner") or None
         storage = self._owner_storage(owner)
+        event = next((e for e in storage if e.get("id") == job["data"].get("event_id")), None)
+        if event is None or not event.get("notify"):
+            return "skipped: the event was removed or its reminder turned off"
 
-        # run under the owner's context so the notification is delivered to
-        # (and persisted into) the owner's chat. reset in finally so the
-        # contextvar never leaks into the event loop
-        token = core.current_user.set(owner)
-        try:
-            channel_name = event.get("notify_channel")
-            if not channel_name:
-                channel_name = self.config.get("notification_channel")
+        starts = self._event_time(event, owner)
+        now = core.scheduler.utcnow()
+        event["notify"] = False
+        event.pop("reminder_job", None)
+        storage.save()
+        if starts <= now - datetime.timedelta(minutes=self._window(event)):
+            return "skipped: the event was already over"
 
-            channel = self.manager.channels.get(channel_name) or self.channel
-
-            if channel:
-                event_time = datetime.datetime.fromisoformat(event["date"])
-                now = datetime.datetime.now()
-                diff_seconds = (event_time - now).total_seconds()
-                minutes_left = int(diff_seconds / 60)
-
-                if minutes_left <= 0:
-                    notify_window_str = "now!"
-                elif minutes_left == 1:
-                    notify_window_str = "in 1 minute"
-                else:
-                    notify_window_str = f"in {minutes_left} minutes"
-
-                message = f"🔔 **Calendar**: {event['title']} is starting {notify_window_str}"
-                # channel.push() already persists the message into
-                # context.chat.messages, so no separate add is needed
-                await channel.push(message)
-
-            # disable notification (write it back to the owner's storage),
-            # even when the target channel isn't available, so we don't
-            # re-notify on the next restart
-            index = -1
-            for i, stored in enumerate(storage):
-                if stored.get("id") == event['id']:
-                    index = i
-                    break
-            if index != -1:
-                storage[index]["notify"] = False
-                storage.save()
-        finally:
-            core.current_user.reset(token)
+        minutes_left = int((starts - now).total_seconds() // 60)
+        if minutes_left <= 0:
+            when = "now!"
+        elif minutes_left == 1:
+            when = "in 1 minute"
+        else:
+            when = f"in {minutes_left} minutes"
+        await self.manager.scheduler.deliver(owner, job, f"🔔 **Calendar**: {event['title']} is starting {when}")
+        return "done"
 
     async def _get_events_in_range(self):
         # display appointments between certain range
@@ -270,11 +267,13 @@ class Calendar(core.module.Module):
             "notify_channel": notify_channel or self.config.get("notification_channel")
         }
 
+        if should_notify:
+            # the reminder comes back to the chat the event was made in
+            _, chat_id = core.scheduler.asked_from(self.channel)
+            self._arm_reminder(event, event["user"], chat_id=chat_id)
+
         self.events.append(event)
         self.events.save()
-
-        if should_notify:
-            await self._schedule_notification(event)
 
         return self.result(f"appointment added with ID {event['id']}")
 
@@ -285,27 +284,36 @@ class Calendar(core.module.Module):
 
         event = self.events[index]
         event_date = datetime.datetime.fromisoformat(event['date'])
+        # `is None`, not `or`: midnight (hour 0) and minute 0 are real values
         new_date_iso = datetime.datetime.isoformat(
             datetime.datetime(
-                year=year or event_date.year,
-                month=month or event_date.month,
-                day=day or event_date.day,
-                hour=hour or event_date.hour,
-                minute=minute or event_date.minute
+                year=event_date.year if year is None else year,
+                month=event_date.month if month is None else month,
+                day=event_date.day if day is None else day,
+                hour=event_date.hour if hour is None else hour,
+                minute=event_date.minute if minute is None else minute
             )
         )
 
-        self.events[index]["title"] = title or event['title']
-        self.events[index]["date"] = new_date_iso
-        self.events[index]["notify"] = should_notify or event['notify']
-        self.events[index]["notify_channel"] = notify_channel or event['notify_channel']
+        event["title"] = title or event['title']
+        event["date"] = new_date_iso
+        if should_notify is not None:
+            event["notify"] = should_notify
+        event["notify_channel"] = notify_channel or event.get('notify_channel')
         # backfill the owner for legacy events (created before the field
         # existed), using the user doing the edit, who owns this calendar
-        self.events[index].setdefault("user", core.current_user.get())
-        self.events.save()
+        event.setdefault("user", core.current_user.get())
 
-        if should_notify:
-            await self._schedule_notification(event)
+        # re-time the reminder (or drop it), keeping the chat it goes to
+        owner = core.current_user.get()
+        old_job = self.manager.scheduler.get(owner, event.get("reminder_job") or "")
+        _, asked_in = core.scheduler.asked_from(self.channel)
+        chat_id = (old_job or {}).get("chat_id") or asked_in
+        if event.get("notify"):
+            self._arm_reminder(event, owner, chat_id=chat_id)
+        else:
+            self._disarm_reminder(event, owner)
+        self.events.save()
 
         return self.result(f"event {event['id']} edited")
 
@@ -314,7 +322,8 @@ class Calendar(core.module.Module):
         if index < 0:
             return self.result("Error: Event with that ID does not exist", success=False)
 
-        self.events.pop(index)
+        event = self.events.pop(index)
+        self._disarm_reminder(event, core.current_user.get())
         self.events.save()
         return self.result(f"event {id} deleted")
 

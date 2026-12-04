@@ -5,6 +5,10 @@ import datetime
 import os
 import asyncio
 
+# meeting mode (WebUI) files its chats here. js/stores/meets.js MEETINGS_CATEGORY is the same name
+MEETINGS_CATEGORY = "Meetings"
+
+
 class Chat:
     def __init__(self, channel, username=None):
         self.path = os.path.join("chats", channel.name)
@@ -347,6 +351,24 @@ class Chat:
         # start a system prompt warmup so that the response is instant (if the user types slowly... lol)
         #await self.channel.manager.API.start_prompt_warmup(notify=core.debug)
 
+        return new_id
+
+    async def create(self, category: str = "general", title: str = "New chat", metadata=None):
+        """create a chat without switching to it, for background work (eg. a scheduled
+        task's chat). new() also makes the chat current, which moves the user's view"""
+        now = datetime.datetime.utcnow().isoformat()
+        new_id = str(ulid.ULID())[-8:]
+        self.data.append({
+            "id": new_id,
+            "title": title,
+            "category": category,
+            "tags": [],
+            "token_usage": 0,
+            "metadata": dict(metadata or {}),
+            "created": now,
+            "updated": now
+        })
+        self.data.save()
         return new_id
 
     async def clear(self):
@@ -753,8 +775,11 @@ class Chat:
         for chat in self.data:
             if chat.get("category") not in collected_categories:
                 collected_categories.append(chat.get("category"))
-        # 'general' is the default bucket - always pin it to the top
-        if "general" in collected_categories:
-            collected_categories.remove("general")
-            collected_categories.insert(0, "general")
+        # pinned to the top, in this order: 'general' (the default bucket), Check-ins
+        # (the assistant's own work), then Meetings. each only while it has chats
+        checkins = getattr(getattr(core, "scheduler", None), "CHECKINS_CATEGORY", "Check-ins")
+        for pinned in reversed(("general", checkins, MEETINGS_CATEGORY)):
+            if pinned in collected_categories:
+                collected_categories.remove(pinned)
+                collected_categories.insert(0, pinned)
         return collected_categories

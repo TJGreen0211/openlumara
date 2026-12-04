@@ -74,6 +74,7 @@ _core.api.APIClient = lambda manager: types.SimpleNamespace()
 sys.modules["core.api"] = _core.api
 
 webui_mod = _load("ol_webui_concurrent_under_test", "channels/webui.py")
+_core.scheduler = types.SimpleNamespace(CHECKINS_CATEGORY="Check-ins")
 
 
 class TestContext(_core.context.Context):
@@ -155,6 +156,10 @@ class FakeChannel:
     async def send_stream(self, message, files=None, commands_authorized=False, cancel_token=None):
         # runs resolve this through their execution context, not the view
         self.seen_tools.append(list(self.tool_loader.active_names))
+        if message == "FAIL":
+            # what the api does when it can't answer (eg. no connection set up)
+            yield {"type": "token", "content": {"type": "error", "content": "no API"}}
+            return
         await self.context.chat.messages.add({"role": "assistant", "content": f"reply:{message}"})
         yield {"type": "token", "content": {"type": "user_message", "content": message, "index": 0}}
         yield {"type": "token", "content": {"type": "content", "content": "reply"}}
@@ -232,6 +237,22 @@ class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self._wait(lambda: not self.manager.runs))
         self.assertEqual(len(self._events("run_cancelled")), 1)
         self.assertEqual(len(self._events("stream_complete")), 1)
+
+    async def test_a_failed_run_reports_its_error_to_on_done(self):
+        # scheduled tasks record this as the job's last status
+        done = []
+        await self.manager.start_stream(self.channel, self.chat_a, "FAIL", ws_username="u",
+                                        run_id="run-f", on_done=done.append)
+        self.assertTrue(await self._wait(lambda: len(done) == 1))
+        self.assertEqual(done[0]["error"], "no API")
+
+        await self.manager.start_stream(self.channel, self.chat_b, "OK", ws_username="u",
+                                        run_id="run-ok", on_done=done.append)
+        self.assertTrue(await self._wait(lambda: len(self._events("run_started")) == 2))
+        self.channel.gates["OK"].set()
+        self.assertTrue(await self._wait(lambda: len(done) == 2))
+        self.assertNotIn("error", done[1])
+        self.assertEqual(done[1]["final_status"], "done")
 
     async def test_run_tools_are_initialized_under_execution_scope(self):
         self.channel.tool_loader.view_tools = ["view"]
@@ -389,6 +410,115 @@ class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e.get("error") == "Duplicate run_id" for e in self._events("error")))
         self.channel.gates["A"].set()
         await self._wait(lambda: not self.manager.runs)
+
+
+class _WelcomeState(dict):
+    saves = 0
+
+    def save(self):
+        self.saves += 1
+
+
+class CheckinsWelcomeTest(unittest.IsolatedAsyncioTestCase):
+    """the Check-ins welcome chat (Webui.checkins_welcome): made once, stays gone once
+    the user deletes it or turns it off, and comes back when turned on again"""
+
+    async def asyncSetUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_webui_welcome_")
+        self.channel = FakeChannel()
+        self.uctx = await self.channel._get_user_context("u")
+        self.state = _WelcomeState()
+        self.module = types.SimpleNamespace(
+            config={"checkins_welcome": True}, _welcome_text=lambda: "Here's what I can do.")
+        self.broadcasts = []
+        self.cancelled = []
+
+        async def broadcast(message, username=None, admins_only=False):
+            self.broadcasts.append((username, message))
+
+        async def cancel_chat_runs(username, chat_id):
+            self.cancelled.append((username, chat_id))
+
+        # Webui's welcome methods on a stand-in for the channel
+        self.webui = types.SimpleNamespace(
+            manager=types.SimpleNamespace(
+                modules={"scheduler": self.module},
+                scheduler=types.SimpleNamespace(welcome_state=lambda owner: self.state)),
+            websocket_manager=types.SimpleNamespace(broadcast=broadcast, cancel_chat_runs=cancel_chat_runs))
+        self.webui._welcome_available = lambda: webui_mod.Webui._welcome_available(self.webui)
+
+    async def asyncTearDown(self):
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    async def _ensure(self, enable=None):
+        return await webui_mod.Webui.checkins_welcome(self.webui, "u", self.uctx, enable)
+
+    def _view(self):
+        return webui_mod.Webui.welcome_view(self.webui, "u", self.uctx)
+
+    async def test_made_once_in_check_ins_and_marked_unread(self):
+        self.assertTrue(await self._ensure())
+        chat_id = self.state["chat_id"]
+        chat = self.uctx.chat.data[self.uctx.chat._find_index(chat_id)]
+        self.assertEqual(chat["category"], "Check-ins")
+        self.assertTrue(chat["metadata"]["unread"])
+        messages = await self.uctx.chat.get_messages(chat_id)
+        self.assertEqual([m["content"] for m in await messages.get()], ["Here's what I can do."])
+        self.assertIn(("u", {"type": "chat_metadata_updated", "id": chat_id, "created": True}), self.broadcasts)
+        self.assertIn("Check-ins", self.uctx.chat.get_categories())
+
+        self.assertFalse(await self._ensure())
+        self.assertEqual(len(self.uctx.chat.data), 2)  # the user's first chat and the welcome
+        self.assertEqual(self._view(), {"available": True, "enabled": True, "chat_id": chat_id})
+
+    async def test_check_ins_then_meetings_are_pinned_under_general(self):
+        await self.uctx.chat.create(category="Work")
+        await self.uctx.chat.create(category="Meetings")
+        await self.uctx.chat.create(category="Archive")
+        await self._ensure()
+        self.assertEqual(self.uctx.chat.get_categories(), ["general", "Check-ins", "Meetings", "Work", "Archive"])
+
+    async def test_meetings_only_shows_while_it_has_chats(self):
+        self.assertNotIn("Meetings", self.uctx.chat.get_categories())
+        first = await self.uctx.chat.create(category="Meetings")
+        second = await self.uctx.chat.create(category="Meetings")
+        self.assertIn("Meetings", self.uctx.chat.get_categories())
+        # moving every meeting somewhere else takes the category away
+        await self.uctx.chat.set("category", "Work", index=self.uctx.chat._find_index(first))
+        self.assertIn("Meetings", self.uctx.chat.get_categories())
+        await self.uctx.chat.set("category", "general", index=self.uctx.chat._find_index(second))
+        self.assertEqual(self.uctx.chat.get_categories(), ["general", "Work"])
+
+    async def test_a_deleted_welcome_stays_gone(self):
+        await self._ensure()
+        await self.uctx.chat.delete(self.state["chat_id"])
+        self.assertFalse(await self._ensure())
+        self.assertFalse(await self._ensure())
+        self.assertTrue(self.state["dismissed"])
+        self.assertNotIn("Check-ins", self.uctx.chat.get_categories())
+        self.assertEqual(self._view(), {"available": True, "enabled": False, "chat_id": None})
+
+    async def test_the_switch_deletes_it_and_brings_it_back(self):
+        await self._ensure()
+        chat_id = self.state["chat_id"]
+        self.assertFalse(await self._ensure(enable=False))
+        self.assertIsNone(self.uctx.chat._find_index(chat_id))
+        self.assertEqual(self.cancelled, [("u", chat_id)])
+        self.assertFalse(await self._ensure())
+
+        self.assertTrue(await self._ensure(enable=True))
+        self.assertIsNotNone(self.uctx.chat._find_index(self.state["chat_id"]))
+        self.assertFalse(self.state["dismissed"])
+
+    async def test_not_made_when_the_admin_turned_it_off(self):
+        self.module.config["checkins_welcome"] = False
+        self.assertFalse(await self._ensure())
+        self.assertNotIn("Check-ins", self.uctx.chat.get_categories())
+        self.assertFalse(self._view()["available"])
+        # and not when the scheduler module is off
+        self.module.config["checkins_welcome"] = True
+        self.webui.manager.modules = {}
+        self.assertFalse(await self._ensure())
 
 
 if __name__ == "__main__":

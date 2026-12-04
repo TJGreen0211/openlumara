@@ -107,6 +107,45 @@ Known gaps, highest priority first:
   foreign origin could otherwise drive the agent. Covered by `tests/test_ws_origin_guard.py`.
 - `openlumara_docs/dev_docs/channels/webui_frontend.md` documents the old pre-rewrite
   frontend; trust the code.
+- Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
+
+## Scheduled jobs
+
+- The engine is core: `core/scheduler.py`, `manager.scheduler`, started after channels.
+  `modules/scheduler.py` is only the AI tools and settings. Jobs live in
+  `data/{owner}/scheduled_jobs.json` (owner None = global `data/`). Old `schedule.json`
+  files from the previous scheduler are ignored.
+- Kinds: `reminder` (text delivered as is, no AI), `task` (an AI run), `handler` (a
+  registered Python callback, `scheduler.register(name, fn)`, for features like Check-ins).
+  Times are the owner's timezone; missed repeating runs only run within
+  `missed_run_grace_minutes`, missed one-offs always run.
+- WebUI delivery: one-offs answer in the chat they were asked in; repeating jobs get
+  their own chat in the "Check-ins" category (`core.scheduler.CHECKINS_CATEGORY`,
+  `metadata.scheduled_job`). Tasks go through `start_stream`, so they are normal per-chat
+  runs. Results set `metadata.unread`; opening the chat clears it. Settings > Schedule and
+  the strip on a job's chat use `/api/schedule`.
+- Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
+  (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
+  `modules/scheduler.py` `_welcome_text()` based on the enabled modules. State is
+  `data/{owner}/checkins.json`; deleting the chat or the Settings > Schedule switch
+  dismisses it for good (until switched back on). Categories only exist while they have
+  chats, so a new repeating job brings Check-ins back without the welcome. Admins can
+  turn it off for everyone with the scheduler module's `checkins_welcome` setting.
+- The sidebar pins General, then Check-ins, then Meetings (`Chat.get_categories`;
+  `core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in `js/stores/meets.js`).
+  Check-ins and Meetings have their own icons from the design canvas
+  (`templates/svg/checkins.svg`, `meetings.svg`) in the sidebar and move-to-category menu.
+  Meetings has no welcome chat: it shows only while it has chats. A meeting that fails to
+  start deletes the empty chat it made (`meets.js` `_madeChatId`), and moving the last chat
+  out of the category you're viewing follows the chat to its new category.
+- Unattended task runs can't load the modules in the scheduler's `blocked_modules`
+  (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry`).
+- Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
+  `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
+  one, and an event whose job was deleted in Settings > Schedule has its reminder turned off.
+- A task's `last_status` is `error: ...` when the AI run fails (WebUI: the run entry's
+  `error`; other channels: `send()` replies flagged `_error`).
+- Stored times are always UTC (`_parse_time`): jobs are ordered by their `next_run` text.
 
 ## Tests
 

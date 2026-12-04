@@ -29,8 +29,11 @@ class ExecutionContext:
     """Per-run state that temporarily overrides the channel's view state."""
 
     def __init__(self, chat=None, channel=None, username=None, sid=None, run_id=None,
-                 chat_id=None, messages=None, cancel_token=None):
+                 chat_id=None, messages=None, cancel_token=None, blocked_modules=None):
         self.run_id = run_id
+        # modules whose tools this run can't load or call (eg. shells in a scheduled
+        # run nobody is watching)
+        self.blocked_modules = {str(m).lower() for m in (blocked_modules or [])}
         self.username = username
         self.sid = sid
         self.chat = chat

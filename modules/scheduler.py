@@ -1,867 +1,203 @@
-import datetime
-import asyncio
-import os
 import core
-import ulid
-import re
 
 
 class Scheduler(core.module.Module):
-    """Lets your AI perform actions on your behalf at specified times! Supports recurring actions."""
+    """Lets your AI remind you of things and do tasks for you at set times, once or on repeat. One-off reminders \
+and tasks come back to the chat you asked in; repeating ones get a chat of their own under Check-ins. Times are in \
+your own timezone. You can see, pause and delete your jobs in Settings > Schedule."""
 
     settings = {
-        "notification_channel": {
-            "type": "select",
-            "default": "webui",
-            "description": "Which channel to send notifications to by default",
-            "options": {name: f"Send notifications via {name}" for name in core.channel.get_available_channels()}
+        "checkins_welcome": {
+            "default": True,
+            "description": "Give each user a chat in Check-ins that walks them through what the assistant can do "
+                           "on its own. Users can delete it or turn it off in Settings > Schedule."
         },
         "insert_system_prompt": {
-            "description": "Whether to insert a list of all currently scheduled jobs in the system prompt. This will make your AI aware of upcoming scheduled jobs at all times!",
-            "default": True
+            "default": True,
+            "description": "Tell the AI about the user's scheduled jobs, so it can mention and manage them "
+                           "without looking them up first."
         },
-        "prompt_strategy": {
-            "type": "select",
-            "default": "system prompt + instruction",
-            "options": {
-                "system prompt + instruction": "Sends the system prompt and the scheduled instruction, without chat history. Token-efficient, but may induce prompt reprocessing due to context switching.",
-                "full context": "Sends the entire context window + the scheduled instruction. This makes many API's use the prompt cache to prevent reprocessing, but it will also send your entire history along with the scheduled instructions, which is a lot of tokens.",
-                "instruction only": "The most token-efficient option. sends only the scheduled instruction. Drastically reduces token use and cost, but may induce prompt reprocessing due to context switching."
-            }
+        "allow_recurring_jobs": {
+            "default": True,
+            "description": "Let the AI set up repeating reminders and tasks."
         },
-        "allow_recurring_jobs": True
+        "max_jobs_per_user": {
+            "type": "number",
+            "default": 50,
+            "min": 1,
+            "max": 500,
+            "step": 1,
+            "description": "The most scheduled jobs one user can have."
+        },
+        "missed_run_grace_minutes": {
+            "type": "number",
+            "default": core.scheduler.DEFAULT_GRACE_MINUTES,
+            "min": 0,
+            "max": 1440,
+            "step": 15,
+            "description": "If the server was off when a repeating job was due, it still runs when the server "
+                           "comes back within this many minutes. After that it waits for its next time. One-off "
+                           "jobs always run, late if need be."
+        },
+        "blocked_modules": {
+            "type": "list",
+            "default": list(core.scheduler.DEFAULT_BLOCKED_MODULES),
+            "description": "Modules whose tools scheduled tasks can't use. Nobody is watching those runs, so an "
+                           "email or web page the AI reads could try to talk it into running commands or "
+                           "changing files."
+        },
     }
 
-    async def on_ready(self, *args, **kwargs):
-        """Initialize storage, start dispatcher, and schedule existing jobs."""
-        # per-owner schedule storage lists, keyed by username.
-        # None = the global (shared, non-webui) schedule
-        self._schedules = {}
-
-        # Event used to signal the dispatcher that the schedule has changed
-        self._reschedule_event = asyncio.Event()
-
-        # The single dispatcher task
-        self._dispatcher_task = asyncio.create_task(self._dispatcher_loop())
-
-    async def on_user_deleted(self, username):
-        """drop the deleted owner's cached job list, so an account recreated
-        with the same name starts from its (new) file on disk instead of the
-        deleted user's in-memory jobs."""
-        self._schedules.pop(username, None)
-
     @property
-    def schedule(self):
-        """Schedule for the current user (core.current_user), or the global
-        schedule when no user context is active. lazily creates the
-        per-owner storage list on first access."""
-        return self._owner_storage(core.current_user.get())
+    def _engine(self):
+        return self.manager.scheduler
 
-    def _owner_storage(self, owner):
-        """Get (or lazily create) the schedule storage list for a given owner.
-        owner may be None, which means the global shared schedule."""
-        if owner not in self._schedules:
-            # pin the path with an explicit contextvar token, so a stray
-            # user context in the calling task can't misdirect it
-            token = core.current_user.set(owner)
-            try:
-                path = core.get_data_path()
-            finally:
-                core.current_user.reset(token)
-            self._schedules[owner] = core.storage.StorageList(
-                "schedule", type="json", path=path
-            )
-        return self._schedules[owner]
+    def _owner(self):
+        return core.current_user.get() or None
 
-    def _list_owners(self):
-        """List all schedule owners: None (global) plus any user data dir that
-        contains a schedule file or a user config file."""
-        owners = [None]
+    def _view(self, job):
+        return core.scheduler.job_view(job, core.scheduler.user_timezone(self._owner()))
 
-        # resolve the global data root independent of any active user context
-        token = core.current_user.set(None)
-        try:
-            base = core.get_data_path()
-            entries = os.listdir(base)
-        except Exception:
-            return owners
-        finally:
-            core.current_user.reset(token)
-
-        for entry in entries:
-            path = os.path.join(base, entry)
-            if not os.path.isdir(path):
-                continue
-            if (os.path.exists(os.path.join(path, "schedule.json"))
-                    or os.path.exists(os.path.join(path, "config.json"))):
-                owners.append(entry)
-
-        return owners
-
-    async def on_shutdown(self, *args, **kwargs):
-        """Clean up the dispatcher task on module shutdown or reload."""
-        if hasattr(self, '_dispatcher_task') and self._dispatcher_task:
-            self._dispatcher_task.cancel()
-            try:
-                await self._dispatcher_task
-            except asyncio.CancelledError:
-                pass
-
-    on_unload = on_shutdown
-
-    # ---------------------------------------------------------
-    # Dispatcher (Single Task Architecture)
-    # ---------------------------------------------------------
-
-    async def _dispatcher_loop(self):
-        """Single loop that sleeps until the next job is due, then executes it."""
-        while True:
-            try:
-                next_job, owner, delay = self._get_next_due_job()
-
-                if next_job is None:
-                    # No jobs scheduled; wait for a signal that the schedule changed
-                    self._reschedule_event.clear()
-                    await self._reschedule_event.wait()
-                    self._reschedule_event.clear()
-                    continue
-
-                schedule = self._owner_storage(owner)
-
-                if delay <= 0:
-                    # Job is overdue — handle it
-                    job_id = next_job.get("id")
-                    idx = self._get_index(job_id, storage=schedule)
-                    if idx == -1:
-                        continue
-
-                    job = schedule[idx]
-
-                    # run under the job owner's context (never assumed to persist)
-                    token = core.current_user.set(job.get("user") or owner)
-                    try:
-                        if job.get("recurring"):
-                            # Advance recurring job to future without executing missed instances
-                            self._advance_recurring_to_future(job)
-                            self.log("scheduler", f"advanced missed recurring job {job_id} to next future time")
-                        else:
-                            # Overdue one-time job: execute immediately
-                            await self._job_wrapper(job)
-                    finally:
-                        core.current_user.reset(token)
-                    continue
-
-                # Wait until the job is due or until the schedule changes
-                self._reschedule_event.clear()
-                try:
-                    await asyncio.wait_for(
-                        self._reschedule_event.wait(),
-                        timeout=delay
-                    )
-                    # Event was set — schedule changed, restart loop
-                    self._reschedule_event.clear()
-                    continue
-                except asyncio.TimeoutError:
-                    # Timer expired — time to execute the job
-                    pass
-
-                # Re-fetch job from storage (might have been edited/removed)
-                job_id = next_job.get("id")
-                idx = self._get_index(job_id, storage=schedule)
-                if idx == -1:
-                    continue
-
-                job = schedule[idx]
-                # run under the job owner's context (never assumed to persist)
-                token = core.current_user.set(job.get("user") or owner)
-                try:
-                    await self._job_wrapper(job)
-                finally:
-                    core.current_user.reset(token)
-
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                self.log_error("[SCHEDULER] error in dispatcher loop", e)
-                # Brief sleep to avoid tight error loops
-                await asyncio.sleep(5)
-
-    def _get_next_due_job(self):
-        """
-        Returns (job_dict, owner, delay_seconds) for the job with the earliest
-        trigger_time across all owners (None = global).
-        Returns (None, None, None) if no jobs are scheduled.
-        """
-        now = datetime.datetime.now()
-        earliest_job = None
-        earliest_owner = None
-        earliest_delay = None
-
-        for owner in self._list_owners():
-            for job in self._owner_storage(owner):
-                try:
-                    trigger_time = datetime.datetime.fromisoformat(job.get("trigger_time", ""))
-                except (ValueError, TypeError):
-                    continue
-
-                delay = (trigger_time - now).total_seconds()
-
-                if earliest_delay is None or delay < earliest_delay:
-                    earliest_delay = delay
-                    earliest_job = job
-                    earliest_owner = owner
-
-        return earliest_job, earliest_owner, earliest_delay
-
-    def _signal_reschedule(self):
-        """Signal the dispatcher to re-evaluate the schedule."""
-        self._reschedule_event.set()
-
-    # ---------------------------------------------------------
-    # Job Execution
-    # ---------------------------------------------------------
-
-    async def _job_wrapper(self, job: dict) -> None:
-        """Executes the job and handles cleanup or recurrence."""
-        job_id = job.get("id")
-        if not job_id:
-            return
-
-        try:
-            await self._execute_job(job)
-
-            # Check if the job still exists in storage (might have been removed during execution)
-            idx = self._get_index(job_id)
-            if idx == -1:
-                return
-
-            if job.get("recurring"):
-                # Refresh job data from storage to catch any edits made during execution
-                idx = self._get_index(job_id)
-                if idx >= 0:
-                    current_job = self.schedule[idx]
-                    self._reschedule_recurring_job(current_job)
-            else:
-                # One-time job: remove from storage
-                self._remove_job_from_storage(job_id)
-
-        except Exception as e:
-            self.log_error(f"[SCHEDULER] error executing job {job_id}", e)
-
-    def _reschedule_recurring_job(self, job: dict) -> None:
-        """Updates a recurring job's trigger_time to the next future occurrence."""
-        recur = job.get("recurs_in", {})
-
-        # Calculate next time based on the current trigger_time (not now)
-        # This preserves cadence
-        try:
-            current_trigger = datetime.datetime.fromisoformat(job.get("trigger_time", ""))
-        except (ValueError, TypeError):
-            current_trigger = datetime.datetime.now()
-
-        next_time = self._calculate_next_from(current_trigger, recur)
-
-        if next_time is None:
-            self.log("scheduler", f"could not reschedule recurring job {job.get('id')}: invalid interval")
-            return
-
-        # If next_time is still in the past, advance until it's in the future
-        now = datetime.datetime.now()
-        max_iterations = 10000
-        iteration = 0
-        while next_time <= now and iteration < max_iterations:
-            next_time = self._calculate_next_from(next_time, recur)
-            if next_time is None:
-                self.log("scheduler", f"could not reschedule recurring job {job.get('id')}: invalid interval")
-                return
-            iteration += 1
-
-        if next_time <= now:
-            self.log("scheduler", f"could not advance job {job.get('id')} to future after {max_iterations} iterations")
-            return
-
-        # Update the trigger time in storage
-        idx = self._get_index(job.get("id"))
-        if idx >= 0:
-            self.schedule[idx]["trigger_time"] = next_time.isoformat()
-            self.schedule.save()
-
-        # Signal dispatcher to pick up the new time
-        self._signal_reschedule()
-
-    def _advance_recurring_to_future(self, job: dict) -> None:
-        """Advance a recurring job's trigger_time until it's in the future (without executing)."""
-        recur = job.get("recurs_in", {})
-
-        try:
-            current_trigger = datetime.datetime.fromisoformat(job.get("trigger_time", ""))
-        except (ValueError, TypeError):
-            current_trigger = datetime.datetime.now()
-
-        now = datetime.datetime.now()
-        next_time = current_trigger
-        max_iterations = 10000
-        iteration = 0
-
-        while next_time <= now and iteration < max_iterations:
-            candidate = self._calculate_next_from(next_time, recur)
-            if candidate is None:
-                self.log("scheduler", f"could not advance job {job.get('id')}: invalid interval")
-                return
-            next_time = candidate
-            iteration += 1
-
-        if next_time <= now:
-            self.log("scheduler", f"could not advance job {job.get('id')} to future after {max_iterations} iterations")
-            return
-
-        # Update in storage
-        idx = self._get_index(job.get("id"))
-        if idx >= 0:
-            self.schedule[idx]["trigger_time"] = next_time.isoformat()
-            self.schedule.save()
-
-        # Signal dispatcher
-        self._signal_reschedule()
-
-    def _remove_job_from_storage(self, job_id: str) -> None:
-        """Removes a job from storage list."""
-        idx = self._get_index(job_id)
-        if idx >= 0:
-            self.schedule.pop(idx)
-            self.schedule.save()
-        self._signal_reschedule()
-
-    # ---------------------------------------------------------
-    # Execution
-    # ---------------------------------------------------------
-
-    async def _execute_job(self, job: dict) -> None:
-        """Performs the actual action of the job using a private context copy."""
-        job_id = job.get("id")
-
-        # Determine the target channel for this job
-        channel_name = (job.get("channel") or "").lower().strip()
-        job_channel = self.manager.channels.get(channel_name)
-        if job_channel is None and self.channel:
-            job_channel = self.channel
-
-        if job_channel is None:
-            self.log("scheduler", f"error executing job {job_id}: no channel available")
-            return
-
-        if not hasattr(job_channel, 'context') or job_channel.context is None:
-            self.log("scheduler", f"error executing job {job_id}: channel has no valid context")
-            return
-
-        # resolve the execution context: jobs with an owner run under that owner's
-        # context (per-user data/config) on channels that support per-user contexts.
-        # the owner's contextvar was set by the dispatcher before we got here
-        job_context = job_channel.context
-        owner = core.current_user.get()
-        if owner and hasattr(job_channel, "_get_user_context"):
-            try:
-                job_context = await job_channel._get_user_context(owner)
-            except Exception:
-                job_context = job_channel.context
-
-        # Filter out scheduler tools to prevent circular scheduling
-        tools = [
-            t for t in self.manager.tools
-            if not t.get("function", {}).get("name", "").startswith("scheduler_")
+    def _welcome_text(self) -> str:
+        """the Check-ins welcome chat's message: what this server's assistant can do on a
+        schedule, from the modules that are actually turned on"""
+        modules = self.manager.modules
+        repeating = self.config.get("allow_recurring_jobs", True)
+        lines = [
+            "**Check-ins** is where I keep the things I do for you on my own. Here's what I can do:",
+            "",
+            "**Remind you.** Just ask, in any chat:",
+            '- "Remind me to call the dentist at 3pm."',
         ]
+        if repeating:
+            lines.append('- "Every weekday at 9:00, remind me to post my standup."')
+        lines += ["", "**Do things at set times and report back.** I carry them out with my tools while you're "
+                      "away, then leave you the results:"]
+        examples = []
+        if "mail" in modules:
+            examples.append(("Every weekday at 7:30", "Tomorrow at 7:30", "check my email and tell me what's urgent."))
+        if "calendar" in modules:
+            examples.append(("Every morning at 8", "Tomorrow at 8", "tell me what my day looks like."))
+        if "web_search" in modules:
+            examples.append(("Every Monday at 9", "On Monday at 9",
+                             "find this week's news about electric cars and summarise it."))
+        if not examples:
+            examples.append(("Every Friday at 5pm", "On Friday at 5pm", "help me plan next week."))
+        lines += [f'- "{again if repeating else once}, {what}"' for again, once, what in examples]
+        if "calendar" in modules:
+            window = core.config.get("modules", "settings", "calendar", "notification_window", default=30)
+            lines += ["", f'**Keep your calendar.** "Add lunch with Sam on Friday at 12:30" and I\'ll remind you '
+                          f"{window} minutes before."]
+        lines += [
+            "",
+            "**Where things show up.** One-off reminders and tasks come back to the chat you asked in. "
+            + ("Each repeating job gets a chat of its own here in Check-ins. " if repeating else "")
+            + "A dot in the sidebar marks anything new.",
+            "",
+            "**Changing them.** Settings > Schedule lists everything, with Pause, Run now and Delete. Or just ask "
+            'me: "what have I got scheduled?", "stop the inbox check".',
+            "",
+            "Want to try? Reply here with something you'd like me to do for you.",
+            "",
+            "_Don't need this? Delete this chat, or turn it off in Settings > Schedule. Anything you schedule "
+            "later still shows up in Check-ins._",
+        ]
+        return "\n".join(lines)
 
-        action = job.get("action")
-        instr_str = f"""
-[AUTOMATED SYSTEM INSTRUCTION]
-Please follow these instructions:
+    # -- AI tools --
+    async def add_job(self, action: str, kind: str = "task", title: str = "", in_duration: str = "",
+                      at_time: str = "", on_date: str = "", days: str = "", repeat: bool = False):
+        """Schedules a reminder or a task for the user. A 'reminder' shows the user `action` word for word at \
+the time, with no AI involved: use it for "remind me to...". A 'task' has you carry out `action` at the time, with \
+your tools, and report back: use it for things like "every morning, check my email and tell me what's urgent". Give \
+either in_duration or at_time. Times are the user's local time. One-off results arrive in this chat; repeating jobs \
+get a chat of their own.
 
-{action}
-Use tools if needed. For simple reminders, do not use tools.
-        """.strip()
-
-        instr_role = "developer" if job_channel.manager.API.supports_developer_role else "user"
-        instruction_message = {
-            "role": instr_role,
-            "content": instr_str
-        }
-
-        instruction_message_pure = {
-            "role": "system",
-            "content": action
-        }
-
-        # Retry loop with bounded retries and exponential backoff
-        base_delay = 5
-        max_delay = 60
-        max_retries = 5
-        response = None
-
-        for attempt in range(max_retries):
-            try:
-                final_messages = []
-                match self.config.get("prompt_strategy"):
-                    case "instruction only":
-                        final_messages = [instruction_message_pure]
-                    case "system prompt + instruction":
-                        sysprompt = await job_context.get(system_prompt=True, end_prompt=False, history=False)
-                        final_messages = sysprompt+[instruction_message]
-                    case "full context":
-                        # Build a fresh private copy each attempt (context may have changed)
-                        base_messages = await job_context.get(end_prompt=False)
-                        final_messages = list(base_messages) + [instruction_message]
-
-                resp = await self.manager.API.send(
-                    final_messages,
-                    use_tools=True,
-                    tools=tools
-                )
-
-                if resp and not isinstance(resp, core.api.APIError):
-                    response = resp
-                    break
-
-                err_detail = str(resp) if isinstance(resp, core.api.APIError) else "empty response"
-                self.log("scheduler", f"job {job_id}: {err_detail} (attempt {attempt + 1}/{max_retries})")
-
-            except Exception as e:
-                self.log("scheduler", f"job {job_id}: failed: {e} (attempt {attempt + 1}/{max_retries})")
-
-            if attempt < max_retries - 1:
-                retry_delay = min(base_delay * (2 ** attempt), max_delay)
-                await asyncio.sleep(retry_delay)
-
-        if not response or not isinstance(response, dict):
-            self.log("scheduler", f"job {job_id} aborted after {max_retries} failed attempts")
-            return
-
-        # Process response
-        final_content = response.get("content", "")
-        tool_calls = response.get("tool_calls")
-
-        if tool_calls and job_channel:
-            tool_content_list = []
-            async for token in job_channel.tc_manager.process(response, push=True):
-                if token.get("type") == "content":
-                    tool_content_list.append(token.get("content", ""))
-            tool_content = "".join(tool_content_list)
-            if tool_content:
-                final_content = f"{final_content}\n{tool_content}".strip()
-        elif tool_calls:
-            self.log("scheduler", f"error executing job {job_id}: tool calls found but no valid channel")
-            return
-
-        if final_content and job_channel:
-            try:
-                await job_channel.push(final_content)
-            except Exception as e:
-                self.log_error(f"[SCHEDULER] error announcing job {job_id} result", e)
-
-    # ---------------------------------------------------------
-    # Time Calculations
-    # ---------------------------------------------------------
-
-    def _calculate_next_trigger(self, recur: dict) -> datetime.datetime:
-        """Calculates the next trigger datetime from now based on recurrence dict."""
-        return self._calculate_next_from(datetime.datetime.now(), recur)
-
-    def _calculate_next_from(self, base: datetime.datetime, recur: dict) -> datetime.datetime:
+        Args:
+            action: For a reminder, the message to show the user. For a task, the instruction to carry out, \
+written to yourself.
+            kind: 'reminder' or 'task'.
+            title: A short name for the job, eg. 'Morning inbox check'.
+            in_duration: Run after this long, eg. '20m', '2h 30m', '1d'. With repeat, run every this long.
+            at_time: Run at this time of day, 24-hour HH:MM, eg. '07:30'.
+            on_date: With at_time and no repeat: the date, YYYY-MM-DD. Leave empty for the next time the clock \
+shows at_time.
+            days: With at_time: which days, eg. 'weekdays', 'daily', 'weekends' or 'mon,wed,fri'.
+            repeat: Keep repeating (every in_duration, or at at_time on `days`) instead of running once.
         """
-        Calculate the next trigger time strictly after `base`.
-        Supports two modes:
-          1. Specific clock time (target_hour set)
-          2. Relative delta (weeks/days/hours/minutes/seconds)
+        kind = (kind or "task").strip().lower()
+        if kind not in ("reminder", "task"):
+            return self.result("kind must be 'reminder' or 'task'.", success=False)
+        if repeat and not self.config.get("allow_recurring_jobs", True):
+            return self.result("Repeating jobs are turned off on this server. Tell the user.", success=False)
+
+        owner = self._owner()
+        channel_name, chat_id = core.scheduler.asked_from(self.channel)
+        try:
+            when = core.scheduler.build_when(
+                core.scheduler.utcnow(), core.scheduler.user_timezone(owner),
+                in_duration=in_duration, at_time=at_time, on_date=on_date, days=days, repeat=repeat)
+            job = self._engine.add(
+                owner, kind, action, when, title=title, channel=channel_name,
+                # one-off results come back here; repeating jobs get a chat of their own
+                chat_id=None if repeat else chat_id,
+                max_jobs=int(self.config.get("max_jobs_per_user", 50) or 50))
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self.result({"scheduled": self._view(job)})
+
+    async def list_jobs(self):
+        """Lists the user's scheduled reminders and tasks, with their ids, schedules and next run times."""
+        jobs = [self._view(job) for job in self._engine.jobs(self._owner())]
+        return self.result(jobs or "No scheduled jobs.")
+
+    async def pause_job(self, id: str):
+        """Pauses a scheduled job until it's resumed.
+
+        Args:
+            id: The job's id, from scheduler_list_jobs.
         """
-        if recur is None:
-            return None
-
-        # MODE 1: Specific Clock Time
-        if recur.get("target_hour") is not None:
-            target_hour = recur["target_hour"]
-            target_minute = recur.get("target_minute", 0)
-            target_second = recur.get("target_second", 0)
-
-            candidate = base.replace(
-                hour=target_hour,
-                minute=target_minute,
-                second=target_second,
-                microsecond=0
-            )
-
-            if recur.get("target_weekday") is not None:
-                target_weekday = recur["target_weekday"]
-                days_until = (target_weekday - candidate.weekday()) % 7
-                if days_until == 0 and candidate <= base:
-                    days_until = 7
-                candidate += datetime.timedelta(days=days_until)
-
-            elif recur.get("weekdays_only"):
-                if candidate <= base:
-                    candidate += datetime.timedelta(days=1)
-                while candidate.weekday() >= 5:
-                    candidate += datetime.timedelta(days=1)
-
-            else:
-                interval_days = recur.get("days", 0) or 1
-                if candidate <= base:
-                    candidate += datetime.timedelta(days=interval_days)
-
-            return candidate
-
-        # MODE 2: Relative Delta
-        delta = datetime.timedelta(
-            weeks=recur.get("weeks", 0),
-            days=recur.get("days", 0),
-            hours=recur.get("hours", 0),
-            minutes=recur.get("minutes", 0),
-            seconds=recur.get("seconds", 0)
-        )
-
-        if delta.total_seconds() == 0:
-            return None
-
-        return base + delta
-
-    # ---------------------------------------------------------
-    # Helpers
-    # ---------------------------------------------------------
-
-    def _get_index(self, job_id: str, storage=None) -> int:
-        """Finds the index of a job by ID. Returns -1 if not found.
-        Defaults to the current user's schedule (or pass an explicit storage list)."""
-        if job_id is None:
-            return -1
-        if storage is None:
-            storage = self.schedule
-        for index, job in enumerate(storage):
-            if str(job.get("id", "")) == str(job_id):
-                return index
-        return -1
-
-    def __str__(self) -> str:
-        """Displays schedule as a human-readable list."""
-        result = []
-        for job in self.schedule:
-            job_id = job.get("id", "unknown")
-            action = job.get("action", "")
-            chan_str = job.get("channel", "unknown channel")
-            time_str = self._format_job_time(job)
-            result.append(f"{job_id}: {time_str} on {chan_str}: {action}")
-        return "\n".join(result)
-
-    def _format_job_time(self, job: dict) -> str:
-        """Formats a job's time for display."""
-        if job.get("recurring"):
-            return self._format_recurring_time(job.get("recurs_in", {}))
-        return self._format_one_time_job(job)
-
-    def _format_recurring_time(self, recur: dict) -> str:
-        if recur.get("target_hour") is not None:
-            hour = recur["target_hour"]
-            minute = recur.get("target_minute", 0)
-            period = "AM" if hour < 12 else "PM"
-            h = hour if hour <= 12 else hour - 12
-            if hour == 0:
-                h = 12
-            time_str = f"{h}:{minute:02d} {period}"
-
-            if recur.get("target_weekday") is not None:
-                return f"every {self._weekday_name(recur['target_weekday'])} at {time_str}"
-            elif recur.get("weekdays_only"):
-                return f"every weekday at {time_str}"
-            else:
-                return f"every day at {time_str}"
-
-        parts = []
-        for k in ["weeks", "days", "hours", "minutes", "seconds"]:
-            if recur.get(k):
-                parts.append(f"{recur[k]} {k}")
-        return "every " + ", ".join(parts) if parts else "invalid schedule"
-
-    def _format_one_time_job(self, job: dict) -> str:
         try:
-            trigger_dt = datetime.datetime.fromisoformat(job.get("trigger_time", ""))
-            # don't do relative time here because it causes the system prompt to change every second.. oopsies
-            return f"one-time, due {trigger_dt.strftime('%Y-%m-%d %H:%M')}"
-        except (ValueError, TypeError):
-            return "one-time, invalid time"
+            job = self._engine.pause(self._owner(), id.strip(), True)
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self.result({"paused": self._view(job)})
 
-    def _weekday_name(self, weekday: int) -> str:
-        days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-        return days[weekday] if 0 <= weekday < 7 else "Unknown"
+    async def resume_job(self, id: str):
+        """Resumes a paused job. It runs at its next scheduled time, not for the times it missed.
 
-    async def on_system_prompt(self) -> str:
-        if not self.config.get("insert_system_prompt", True):
-            return None
-
-        if self.schedule:
-            return f"Your scheduler system will trigger these events at the specified times:\n{self}"
-        return None
-
-    # ---------------------------------------------------------
-    # Tools (LLM Interface)
-    # ---------------------------------------------------------
-
-    async def add_job(
-        self,
-        action: str,
-        channel: str = None,
-        relative_duration: str = None,
-        target_time: str = None,
-        target_weekday: int = None,
-        weekdays_only: bool = False,
-        recurring: bool = False,
-    ):
-        """Adds a scheduled job. MODE 1 - RELATIVE TIME: Use relative_duration (e.g., '2d 4h 30m'). MODE 2 - SPECIFIC CLOCK TIME: Use target_time (e.g., '14:30'). Optionally set target_weekday (0=Monday) or weekdays_only=True. Action is what action should be performed at the scheduled time. Action is an instruction/prompt for the AI to follow, so write it in second person form. Use the word 'user' to refer to the user. Channel is optional, set it only if user requests it - it defaults to the user's preferred channel."""
-        if recurring and not self.config.get("allow_recurring_jobs"):
-            return self.result(
-                "Error: Recurring scheduler jobs are disabled by security policy. Please inform the user.",
-                success=False
-            )
-
-        weeks = days = hours = minutes = seconds = 0
-        target_hour = target_minute = target_second = None
-
-        # Parse relative_duration (e.g., "2d 4h")
-        if relative_duration:
-            pattern = r'(\d+)\s*([wdhms])'
-            matches = re.findall(pattern, relative_duration)
-            for val, unit in matches:
-                val = int(val)
-                if unit == 'w':
-                    weeks = val
-                elif unit == 'd':
-                    days = val
-                elif unit == 'h':
-                    hours = val
-                elif unit == 'm':
-                    minutes = val
-                elif unit == 's':
-                    seconds = val
-
-        # Parse target_time (e.g., "14:30:00")
-        if target_time:
-            parts = target_time.split(':')
-            if len(parts) >= 2:
-                try:
-                    target_hour = int(parts[0])
-                    target_minute = int(parts[1])
-                    if len(parts) == 3:
-                        target_second = int(parts[2])
-
-                    if not (0 <= target_hour <= 23):
-                        return self.result("error: hour must be between 0 and 23", False)
-                    if not (0 <= target_minute <= 59):
-                        return self.result("error: minute must be between 0 and 59", False)
-                    if target_second is not None and not (0 <= target_second <= 59):
-                        return self.result("error: second must be between 0 and 59", False)
-                except ValueError:
-                    return self.result("error: invalid time format, use HH:MM or HH:MM:SS", False)
-            else:
-                return self.result("error: invalid time format, use HH:MM or HH:MM:SS", False)
-
-        # Validate target_weekday
-        if target_weekday is not None and not (0 <= target_weekday <= 6):
-            return self.result("error: target_weekday must be between 0 (Monday) and 6 (Sunday)", False)
-
+        Args:
+            id: The job's id, from scheduler_list_jobs.
+        """
         try:
-            # Build recurrence dict
-            recur = {
-                "weeks": weeks,
-                "days": days,
-                "hours": hours,
-                "minutes": minutes,
-                "seconds": seconds,
-                "target_weekday": target_weekday,
-                "weekdays_only": weekdays_only
-            }
-            if target_hour is not None:
-                recur["target_hour"] = target_hour
-                recur["target_minute"] = target_minute or 0
-                if target_second is not None:
-                    recur["target_second"] = target_second
-
-            trigger_time = self._calculate_next_trigger(recur)
-            if trigger_time is None:
-                return self.result("error: invalid schedule parameters (zero interval)", False)
-
-            resolved_channel = self.config.get("notification_channel") or channel or (self.channel.name if self.channel else None)
-            if not resolved_channel:
-                return self.result("error: no channel context available", False)
-
-            job_id = str(ulid.ULID())
-            job = {
-                "id": job_id,
-                # record the owner so the dispatcher restores the right context
-                # (None = global schedule, used by non-webui channels)
-                "user": core.current_user.get(),
-                "action": action,
-                "channel": str(resolved_channel).lower().strip(),
-                "trigger_time": trigger_time.isoformat(),
-                "recurring": recurring,
-                "recurs_in": recur if recurring else None
-            }
-
-            self.schedule.append(job)
-            self.schedule.save()
-
-            # Signal dispatcher to pick up the new job
-            self._signal_reschedule()
-
-            return self.result(f"job added. ID: {job_id}")
-
-        except Exception as e:
-            return self.result(f"error: {e}", False)
-
-    async def edit_job(
-        self,
-        id: str,
-        action: str = None,
-        channel: str = None,
-        relative_duration: str = None,
-        target_time: str = None,
-        target_weekday: int = None,
-        weekdays_only: bool = None,
-        recurring: bool = None,
-    ):
-        """Edits an existing scheduled job. Only provided parameters will be changed. Use None/omit parameters to keep existing values."""
-        index = self._get_index(id)
-        if index == -1:
-            return self.result("id does not exist", False)
-
-        existing = self.schedule[index]
-        existing_recur = existing.get("recurs_in") or {}
-
-        # Resolve recurring flag
-        final_recurring = recurring if recurring is not None else existing.get("recurring", False)
-
-        if final_recurring and not self.config.get("allow_recurring_jobs"):
-            return self.result(
-                "Error: Recurring scheduler jobs are disabled by security policy. Please inform the user.",
-                success=False
-            )
-
-        try:
-            weeks = days = hours = minutes = seconds = None
-            target_hour = target_minute = target_second = None
-
-            # Parse relative_duration if provided
-            if relative_duration is not None:
-                pattern = r'(\d+)\s*([wdhms])'
-                matches = re.findall(pattern, relative_duration)
-                weeks = days = hours = minutes = seconds = 0
-                for val, unit in matches:
-                    val = int(val)
-                    if unit == 'w':
-                        weeks = val
-                    elif unit == 'd':
-                        days = val
-                    elif unit == 'h':
-                        hours = val
-                    elif unit == 'm':
-                        minutes = val
-                    elif unit == 's':
-                        seconds = val
-
-            # Parse target_time if provided
-            if target_time is not None:
-                parts = target_time.split(':')
-                if len(parts) >= 2:
-                    try:
-                        target_hour = int(parts[0])
-                        target_minute = int(parts[1])
-                        if len(parts) == 3:
-                            target_second = int(parts[2])
-
-                        if not (0 <= target_hour <= 23):
-                            return self.result("error: hour must be between 0 and 23", False)
-                        if not (0 <= target_minute <= 59):
-                            return self.result("error: minute must be between 0 and 59", False)
-                        if target_second is not None and not (0 <= target_second <= 59):
-                            return self.result("error: second must be between 0 and 59", False)
-                    except ValueError:
-                        return self.result("error: invalid time format, use HH:MM or HH:MM:SS", False)
-                else:
-                    return self.result("error: invalid time format, use HH:MM or HH:MM:SS", False)
-
-            # Validate target_weekday if provided
-            if target_weekday is not None and not (0 <= target_weekday <= 6):
-                return self.result("error: target_weekday must be between 0 (Monday) and 6 (Sunday)", False)
-
-            # Build recurrence dict using provided values or existing ones
-            final_weekdays_only = weekdays_only if weekdays_only is not None else existing_recur.get("weekdays_only", False)
-
-            recur = {
-                "weeks": weeks if weeks is not None else existing_recur.get("weeks", 0),
-                "days": days if days is not None else existing_recur.get("days", 0),
-                "hours": hours if hours is not None else existing_recur.get("hours", 0),
-                "minutes": minutes if minutes is not None else existing_recur.get("minutes", 0),
-                "seconds": seconds if seconds is not None else existing_recur.get("seconds", 0),
-                "target_weekday": target_weekday if target_weekday is not None else existing_recur.get("target_weekday"),
-                "weekdays_only": final_weekdays_only
-            }
-
-            # Handle time fields
-            if target_hour is not None:
-                recur["target_hour"] = target_hour
-                recur["target_minute"] = target_minute or 0
-                if target_second is not None:
-                    recur["target_second"] = target_second
-            elif "target_hour" in existing_recur:
-                recur["target_hour"] = existing_recur["target_hour"]
-                recur["target_minute"] = existing_recur.get("target_minute", 0)
-                if "target_second" in existing_recur:
-                    recur["target_second"] = existing_recur["target_second"]
-
-            # Determine if we need to recalculate trigger_time
-            time_params_changed = (
-                relative_duration is not None or
-                target_time is not None or
-                target_weekday is not None or
-                weekdays_only is not None
-            )
-
-            if time_params_changed:
-                new_trigger_time = self._calculate_next_trigger(recur)
-                if new_trigger_time is None:
-                    return self.result("error: invalid schedule parameters (zero interval)", False)
-                trigger_time_str = new_trigger_time.isoformat()
-            else:
-                trigger_time_str = existing.get("trigger_time")
-
-            # Build updated job
-            updated_job = {
-                "id": id,
-                # preserve the job's owner
-                "user": existing.get("user"),
-                "action": action if action is not None else existing.get("action"),
-                "channel": channel if channel is not None else existing.get("channel"),
-                "trigger_time": trigger_time_str,
-                "recurring": final_recurring,
-                "recurs_in": recur if final_recurring else None
-            }
-
-            self.schedule[index] = updated_job
-            self.schedule.save()
-
-            # Signal dispatcher to pick up changes
-            self._signal_reschedule()
-
-            return self.result("job edited")
-
-        except Exception as e:
-            return self.result(f"error: {e}", False)
+            job = self._engine.pause(self._owner(), id.strip(), False)
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self.result({"resumed": self._view(job)})
 
     async def remove_job(self, id: str):
-        """Removes a scheduled job by ID."""
-        index = self._get_index(id)
-        if index == -1:
-            return self.result("id does not exist", False)
+        """Deletes a scheduled job. To change a job's time or text, remove it and add it again.
 
-        self.schedule.pop(index)
-        self.schedule.save()
+        Args:
+            id: The job's id, from scheduler_list_jobs.
+        """
+        if not self._engine.remove(self._owner(), id.strip()):
+            return self.result("There's no scheduled job with that id.", success=False)
+        return self.result("Removed.")
 
-        # Signal dispatcher to re-evaluate
-        self._signal_reschedule()
+    async def on_system_prompt(self):
+        if not self.config.get("insert_system_prompt", True):
+            return None
+        # module-owned jobs (calendar reminders...) are already in their module's own prompt
+        jobs = [self._view(job) for job in self._engine.jobs(self._owner()) if job["kind"] != "handler"]
+        if not jobs:
+            return None
+        lines = []
+        for job in jobs[:20]:
+            state = "paused" if job["paused"] else f"next {job['next_run_text']}"
+            lines.append(f"- {job['title']} ({job['kind']}, {job['schedule']}, {state}) id {job['id']}")
+        more = f"\n(and {len(jobs) - 20} more)" if len(jobs) > 20 else ""
+        return "The user's scheduled jobs:\n" + "\n".join(lines) + more
 
-        return self.result("job deleted")
+    async def on_user_deleted(self, username):
+        self._engine.forget_owner(username)

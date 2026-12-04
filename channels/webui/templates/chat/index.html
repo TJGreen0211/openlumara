@@ -9,6 +9,9 @@
     {% include 'chat/titlebar.html' %}
 {% endif %}
 
+<!-- a repeating scheduled job's own chat -->
+{% include 'chat/schedule_strip.html' %}
+
 <!-- the main message view -->
 <!-- not throttled: throttle drops the trailing event, so a momentum/bounce
      scroll that settles at the bottom could leave shouldScroll stale (and the

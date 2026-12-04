@@ -505,6 +505,10 @@ async function handleWebSocketMessage(data) {
             break;
         }
 
+        case "schedule_updated":
+            await Alpine.store('schedule').load();
+            break;
+
         case "log":
             Alpine.store('system').logs.push(data);
             break;
@@ -552,6 +556,14 @@ async function handleWebSocketMessage(data) {
             break;
 
         case "chat_metadata_updated":
+            // a scheduled result arrived (or was seen), or a job made its own chat
+            if (data.unread !== undefined || data.created) {
+                await chat.reloadCategories();
+            }
+            // already looking at it: it's seen
+            if (data.unread === true && data.id && data.id === chat.selectedChat && document.visibilityState === 'visible') {
+                await markChatSeen(data.id);
+            }
             if (data.id && data.id !== chat.selectedChat) {
                 await chat.reloadChats();
                 break;
@@ -626,6 +638,26 @@ async function handleWebSocketMessage(data) {
 
 let resyncRequested = false;
 const responseSounds = new Set();
+
+// a result that landed in the open chat while this tab was in the background
+// is seen once the user comes back to it
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || typeof Alpine === 'undefined') { return; }
+    const chat = Alpine.store('chat');
+    const open = chat?.visibleChats?.find(c => c.id === chat.selectedChat);
+    if (open?.metadata?.unread) { markChatSeen(open.id); }
+});
+
+async function markChatSeen(chatId) {
+    try {
+        await fetch(`/api/chat/seen/${encodeURIComponent(chatId)}`, {
+            method: 'POST',
+            headers: { 'X-CSRF-Token': document.documentElement.getAttribute('data-csrf-token') || '' }
+        });
+    } catch (e) {
+        console.warn('could not mark the chat as seen:', e);
+    }
+}
 
 async function scrollForMessage(run, ui) {
     // this tab's own send jumps to the bottom; a message from another tab or

@@ -32,6 +32,7 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store('artifact', ARTIFACT_STORE);
     Alpine.store('memories', MEMORIES_STORE);
     Alpine.store('mail', MAIL_STORE);
+    Alpine.store('schedule', SCHEDULE_STORE);
     Alpine.store('update', UPDATE_STORE);
     Alpine.store('update').init();
     if (typeof USERS_STORE !== 'undefined') {
@@ -74,6 +75,9 @@ document.addEventListener('alpine:init', async () => {
         Alpine.store('ui').loadGreetingName(),
         // initialize users store (sets isAdmin flag)
         Alpine.store('users')?.init(),
+        // scheduled jobs (for the strip on a repeating job's chat), and the
+        // Check-ins welcome chat for anyone who should have one
+        Alpine.store('schedule').init(),
     ]);
 
     // register the service worker

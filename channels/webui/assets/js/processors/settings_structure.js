@@ -60,6 +60,13 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
         order: 98,
         isThemeCategory: true
     };
+    // only listed while the scheduler module is loaded (see SETTINGS_STORE.sortedCategories)
+    categories.schedule = {
+        title: 'Schedule',
+        description: 'Reminders and tasks the assistant runs for you at set times',
+        order: 97,
+        isThemeCategory: true
+    };
     categories.system_prompt = {
         title: 'System Prompt',
         description: 'See the current system prompt',

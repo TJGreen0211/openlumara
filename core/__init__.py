@@ -48,6 +48,7 @@ import core.modules
 import core.api
 import core.stt
 import core.tts
+import core.scheduler
 
 # handle first run
 firstrun_path = core.get_data_path("firstrun")

@@ -35,8 +35,17 @@
             </div>
         </template>
 
+        <!-- a scheduled task's instruction: label it, and hide the note to the AI that leads it -->
+        <template x-if="message._metadata?.scheduled">
+            <div class="scheduled-label">
+                {% include 'svg/clock.svg' %}
+                <span x-text="'Scheduled' + (message._metadata.scheduled.title ? ' · ' + message._metadata.scheduled.title : '')"></span>
+            </div>
+        </template>
+
         <template x-if="typeof message.content === 'string'">
-            <div x-html="renderMarkdown(message.content)" :class="{'command': message._metadata?.is_cmd}"></div>
+            <div x-html="renderMarkdown(message._metadata?.scheduled ? message.content.replace(/^\[Scheduled task:[\s\S]*?\]\n\n/, '') : message.content)"
+                 :class="{'command': message._metadata?.is_cmd}"></div>
         </template>
     </div>
 </template>

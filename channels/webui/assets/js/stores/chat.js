@@ -74,6 +74,8 @@ CHAT_STORE = {
     draggedChatCategory: null,
     dragHoverCategory: null,
     categoryCounts: {},
+    // category -> chats in it with a scheduled result the user hasn't opened yet
+    unreadCounts: {},
 
     // "moved to X · undo" toast shown after any chat category move
     moveToast: null,
@@ -500,6 +502,11 @@ CHAT_STORE = {
 
         await this.reloadChats();
         await this.reloadCategories();
+        // that was the last chat in the category being viewed (eg. the last meeting
+        // moved out of Meetings): the category is gone, so follow the chat
+        if (!this.categories.includes(this.selectedCategory)) {
+            await this.selectCategory(targetCategory);
+        }
     },
 
     // shared entry point for drag/drop and the sidebar overflow menu
@@ -668,12 +675,14 @@ CHAT_STORE = {
     },
 
     async reloadCategories() {
-        const [categories, counts] = await Promise.all([
+        const [categories, counts, unread] = await Promise.all([
             simpleApiFetch('/api/chats/categories'),
             simpleApiFetch('/api/chats/category_counts'),
+            simpleApiFetch('/api/chats/unread_counts'),
         ]);
         this.categories = categories;
         this.categoryCounts = counts || {};
+        this.unreadCounts = unread || {};
     },
 
     async selectCategory(category) {

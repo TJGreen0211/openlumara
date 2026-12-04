@@ -1,0 +1,17 @@
+<!-- a repeating job's own chat: when it runs next, with its controls -->
+<template x-if="$store.schedule.jobForChat($store.chat.chat)">
+    <div class="schedule-strip" x-data="{ get job() { return $store.schedule.jobForChat($store.chat.chat) } }">
+        {% include 'svg/clock.svg' %}
+        <span class="schedule-strip-text" :title="job.text">
+            <span x-text="'Runs ' + job.schedule"></span>
+            <span x-show="!job.paused && job.next_run_text" x-text="' · Next: ' + job.next_run_text"></span>
+            <span class="schedule-strip-paused" x-show="job.paused"> · Paused</span>
+        </span>
+        <button type="button" :disabled="!!$store.schedule.busy[job.id]" @click="$store.schedule.runNow(job)">Run now</button>
+        <button type="button" :disabled="!!$store.schedule.busy[job.id]"
+                @click="$store.schedule.setPaused(job, !job.paused)" x-text="job.paused ? 'Resume' : 'Pause'"></button>
+        <button type="button" class="danger" :disabled="!!$store.schedule.busy[job.id]"
+                @click="$store.schedule.remove(job)"
+                x-text="$store.schedule.confirmDelete === job.id ? 'Delete job?' : 'Delete job'"></button>
+    </div>
+</template>

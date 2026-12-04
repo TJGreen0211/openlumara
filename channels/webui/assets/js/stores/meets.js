@@ -70,6 +70,7 @@ const MEETS_STORE = {
     // the meets store sets voice.meetingVadAbsMin to one of these per slider step
     // (3 = the dictation default, so the slider's midpoint matches plain dictation)
     SENS: [0, 0.012, 0.008, 0.006, 0.0035, 0.002],
+    // same name as core/chat.py MEETINGS_CATEGORY, which pins it in the sidebar
     MEETINGS_CATEGORY: "Meetings",
     // saved meeting recordings kept in IndexedDB (older ones are pruned when a meeting starts)
     KEEP_RECORDINGS: 5,
@@ -604,6 +605,7 @@ const MEETS_STORE = {
         this.meetingId = (crypto && crypto.randomUUID) ? crypto.randomUUID() : "m" + Date.now() + Math.random();
         this.saveFailed = false;
         this.chatId = null;
+        this._madeChatId = null;
         this.segments = [];
         this.gaps = [];
         this.markers = [];
@@ -683,6 +685,8 @@ const MEETS_STORE = {
         }
 
         this._preRollSec = (Date.now() - this._recStartMs) / 1000;
+        // it started: the chat is a real meeting now, never dropped by _abort
+        this._madeChatId = null;
         this.active = true;
         this._tickTimer = setInterval(() => this._heartbeat(), 1000);
     },
@@ -696,6 +700,9 @@ const MEETS_STORE = {
         if (!this.chatId) {
             throw new Error("The new meeting chat could not be loaded.");
         }
+        // if the start fails from here on, _abort deletes this empty chat, so the
+        // Meetings category only shows when there are real meetings in it
+        this._madeChatId = this.chatId;
         try {
             await simpleApiPost(`/api/chat/rename/${this.chatId}`, { title: this.title, chat_id: this.chatId });
         } catch (e) {
@@ -1165,6 +1172,27 @@ const MEETS_STORE = {
         // the AudioContext primed in the start tap is never used when the start fails
         voice._dropPrimedAudio();
         this._clearLock();
+        if (this._madeChatId) {
+            this._dropEmptyChat(this._madeChatId);
+            this._madeChatId = null;
+            this.chatId = null;
+        }
+    },
+
+    // deletes the chat a failed start made (it has nothing in it), and follows the
+    // view off it; the Meetings category goes with it if that was its only chat
+    async _dropEmptyChat(chatId) {
+        const chat = Alpine.store("chat");
+        try {
+            await simpleApiPost(`/api/chat/delete/${chatId}`);
+            CHAT_CACHE.delete(chatId);
+            if (chat.selectedChat === chatId) {
+                await chat.reloadCurrent();
+            }
+            await Promise.all([chat.reloadChats(), chat.reloadCategories()]);
+        } catch (e) {
+            console.warn("could not remove the empty meeting chat", e);
+        }
     },
 
     // stops every track of the meeting's mic stream

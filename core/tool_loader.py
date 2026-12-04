@@ -169,7 +169,15 @@ class ToolLoader:
         module = self.channel.manager.modules.get(entry["module"])
         if module is None or entry["method"] in module.disabled_tools:
             return None
+        if self.module_blocked(entry["module"]):
+            return None
         return entry
+
+    def module_blocked(self, module_name):
+        """whether the current run may not use this module (ExecutionContext.blocked_modules)"""
+        execution = core.context.get_execution(channel=self.channel)
+        blocked = getattr(execution, "blocked_modules", None) if execution is not None else None
+        return bool(blocked) and str(module_name).lower() in blocked
 
     def _preloaded_modules(self):
         """Module names whose tools are preloaded at startup (model.preloaded_modules)."""
@@ -386,6 +394,8 @@ class ToolLoader:
                 "unknown_module": module_name,
                 "enabled_modules": self._enabled_module_names(),
             }
+        if self.module_blocked(module_name):
+            return {"status": "error", "blocked_module": module_name}
 
         loaded = []
         already_loaded = []
@@ -411,6 +421,14 @@ class ToolLoader:
         """Loads all tools of an enabled module into your active toolset"""
         result = self._load_module_tools(module_name)
 
+        if result.get("blocked_module"):
+            return {
+                "status": "error",
+                "content": (
+                    f"The {result['blocked_module']} module isn't available in scheduled runs, because nobody is "
+                    "watching them. Do what you can without it, and tell the user what you couldn't do."
+                ),
+            }
         if result.get("status") == "error":
             return {
                 "status": "error",

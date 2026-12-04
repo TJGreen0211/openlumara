@@ -189,6 +189,14 @@ class Webui(core.channel.Channel):
         # initialize the websocket manager
         self.websocket_manager = WebSocketManager(self)
 
+        # open schedule tabs and job strips refresh when a user's jobs change
+        self.manager.scheduler.listeners.append(self._on_schedule_changed)
+
+    async def _on_schedule_changed(self, owner):
+        if getattr(self, "websocket_manager", None) is None:
+            return
+        await self.websocket_manager.broadcast({"type": "schedule_updated"}, username=owner)
+
     @property
     def context(self):
         """Return per-user context when current_user is set, otherwise default."""
@@ -473,6 +481,133 @@ class Webui(core.channel.Channel):
             history = uctx.chat.messages
         await history.add(message)
         await self.push_queue.put((message, username, chat_id))
+
+    # -- scheduled jobs (core.scheduler): results go into chats --
+    # one-off jobs answer in the chat they were asked in; repeating ones get a chat
+    # of their own (in "Check-ins", or the category a module asks for)
+    async def _scheduled_uctx(self, owner):
+        if owner and self.user_manager.get_user(owner):
+            token = core.current_user.set(owner)
+            try:
+                return await self._get_user_context(owner)
+            finally:
+                core.current_user.reset(token)
+        return self._default_context
+
+    async def _scheduled_chat(self, job):
+        """(user context, chat id) for a job's results, making the job's chat if needed"""
+        owner = job.get("owner") or None
+        uctx = await self._scheduled_uctx(owner)
+        chat_id = job.get("chat_id")
+        if chat_id and not job.get("new_chat") and uctx.chat._find_index(chat_id) is not None:
+            return uctx, chat_id
+
+        chat_id = await uctx.chat.create(
+            category=job.get("category") or core.scheduler.CHECKINS_CATEGORY,
+            title=job.get("title") or "Scheduled",
+            metadata={"scheduled_job": job.get("id")},
+        )
+        if not job.get("new_chat"):
+            self.manager.scheduler.set_chat(owner, job.get("id"), chat_id)
+        # the sidebar shows the new chat (and its category) straight away
+        await self.websocket_manager.broadcast(
+            {"type": "chat_metadata_updated", "id": chat_id, "created": True}, username=owner)
+        return uctx, chat_id
+
+    async def _scheduled_unread(self, owner, uctx, chat_id):
+        index = uctx.chat._find_index(chat_id)
+        if index is None:
+            return
+        uctx.chat.update_metadata("unread", True, index=index)
+        await uctx.chat.update_timestamp_for(chat_id)
+        await self.websocket_manager.broadcast(
+            {"type": "chat_metadata_updated", "id": chat_id, "unread": True}, username=owner)
+
+    def _welcome_available(self):
+        module = self.manager.modules.get("scheduler")
+        return module is not None and bool(module.config.get("checkins_welcome", True))
+
+    def welcome_view(self, owner, uctx):
+        """the Settings > Schedule switch for the user's Check-ins welcome chat"""
+        state = self.manager.scheduler.welcome_state(owner)
+        chat_id = state.get("chat_id")
+        if chat_id and uctx.chat._find_index(chat_id) is None:
+            chat_id = None
+        return {"available": self._welcome_available(), "enabled": not state.get("dismissed"), "chat_id": chat_id}
+
+    async def checkins_welcome(self, owner, uctx, enable=None) -> bool:
+        """makes sure the user has their Check-ins welcome chat, unless they deleted it or
+        turned it off. enable=True/False is the switch in Settings > Schedule. returns
+        whether a chat was made"""
+        state = self.manager.scheduler.welcome_state(owner)
+        chat_id = state.get("chat_id")
+        exists = bool(chat_id) and uctx.chat._find_index(chat_id) is not None
+
+        if enable is False:
+            if exists:
+                await self.websocket_manager.cancel_chat_runs(owner, chat_id)
+                await uctx.chat.delete(chat_id)
+            state.update({"chat_id": None, "dismissed": True})
+            state.save()
+            return False
+        if enable is True:
+            state["dismissed"] = False
+        elif chat_id and not exists:
+            # the user deleted it: it stays gone (new repeating jobs still fill Check-ins)
+            state.update({"chat_id": None, "dismissed": True})
+            state.save()
+            return False
+
+        if exists or state.get("dismissed") or not self._welcome_available():
+            state.save()
+            return False
+        module = self.manager.modules["scheduler"]
+        chat_id = await uctx.chat.create(
+            category=core.scheduler.CHECKINS_CATEGORY, title="Welcome to Check-ins",
+            metadata={"checkins_welcome": True, "unread": True})
+        messages = await uctx.chat.get_messages(chat_id)
+        await messages.add({"role": "assistant", "content": module._welcome_text()})
+        state.update({"chat_id": chat_id, "dismissed": False})
+        state.save()
+        await self.websocket_manager.broadcast(
+            {"type": "chat_metadata_updated", "id": chat_id, "created": True}, username=owner)
+        return True
+
+    async def scheduled_message(self, job: dict, text: str):
+        owner = job.get("owner") or None
+        uctx, chat_id = await self._scheduled_chat(job)
+        await self.push({
+            "role": "assistant",
+            "content": text,
+            "_metadata": {"scheduled": {"job_id": job.get("id"), "title": job.get("title")}},
+        }, username=owner, chat_id=chat_id)
+        await self._scheduled_unread(owner, uctx, chat_id)
+
+    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list) -> str:
+        """queues the task like a message typed into the job's chat (so it streams to open
+        tabs and gets the chat's running badge), then waits for it to finish"""
+        owner = job.get("owner") or None
+        uctx, chat_id = await self._scheduled_chat(job)
+        finished = asyncio.get_running_loop().create_future()
+
+        def on_done(entry):
+            if finished.done():
+                return
+            if entry.get("error"):
+                finished.set_result(f"error: {entry['error']}")
+            else:
+                finished.set_result(entry.get("final_status") or entry.get("status") or "done")
+
+        run_id = await self.websocket_manager.start_stream(
+            self, chat_id, message, ws_username=owner, blocked_modules=blocked_modules, on_done=on_done)
+        if run_id is None:
+            return "error: couldn't start the run"
+        try:
+            status = await asyncio.wait_for(asyncio.shield(finished), timeout=core.scheduler.RUN_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            return "still running"
+        await self._scheduled_unread(owner, uctx, chat_id)
+        return "done" if status == "done" else str(status)
 
     def on_log(self, category, message):
         if not hasattr(self, 'websocket_manager'):
@@ -813,7 +948,10 @@ async def create_fastapi(channel):
             "alpine_stores": alpine_stores,
             "js_utils": js_utils,
             "js_files": js_files,
-            "login_enabled": channel.config.get("require_login")
+            "login_enabled": channel.config.get("require_login"),
+            # the sidebar gives these categories their own icons
+            "checkins_category": core.scheduler.CHECKINS_CATEGORY,
+            "meetings_category": core.chat.MEETINGS_CATEGORY,
         })
 
     # ---- login
@@ -971,6 +1109,11 @@ async def create_fastapi(channel):
         # build the response from the target index: a background run still
         # owns the public Chat.current property until it finishes
         index = uctx.chat._find_index(chat_id)
+        # opening a chat clears its unread dot (left by a scheduled result)
+        if index is not None and (uctx.chat.data[index].get("metadata") or {}).get("unread"):
+            uctx.chat.update_metadata("unread", False, index=index)
+            await channel.websocket_manager.broadcast(
+                {"type": "chat_metadata_updated", "id": chat_id, "unread": False}, username=username)
         chat = dict(uctx.chat.data[index]) if index is not None else {}
         history = await uctx.chat.get_messages(chat_id)
         chat["turn_history"] = await channel.group_history(await history.get())
@@ -1729,6 +1872,9 @@ async def create_fastapi(channel):
         # storage paths point at the deleted data dir)
         await channel._discard_user_context(username)
 
+        # their scheduled jobs went with their data folder
+        channel.manager.scheduler.forget_owner(username)
+
         # drop each module's per-user in-memory state (per-user storage caches)
         for module in channel.manager.modules.values():
             try:
@@ -2035,6 +2181,99 @@ async def create_fastapi(channel):
         """Disconnects an email account and forgets its password"""
         return await _mail_call(request, "_panel_remove_account", account_id)
 
+    # ----------------------------
+    # Scheduled jobs (settings > schedule, and the strip on a job's chat)
+    # always the current user's own jobs (None in single-user mode)
+    # ----------------------------
+    def _schedule_list(owner, uctx=None):
+        tz = core.scheduler.user_timezone(owner)
+        result = {"jobs": [core.scheduler.job_view(job, tz) for job in channel.manager.scheduler.jobs(owner)]}
+        if uctx is not None:
+            result["welcome"] = channel.welcome_view(owner, uctx)
+        return result
+
+    async def _schedule_call(request, fn):
+        if request.method != "GET" and channel.config.get("require_login", False) and not _verify_csrf(request):
+            return api_result("CSRF token missing or invalid", success=False)
+        uctx, _ = await _get_uctx(request)
+        owner = core.current_user.get() or None
+        try:
+            await fn(owner)
+            return api_result(_schedule_list(owner, uctx))
+        except core.scheduler.ScheduleError as e:
+            return api_result(str(e), success=False)
+
+    @app.get("/api/schedule")
+    async def schedule_list(request: fastapi.Request):
+        """The current user's scheduled jobs"""
+        uctx, _ = await _get_uctx(request)
+        return api_result(_schedule_list(core.current_user.get() or None, uctx))
+
+    @app.post("/api/schedule/welcome")
+    async def schedule_welcome(request: fastapi.Request):
+        """The Check-ins welcome chat: {} on page load makes it if the user should have it,
+        {"enabled": true/false} is the switch in Settings > Schedule"""
+        if channel.config.get("require_login", False) and not _verify_csrf(request):
+            return api_result("CSRF token missing or invalid", success=False)
+        uctx, _ = await _get_uctx(request)
+        owner = core.current_user.get() or None
+        body = await request.json() if await request.body() else {}
+        enable = body.get("enabled") if isinstance(body, dict) else None
+        created = await channel.checkins_welcome(owner, uctx, None if enable is None else bool(enable))
+        result = _schedule_list(owner, uctx)
+        result["created"] = created
+        return api_result(result)
+
+    @app.post("/api/schedule/{job_id}/pause")
+    async def schedule_pause(request: fastapi.Request, job_id: str):
+        """Pauses or resumes a job ({"paused": true/false})"""
+        body = await request.json()
+
+        async def act(owner):
+            channel.manager.scheduler.pause(owner, job_id, bool(body.get("paused", True)))
+        return await _schedule_call(request, act)
+
+    @app.post("/api/schedule/{job_id}/run")
+    async def schedule_run_now(request: fastapi.Request, job_id: str):
+        """Runs a job now, without changing when it next runs"""
+        async def act(owner):
+            channel.manager.scheduler.run_now(owner, job_id)
+        return await _schedule_call(request, act)
+
+    @app.delete("/api/schedule/{job_id}")
+    async def schedule_remove(request: fastapi.Request, job_id: str):
+        """Deletes a job (its chat stays)"""
+        async def act(owner):
+            if not channel.manager.scheduler.remove(owner, job_id):
+                raise core.scheduler.ScheduleError("That job doesn't exist any more.")
+        return await _schedule_call(request, act)
+
+    @app.post("/api/chat/seen/{chat_id}")
+    async def chat_seen(request: fastapi.Request, chat_id: str):
+        """Clears a chat's unread dot (a scheduled result arrived while it was open)"""
+        if channel.config.get("require_login", False) and not _verify_csrf(request):
+            return api_result("CSRF token missing or invalid", success=False)
+        uctx, username = await _get_uctx(request)
+        index = uctx.chat._find_index(chat_id)
+        if index is None:
+            return api_result("Chat not found", success=False)
+        if (uctx.chat.data[index].get("metadata") or {}).get("unread"):
+            uctx.chat.update_metadata("unread", False, index=index)
+            await channel.websocket_manager.broadcast(
+                {"type": "chat_metadata_updated", "id": chat_id, "unread": False}, username=username)
+        return api_result(success=True)
+
+    @app.get("/api/chats/unread_counts")
+    async def chat_unread_counts(request: fastapi.Request):
+        """How many unread chats (scheduled results not yet opened) each category has"""
+        uctx, _ = await _get_uctx(request)
+        counts = {}
+        for chat in uctx.chat.get_all():
+            if (chat.get("metadata") or {}).get("unread"):
+                category = chat.get("category")
+                counts[category] = counts.get(category, 0) + 1
+        return api_result(counts)
+
     # sign in with google: the admin sets up one oauth client, every user signs in with it
     @app.get("/api/mail/google/client")
     async def mail_google_client(request: fastapi.Request):
@@ -2131,6 +2370,8 @@ if (popup) {{
             "memory_available": "memory" in channel.manager.modules,
             # same for the email tab and the mail module
             "mail_available": "mail" in channel.manager.modules,
+            # and the schedule tab and the scheduler module
+            "schedule_available": "scheduler" in channel.manager.modules,
         }
 
         return api_result(data)
@@ -3202,6 +3443,8 @@ class WebSocketManager:
                                 channel.log(channel.name, f"error sending user message: {core.detail_error(e)}")
                                 return
                         case "error":
+                            # a scheduled run reports this as its status (see Webui.scheduled_task)
+                            entry["error"] = str(token.get("content") or "the AI run failed")
                             await self.broadcast({
                                 "type": "user_message_confirmed", "index": index, **scope
                             }, username=ws_username)
@@ -3290,7 +3533,7 @@ class WebSocketManager:
             execution = core.context.ExecutionContext(
                 chat=uctx.chat, channel=channel, username=username, sid=entry["sid"],
                 run_id=entry["run_id"], chat_id=entry["chat_id"], messages=history,
-                cancel_token=entry["cancel"],
+                cancel_token=entry["cancel"], blocked_modules=entry.get("blocked_modules"),
             )
             # tool-loader properties are execution-backed: install the token
             # before resetting/restoring so this run gets its own tool set
@@ -3327,6 +3570,7 @@ class WebSocketManager:
             entry["status"] = "cancelled"
         except Exception as e:
             channel.log(channel.name, f"Background run error: {core.detail_error(e)}")
+            entry["error"] = core.detail_error(e)
             await self.broadcast({
                 "type": "error",
                 "error": core.detail_error(e),
@@ -3334,6 +3578,12 @@ class WebSocketManager:
                 "chat_id": entry["chat_id"],
             }, username=username)
         finally:
+            on_done = entry.get("on_done")
+            if on_done is not None:
+                try:
+                    on_done(entry)
+                except Exception as e:
+                    channel.log(channel.name, f"run on_done callback failed: {core.detail_error(e)}")
             # a finished or cancelled run must not stay resumable
             self._forget_run((username, entry["run_id"]))
             if uctx is not None and not self.has_runs(username, entry["chat_id"]):
@@ -3387,8 +3637,12 @@ class WebSocketManager:
             await self._maybe_fire_deferred(channel, key[0], key[1])
 
     async def start_stream(self, channel, chat_id: str, message: str, files: list = None,
-                           ws_username=None, run_id=None, sid=None, client_id=None):
-        """Enqueue a chat run and return immediately."""
+                           ws_username=None, run_id=None, sid=None, client_id=None,
+                           blocked_modules=None, on_done=None):
+        """Enqueue a chat run and return immediately.
+
+        blocked_modules: modules this run can't use (scheduled runs nobody watches).
+        on_done(entry): called when the run ends, however it ends."""
         run_id = run_id or uuid.uuid4().hex
         key = (ws_username, run_id)
         if key in self.runs:
@@ -3425,6 +3679,8 @@ class WebSocketManager:
             "final_status": "done",
             "index": None,
             "task": None,
+            "blocked_modules": blocked_modules,
+            "on_done": on_done,
         }
         self.runs[key] = entry
         self.user_runs.setdefault(ws_username, set()).add(key)
