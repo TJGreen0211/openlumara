@@ -322,12 +322,37 @@ alert, so their phone or Outlook reminds them."""
 
     def _connected(self):
         """the user's connected calendar with a calendar picked (iCloud or Outlook), or None.
-        there's only ever one: connecting one replaces the other"""
-        store = self._account_store
-        outlook = store.get(OUTLOOK)
-        if outlook and outlook.get("calendar_id"):
-            return outlook
+        there's only ever one: connecting one replaces the other. an Outlook calendar only
+        counts while the mail module still has its account (see _outlook_problem)"""
+        outlook = self._outlook_entry()
+        if outlook:
+            return None if self._outlook_problem(outlook) else outlook
         return self._icloud_account()
+
+    def _outlook_entry(self):
+        outlook = self._account_store.get(OUTLOOK)
+        return outlook if outlook and outlook.get("calendar_id") else None
+
+    def _outlook_problem(self, entry):
+        """why the stored Outlook calendar can't take reminders right now, or None. the calendar
+        never holds tokens, so it depends on the mail module and the account staying there"""
+        if self._mail() is None:
+            return "The email module is off, so the Outlook calendar can't be reached."
+        account = next((a for a in self._outlook_accounts() if a["id"] == entry.get("account")), None)
+        if account is None:
+            return f"The Outlook account {entry.get('username') or ''} was removed from Settings > Email."
+        if not account.get("calendar"):
+            return ("The Outlook account was connected without calendar access. Sign in with Microsoft again "
+                    "for it in Settings > Email.")
+        return None
+
+    def _forget_outlook_account(self, account_id: str):
+        """the mail module removed this Outlook account: a calendar connected through it is gone
+        too, so Settings > Calendar offers to connect one again"""
+        store = self._account_store
+        if (store.get(OUTLOOK) or {}).get("account") == (account_id or "").strip().lower():
+            store.pop(OUTLOOK, None)
+            store.save()
 
     def _icloud_account(self):
         account = self._account_store.get("icloud")
@@ -604,13 +629,18 @@ an alert as it starts.
             date: The day, YYYY-MM-DD, in the user's local time. Leave empty for today (tomorrow if it's already \
 past the alert's time).
             time: A time of day, 24-hour HH:MM, eg. '15:00', for a reminder at that time. Leave empty for an \
-all-day reminder.
+all-day reminder (not for today once it's past 9 AM: give a time then).
         """
         title = (title or "").strip()
         if not title:
             return self.result("The reminder needs a title.", success=False)
         account = self._connected()
         if not account:
+            outlook = self._outlook_entry()
+            if outlook:
+                return self.result(
+                    f"The user's Outlook calendar can't take reminders right now: {self._outlook_problem(outlook)} "
+                    "Use a scheduled reminder instead, and tell them how to fix the calendar.", success=False)
             return self.result(
                 "The user hasn't connected a calendar (they can in Settings > Calendar), so this can't go in "
                 "their calendar. Use a scheduled reminder instead.", success=False)
@@ -625,6 +655,12 @@ all-day reminder.
         starts = datetime.datetime.combine(day, at, tzinfo=tz) if at else None
         if (starts and starts <= now) or (not starts and day < now.date()):
             return self.result("That time has already passed. Check the date with the user.", success=False)
+        # without a time the alert is at REMINDER_HOUR (iCloud's all-day alarm, Outlook's 9:00
+        # event): for today after that, it would be made in the past and never alert
+        if not starts and datetime.datetime.combine(day, datetime.time(REMINDER_HOUR), tzinfo=tz) <= now:
+            return self.result(
+                f"Without a time, a reminder alerts at {REMINDER_HOUR}:00, which has already passed today. "
+                "Give it a time later today, or ask the user which day they want it.", success=False)
 
         event = {
             "id": str(ulid.ULID()),
@@ -892,6 +928,8 @@ all-day reminder.
                 "calendars": [{"id": c.get("id") or c.get("url"), "name": c.get("name", "")}
                               for c in account.get("calendars", [])],
                 "added": account.get("added", ""),
+                # an Outlook calendar that can't take reminders now (account removed, mail off)
+                "problem": self._outlook_problem(account) if key == OUTLOOK else None,
             }
         return view
 

@@ -108,12 +108,15 @@ class Manager:
             system_changed = False
             for chan_name in enabled_channels:
                 try:
-                    await core.modules.install_module_deps(channels, chan_name, self)
+                    installed = await core.modules.install_module_deps(channels, chan_name, self)
                 except Exception as e:
                     core.log(chan_name, f"Error while installing channel dependencies: {core.detail_error(e)}")
                     continue
 
-                newly_installed_channels.append(chan_name)
+                # only channels whose deps were actually installed just now: counting every enabled
+                # channel made each startup reload the config (see _load_modules)
+                if installed:
+                    newly_installed_channels.append(chan_name)
 
             if newly_installed_channels:
                 # reload config
@@ -156,12 +159,16 @@ class Manager:
         if not self.args.disable_auto_installer:
             for mod_name in enabled_modules:
                 try:
-                    await core.modules.install_module_deps(modules, mod_name, self)
+                    installed = await core.modules.install_module_deps(modules, mod_name, self)
                 except Exception as e:
                     core.log(mod_name, f"Error while installing module dependencies: {core.detail_error(e)}")
                     continue
 
-                newly_installed_modules.append(mod_name)
+                # only modules whose deps were actually installed just now. counting every enabled
+                # module reloaded the config on each startup after the channels were built, and
+                # core.config.load() makes a new config object: the channels kept the old one
+                if installed:
+                    newly_installed_modules.append(mod_name)
 
             if newly_installed_modules:
                 # reload config

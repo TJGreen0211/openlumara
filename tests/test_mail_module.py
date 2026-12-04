@@ -1165,6 +1165,13 @@ class OutlookTests(unittest.TestCase):
         with self.assertRaises(mail.MailError):
             run(self.module._microsoft_api("someone@else.com", "GET", "/me"))
 
+    def test_removing_an_account_tells_the_calendar(self):
+        forgotten = []
+        self.module.manager.modules["calendar"] = types.SimpleNamespace(_forget_outlook_account=forgotten.append)
+        self._sign_in()
+        run(self.module._panel_remove_account("Alice@Contoso.com"))
+        self.assertEqual(forgotten, ["Alice@Contoso.com"])
+
 
 if __name__ == "__main__":
     unittest.main()

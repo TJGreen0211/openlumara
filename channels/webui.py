@@ -874,6 +874,38 @@ def _apply_replace_paths(target: dict, payload: dict, paths: list):
         dst[path[-1]] = dict(src)
 
 
+# the sections whose enabled/disabled lists the settings panel toggles. toggles arrive as
+# changes ({"enable": [...], "disable": [...]}), not whole lists: a whole list from a panel
+# opened earlier would undo toggles made since in another tab or device
+TOGGLE_SECTIONS = ("modules", "user_modules", "channels", "user_channels")
+
+# a settings save merges into these; a config.yml that reads back without them is empty or
+# cut short (being written by hand), and saving onto it would write little more than the change
+REQUIRED_CONFIG_SECTIONS = ("modules", "channels")
+
+
+def _apply_toggles(target: dict, raw):
+    """Enables/disables modules and channels by name, against the lists as they are now."""
+    if not isinstance(raw, dict):
+        return
+    for section, change in raw.items():
+        if section not in TOGGLE_SECTIONS or not isinstance(change, dict):
+            continue
+        current = target.get(section) if isinstance(target.get(section), dict) else {}
+        enabled = [n for n in current.get("enabled") or [] if isinstance(n, str)]
+        disabled = [n for n in current.get("disabled") or [] if isinstance(n, str)]
+        for names, add_to, remove_from in ((change.get("enable"), enabled, disabled),
+                                           (change.get("disable"), disabled, enabled)):
+            for name in names if isinstance(names, list) else []:
+                if not isinstance(name, str):
+                    continue
+                if name in remove_from:
+                    remove_from.remove(name)
+                if name not in add_to:
+                    add_to.append(name)
+        target[section] = dict(current, enabled=enabled, disabled=disabled)
+
+
 async def create_fastapi(channel):
     app = fastapi.FastAPI()
 
@@ -1676,8 +1708,21 @@ async def create_fastapi(channel):
         changed_modules = list(data.get("changed_modules", []))
         data.pop("changed_modules", None)
         replace_paths = _parse_replace_paths(data.pop("replace_paths", None))
+        toggles = data.pop("toggles", None)
 
         username = request.session.get("username")
+
+        # merge into the config as it is on disk now (a no-op when unchanged), not an
+        # in-memory copy that a hand edit or another writer may have moved past. the
+        # payload is only the changed values, so if the file reads back empty or cut short,
+        # saving would leave little else in config.yml: keep the copy in memory and refuse
+        in_memory = dict(core.config.config)
+        core.config.config.load()
+        if not all(isinstance(core.config.config.get(s), dict) for s in REQUIRED_CONFIG_SECTIONS):
+            core.config.config.load(in_memory)
+            channel.log(channel.name, "settings save refused: config.yml reads back empty or incomplete")
+            return api_result("config.yml couldn't be read (it looks empty or cut short), so nothing was "
+                              "saved. Check the file and try again.", success=False)
 
         if username:
             # Separate per-user from global settings
@@ -1707,18 +1752,21 @@ async def create_fastapi(channel):
             # frontend too)
             if not _require_admin(request):
                 global_data = {}
+                toggles = None
                 changed_modules = []
 
-            if global_data:
+            if global_data or toggles:
                 # merged, not replaced: the payload doesn't hold everything in config.yml (per-user
                 # keys are split out above), and loading it as-is would wipe the rest
                 merged = core.config._deep_merge(dict(core.config.config), global_data)
                 _apply_replace_paths(merged, global_data, replace_paths)
+                _apply_toggles(merged, toggles)
                 core.config.config.load(merged)
                 core.config.config.save()
         else:
             merged = core.config._deep_merge(dict(core.config.config), data)
             _apply_replace_paths(merged, data, replace_paths)
+            _apply_toggles(merged, toggles)
             result = core.config.config.load(merged)
             core.config.config.save()
             if not result:

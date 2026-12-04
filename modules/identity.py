@@ -36,7 +36,7 @@ class Identity(core.module.Module):
         return self._own_identity() or self._default_identity() or None
 
     async def set(self, content: str):
-        """Defines who you are as an AI. When defining your identity, ALWAYS start with "You are". Give yourself a name. Make one up if user doesn't provide it. Don't use words like "i", "i'm" or "i am". Write in 2nd person when using this tool.
+        """Replaces your identity as an AI. Use this ONLY when the user explicitly asks you to change your identity, name or personality; never on your own, and never just to play a role for one conversation. The text replaces your whole identity, so keep everything from the current one that the user didn't ask to change. Write it in 2nd person, starting with "You are", without "i", "i'm" or "i am".
         """
         self.identity.clear()
         self.identity.append(content)
@@ -71,13 +71,14 @@ class Identity(core.module.Module):
             await self.set(text)
             return "identity set!"
         elif subcmd == "clear":
-            await self.clear()
+            await self._clear()
             return "identity reset to the default." if self._default_identity() else "identity cleared."
         else:
             return "invalid argument"
 
-    async def clear(self):
-        """Wipes your identity as an AI so you may start from scratch (or from the default identity, if one is configured). USE WITH CAUTION!"""
+    async def _clear(self):
+        """back to the default identity (or none). only reachable through `/identity clear`: as an AI
+        tool, the model wiped identities on its own (e.g. on "start over"), so it is not exposed"""
         self.identity.clear()
         self.identity.append("")
         self.identity.save()

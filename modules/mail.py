@@ -1464,6 +1464,10 @@ arrived in.
             raise MailError("That account isn't connected.")
         del accounts[account_id.lower()]
         accounts.save()
+        # an Outlook calendar connected through this account goes with it
+        calendar = (getattr(getattr(self, "manager", None), "modules", None) or {}).get("calendar")
+        if hasattr(calendar, "_forget_outlook_account"):
+            calendar._forget_outlook_account(account_id)
         return await self._panel_accounts()
 
     async def _panel_test_account(self, account_id: str) -> dict:

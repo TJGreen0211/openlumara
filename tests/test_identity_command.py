@@ -113,6 +113,14 @@ class IdentityCommandTest(unittest.TestCase):
         self.assertEqual(self.send("/identity clear"), "identity cleared.")
         self.assertEqual("\n".join(self.store).strip(), "")
 
+    def test_ai_can_set_but_not_clear_the_identity(self):
+        # public methods become AI tools (tool_loader.register_module); the model used to wipe
+        # identities on its own with identity_clear, so clearing is /identity clear only
+        tools = {name for name, attr in vars(identity_mod.Identity).items()
+                 if callable(attr) and not name.startswith(("_", "on_")) and not getattr(attr, "_is_command", False)}
+        self.assertEqual(tools, {"set"})
+        self.assertIn("explicitly asks", identity_mod.Identity.set.__doc__)
+
     def test_subcommand_is_case_insensitive_and_unknown_rejected(self):
         self.assertEqual(self.send("/identity SET hi"), "identity set!")
         self.assertEqual(self.send("/identity bogus"), "invalid argument")

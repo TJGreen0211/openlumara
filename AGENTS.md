@@ -108,6 +108,12 @@ Known gaps, highest priority first:
 - `openlumara_docs/dev_docs/channels/webui_frontend.md` documents the old pre-rewrite
   frontend; trust the code.
 - Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
+- Settings saves post only the values changed since the panel loaded (`diffForBackend` in
+  `js/processors/settings_flatten.js`), and module/channel on/off changes as `toggles`
+  (enable/disable names), never whole lists. `/api/settings/save` re-reads `config.yml`,
+  refuses to save if it reads back without `modules`/`channels`, then deep-merges. Posting
+  the whole snapshot let a panel open on another tab or device revert other settings.
+  Covered by `tests/test_settings_diff.js` and `tests/test_settings_save.py`.
 
 ## Scheduled jobs
 

@@ -50,9 +50,9 @@ def _extract_deps_from_file(file_path):
     return []
 
 def _install_deps(module_name, packages, manager):
-    """install pip packages"""
+    """install pip packages. -> whether pip succeeded"""
     if not packages:
-        return
+        return False
     manager.log("core", f"installing dependencies for {module_name}: {', '.join(packages)}")
 
     try:
@@ -63,6 +63,8 @@ def _install_deps(module_name, packages, manager):
         )
     except subprocess.CalledProcessError as e:
         manager.log(module_name, f"dependency install failed: {core.detail_error(e)}")
+        return False
+    return True
 
 def _uninstall_deps(module_name, packages, manager):
     """uninstall pip packages"""
@@ -101,7 +103,8 @@ def _check_missing_deps(deps):
     return missing
 
 async def install_module_deps(package, module_name, manager):
-    """install dependencies for a module if missing"""
+    """install dependencies for a module if missing. -> True only when something was installed
+    just now (the manager then reloads the config and runs the on_install() hook)"""
     file_path = _get_module_file_path(package, module_name)
     if not file_path:
         return False
@@ -112,8 +115,7 @@ async def install_module_deps(package, module_name, manager):
 
     missing = _check_missing_deps(deps)
     if missing:
-        _install_deps(module_name, missing, manager)
-        return True
+        return _install_deps(module_name, missing, manager)
 
     return False
 

@@ -36,6 +36,66 @@ function flattenForBackend(categories) {
     return result;
 }
 
+// The part of a flattenForBackend() payload that differs from the one built when the settings
+// were loaded. Saving the whole payload wrote back every value as it was at load time, so a
+// settings panel left open in another tab or device reverted changes made elsewhere since.
+// Leaves, arrays (enabled/disabled lists) and free-form object fields (replace_paths) are
+// compared whole; plain sections are walked so only changed keys are kept. Module/channel
+// on/off lists go out as `toggles` ({modules: {enable: [...], disable: [...]}}), applied to the
+// lists as they are on the server, so another panel's toggles aren't undone either.
+const TOGGLE_SECTIONS = ['modules', 'user_modules', 'channels', 'user_channels'];
+
+function diffForBackend(current, original) {
+    const replacePaths = current.replace_paths || [];
+    const samePath = (a, b) => a.length === b.length && a.every((key, i) => key === b[i]);
+    const isReplacePath = path => replacePaths.some(p => samePath(p, path));
+    const isSection = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+    const walk = (cur, orig, path) => {
+        const out = {};
+        for (const [key, value] of Object.entries(cur)) {
+            if (path.length === 0 && (key === 'replace_paths' || key === 'toggles')) continue;
+            const keyPath = [...path, key];
+            const before = isSection(orig) ? orig[key] : undefined;
+            if (isSection(value) && !isReplacePath(keyPath)) {
+                const changed = walk(value, before, keyPath);
+                if (Object.keys(changed).length) out[key] = changed;
+            } else if (JSON.stringify(value ?? null) !== JSON.stringify(before ?? null)) {
+                out[key] = value;
+            }
+        }
+        return out;
+    };
+
+    const diff = walk(current, original, []);
+
+    const toggles = {};
+    for (const section of TOGGLE_SECTIONS) {
+        const changed = diff[section];
+        if (!changed || !('enabled' in changed || 'disabled' in changed)) continue;
+        const was = (original[section] || {}).enabled || [];
+        const now = (current[section] || {}).enabled || [];
+        const enable = now.filter(name => !was.includes(name));
+        const disable = was.filter(name => !now.includes(name));
+        if (enable.length || disable.length) toggles[section] = { enable, disable };
+        delete changed.enabled;
+        delete changed.disabled;
+        if (!Object.keys(changed).length) delete diff[section];
+    }
+    if (Object.keys(toggles).length) diff.toggles = toggles;
+
+    const sent = replacePaths.filter(path => {
+        let node = diff;
+        for (const key of path) {
+            if (!isSection(node) || !(key in node)) return false;
+            node = node[key];
+        }
+        return true;
+    });
+    if (sent.length) diff.replace_paths = sent;
+    return diff;
+}
+
 function flattenSettings(settings, path = [], replacePaths = []) {
     const result = {};
     for (const [key, setting] of Object.entries(settings || {})) {

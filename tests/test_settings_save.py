@@ -44,8 +44,13 @@ class _FakeConfig:
 
 
 class _FakeGlobalConfig(dict):
-    """load(data) replaces everything, like core.storage.StorageDict"""
+    """load(data) replaces everything, like core.storage.StorageDict. load() with no data
+    re-reads `disk` when a test has put something there (an edit made outside this copy)"""
+    disk = None
+
     def load(self, data=None):
+        if data is None and self.disk is not None:
+            data, self.disk = self.disk, None
         if data is not None:
             self.clear()
             self.update(data)
@@ -232,6 +237,40 @@ class AdminSaveTest(_SettingsTest):
         self.assertEqual(_user_configs["root"]["api"], {"custom_fields": {"x": "1"}, "url": "http://mine"})
         self.assertNotIn("nope", _config_mod.config["modules"]["settings"])
 
+    async def test_save_merges_into_the_config_on_disk(self):
+        # config.yml changed after this copy was loaded (hand edit, another writer): the save
+        # must merge into that, not write the stale in-memory copy back over it
+        on_disk = _global_config()
+        on_disk["modules"]["settings"]["memory"]["top_k"] = 9
+        _config_mod.config.disk = on_disk
+        self._login("root")
+        self._save({"modules": {"settings": {"coder": {"global_line_limit": 50}}}})
+        settings = _config_mod.config["modules"]["settings"]
+        self.assertEqual(settings["memory"]["top_k"], 9)
+        self.assertEqual(settings["coder"]["global_line_limit"], 50)
+
+    async def test_toggles_apply_to_the_lists_as_they_are_now(self):
+        # another panel enabled "notes" since this one loaded; this one turns "coder" off
+        _config_mod.config["modules"]["enabled"] = ["coder", "notes"]
+        self._login("root")
+        self._save({"toggles": {"modules": {"enable": ["lists"], "disable": ["coder"]},
+                                "bogus": {"enable": ["x"]}}})
+        modules = _config_mod.config["modules"]
+        self.assertEqual(modules["enabled"], ["notes", "lists"])
+        self.assertEqual(modules["disabled"], ["coder"])
+        self.assertEqual(modules["settings"]["coder"]["sandbox_paths"], ["coder"])
+        self.assertNotIn("bogus", _config_mod.config)
+        self.assertNotIn("toggles", _config_mod.config)
+
+    async def test_an_empty_config_on_disk_is_not_saved_over(self):
+        _config_mod.config.disk = {}
+        self._login("root")
+        resp = self.client.post("/api/settings/save",
+                                json={"modules": {"settings": {"coder": {"global_line_limit": 50}}}})
+        self.assertFalse(resp.json()["success"])
+        self.assertIn("config.yml", resp.json()["data"])
+        self.assertEqual(_config_mod.config, _global_config(), "the copy in memory is kept, unchanged")
+
     async def test_without_replace_paths_dicts_still_merge(self):
         _config_mod.config["modules"]["settings"]["coder"]["aliases"] = {"a": "1"}
         self._login("root")
@@ -246,6 +285,11 @@ class RegularUserSaveTest(_SettingsTest):
         self.assertEqual(_config_mod.config, _global_config())
         self.assertNotIn("modules", _user_configs.get("bob", {}))
         self.assertEqual(self.channel.manager.reloaded, [])
+
+    async def test_cannot_toggle_modules(self):
+        self._login("bob")
+        self._save({"toggles": {"modules": {"enable": ["unsafe_shell"], "disable": ["coder"]}}})
+        self.assertEqual(_config_mod.config, _global_config())
 
     async def test_can_still_save_their_own_settings(self):
         self._login("bob")

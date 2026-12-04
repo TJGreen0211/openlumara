@@ -80,9 +80,10 @@ function settingsModal() {
         },
 
         async closeAndSave() {
-            // close the modal and save settings
-            await Alpine.store('settings').saveSettings();
-            await Alpine.store('ui').closeModal();
+            // save, then close. a failed save keeps the modal open so its error is seen
+            if (await Alpine.store('settings').saveSettings()) {
+                await Alpine.store('ui').closeModal();
+            }
         },
 
         async switchCategory(cat) {

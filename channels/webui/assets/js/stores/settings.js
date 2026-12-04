@@ -142,9 +142,10 @@ SETTINGS_STORE = {
         // localStorage-only preference: persist it whether or not the server save runs
         localStorage.setItem('expandReasoning', Alpine.store('ui').expandReasoning);
 
-        // Only POST when something in the modal actually changed. The payload is the
-        // whole config as loaded when the modal opened, so an unconditional save would
-        // revert changes made meanwhile via /config set, /module enable, other tabs, etc.
+        // Only POST when something in the modal actually changed, and only the changed
+        // values (diffForBackend): everything else in the modal is as it was when it opened,
+        // and sending it back would revert changes made meanwhile via /config set,
+        // /module enable, another tab or another device.
         if (!this.hasChanges && this.changedModuleSettings.size === 0) {
             return true;
         }
@@ -156,11 +157,11 @@ SETTINGS_STORE = {
 
         try {
             const backendData = flattenForBackend(this.categories);
-            backendData.changed_modules = Array.from(this.changedModuleSettings);
+            const payload = diffForBackend(backendData, flattenForBackend(this.originalCategories));
+            payload.changed_modules = Array.from(this.changedModuleSettings);
 
-            await simpleApiPost('/api/settings/save', backendData);
+            await simpleApiPost('/api/settings/save', payload);
             // request-only metadata, not config
-            delete backendData.changed_modules;
             delete backendData.replace_paths;
 
             // restart server if enabled modules/channels changed
@@ -204,7 +205,8 @@ SETTINGS_STORE = {
             this.systemPrompt = await simpleApiFetch("/api/chat/prompt");
             return true;
         } catch (err) {
-            this.error = err.message || 'Failed to save settings';
+            // simpleApiPost throws the server's message as a plain string
+            this.error = (typeof err === 'string' ? err : err?.message) || 'Failed to save settings';
             return false;
         } finally {
             this.loading = false;

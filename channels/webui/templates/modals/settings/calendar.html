@@ -25,6 +25,8 @@
                                           x-show="$store.calendar.testState && $store.calendar.testState !== 'testing'"
                                           :class="{ failed: $store.calendar.testState !== 'ok' }"
                                           x-text="$store.calendar.testState === 'ok' ? 'Connection works' : $store.calendar.testState"></span>
+                                    <span class="mail-test-result failed" x-show="$store.calendar.account.problem"
+                                          x-text="$store.calendar.account.problem"></span>
                                 </div>
                                 <button type="button" class="btn-small btn-secondary" @click="$store.calendar.test()"
                                         :disabled="$store.calendar.testState === 'testing'"

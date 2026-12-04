@@ -883,6 +883,11 @@ class CalendarICloudTests(unittest.TestCase):
         for date, time in (("2026-12-03", "07:00"), ("2026-12-02", ""), ("", "25:00"), ("12/05/2026", "")):
             reply = run(self.calendar.add_reminder("Too late", date=date, time=time))
             self.assertEqual(reply["status"], "error", (date, time))
+        # today without a time, once its 9:00 alert has passed
+        self.clock.advance(hours=2)
+        reply = run(self.calendar.add_reminder("Too late", date="2026-12-03"))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("already passed today", reply["content"])
         self.assertEqual(self.icloud.calls("PUT"), [])
 
     def test_without_a_connected_calendar_the_ai_is_told_to_use_a_scheduled_reminder(self):
@@ -1111,6 +1116,47 @@ class CalendarOutlookTests(unittest.TestCase):
         reply = run(self.calendar.add_reminder("Pay rent", date="2026-12-05"))
         self.assertEqual(reply["status"], "error")
         self.assertIn("email module is off", reply["content"])
+
+    def test_a_removed_outlook_account_is_no_longer_a_connected_calendar(self):
+        self._connect()
+        self.assertIn("calendar_add_reminder", run(self.calendar.on_system_prompt()) or "")
+
+        # removed in Settings > Email (or the mail module is off): the AI isn't sent to it,
+        # and Settings > Calendar says why
+        self.mail.accounts.clear()
+        self.assertIsNone(self.calendar._connected())
+        self.assertNotIn("calendar_add_reminder", run(self.calendar.on_system_prompt()) or "")
+        reply = run(self.calendar.add_reminder("Pay rent", date="2026-12-05"))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("removed from Settings > Email", reply["content"])
+        self.assertIn("scheduled reminder", reply["content"])
+        self.assertIn("removed", run(self.calendar._panel_account())["account"]["problem"])
+
+        # signed in without calendar access
+        self.mail.accounts.append({"id": "alice@contoso.com", "email": "Alice@Contoso.com", "calendar": False,
+                                   "needs_signin": False})
+        self.assertIsNone(self.calendar._connected())
+        self.mail.accounts[0]["calendar"] = True
+        self.assertIsNotNone(self.calendar._connected())
+        self.assertIsNone(run(self.calendar._panel_account())["account"]["problem"])
+
+        # the mail module forgetting the account takes the calendar with it
+        self.calendar._forget_outlook_account("someone@else.com")
+        self.assertIsNotNone(run(self.calendar._panel_account())["account"])
+        self.calendar._forget_outlook_account("Alice@Contoso.com")
+        self.assertIsNone(run(self.calendar._panel_account())["account"])
+
+    def test_a_reminder_for_today_without_a_time_after_9am_is_refused(self):
+        self._connect()
+        self.clock.advance(hours=2)  # 10:00 in new york: today's 9:00 event would be in the past
+        reply = run(self.calendar.add_reminder("Call Sam", date="2026-12-03"))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("already passed today", reply["content"])
+        self.assertEqual([c for c in self.mail.calls if c[1] == "POST"], [])
+        # with a time later today, or no date (tomorrow), it's fine
+        self._ok(run(self.calendar.add_reminder("Call Sam", date="2026-12-03", time="15:00")))
+        self._ok(run(self.calendar.add_reminder("Call Sam")))
+        self.assertEqual(self.calendar.events[-1]["date"], "2026-12-04T00:00:00")
 
 
 if __name__ == "__main__":
