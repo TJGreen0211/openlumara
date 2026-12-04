@@ -1,0 +1,108 @@
+<!-- uses the email tab's styles (css/modals/settings/mail.css): the two tabs look alike -->
+<template x-if="activeCategory === 'calendar' && !activeModule && !activeChannel">
+    <div class="fullwidth mail-panel calendar-panel" x-init="$store.calendar.load()">
+        <h3 class="section-title">Calendar</h3>
+        <p class="section-desc">
+            Connect your iCloud calendar so that when you ask the assistant to remind you of something, it goes in
+            your calendar and your phone reminds you. Reminders for a day are all-day events with an alert at 9 AM;
+            reminders with a time alert at that time. Only you can use the calendar you connect here.
+        </p>
+
+        <div x-show="$store.calendar.loading" class="mail-empty">Loading…</div>
+
+        <template x-if="!$store.calendar.loading">
+            <div>
+                <!-- connected -->
+                <template x-if="$store.calendar.account">
+                    <div>
+                        <ul class="mail-accounts">
+                            <li class="mail-account">
+                                <div class="mail-account-info">
+                                    <span class="mail-account-email" x-text="$store.calendar.account.username"></span>
+                                    <span class="mail-account-meta">iCloud · app-specific password</span>
+                                    <span class="mail-test-result"
+                                          x-show="$store.calendar.testState && $store.calendar.testState !== 'testing'"
+                                          :class="{ failed: $store.calendar.testState !== 'ok' }"
+                                          x-text="$store.calendar.testState === 'ok' ? 'Connection works' : $store.calendar.testState"></span>
+                                </div>
+                                <button type="button" class="btn-small btn-secondary" @click="$store.calendar.test()"
+                                        :disabled="$store.calendar.testState === 'testing'"
+                                        x-text="$store.calendar.testState === 'testing' ? 'Testing…' : 'Test'"></button>
+                                <button type="button" class="btn-small btn-secondary mail-remove"
+                                        @click="$store.calendar.disconnect()">Disconnect</button>
+                            </li>
+                        </ul>
+
+                        <div class="mail-connect">
+                            <div class="item">
+                                <label for="calendar-choice">Put reminders in</label>
+                                <select id="calendar-choice" :disabled="$store.calendar.choosing"
+                                        @change="$store.calendar.choose($event.target.value)">
+                                    <template x-for="cal in $store.calendar.account.calendars" :key="cal.url">
+                                        <option :value="cal.url" x-text="cal.name"
+                                                :selected="cal.url === $store.calendar.account.calendar_url"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <p class="mail-help">
+                                Made a new calendar on your phone? Click Test to refresh this list.
+                            </p>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- not connected -->
+                <template x-if="!$store.calendar.account">
+                    <div class="mail-connect">
+                        <div class="mail-empty">No calendar connected yet.</div>
+                        <h4>Connect iCloud</h4>
+                        <form @submit.prevent="$store.calendar.connect()" autocomplete="off">
+                            <div class="mail-steps">
+                                <p class="mail-help">
+                                    iCloud needs an <strong>app-specific password</strong>: a separate password just
+                                    for this app. Your normal Apple ID password won't work.
+                                </p>
+                                <ol>
+                                    <li>
+                                        <span>Sign in to your Apple Account, open <strong>Sign-In and
+                                            Security</strong>, then <strong>App-Specific Passwords</strong>. It needs
+                                            two-factor authentication, which most Apple Accounts have on.</span>
+                                        <a class="btn-small btn-secondary" target="_blank" rel="noopener noreferrer"
+                                           href="https://account.apple.com/account/manage">Open Apple Account ↗</a>
+                                    </li>
+                                    <li><span>Create a password. Apple asks for a name: type
+                                        <strong>{{ config.get('title') or 'OpenLumara' }}</strong>.</span></li>
+                                    <li><span>Copy the password Apple shows (like abcd-efgh-ijkl-mnop) and paste it
+                                        below, with your Apple ID.</span></li>
+                                </ol>
+                            </div>
+
+                            <div class="item">
+                                <label for="calendar-username">Apple ID</label>
+                                <input id="calendar-username" type="text" inputmode="email" autocomplete="off"
+                                       placeholder="you@icloud.com" x-model="$store.calendar.form.username">
+                            </div>
+
+                            <div class="item">
+                                <label for="calendar-password">App-specific password</label>
+                                <input id="calendar-password" type="password" autocomplete="new-password"
+                                       placeholder="abcd-efgh-ijkl-mnop" x-model="$store.calendar.form.password">
+                            </div>
+
+                            <p class="mail-help">
+                                The password is stored on this server, unencrypted, in your own data folder. It is
+                                never shown to the assistant. You can revoke it in your Apple Account at any time.
+                            </p>
+
+                            <button type="submit" class="btn-small" :disabled="!$store.calendar.canConnect"
+                                    x-text="$store.calendar.connecting ? 'Connecting…' : 'Connect'"></button>
+                        </form>
+                    </div>
+                </template>
+
+                <div class="error-msg" x-show="$store.calendar.error" x-text="$store.calendar.error"></div>
+                <div class="mail-notice" x-show="$store.calendar.notice" x-text="$store.calendar.notice"></div>
+            </div>
+        </template>
+    </div>
+</template>

@@ -47,7 +47,7 @@ modules/channels are enabled, are admin-only, and more settings should move behi
 over time. Don't add new per-user settings unless they are personal preferences.
 
 Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
-notes, calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
+notes, calendar, connected iCloud calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
 timezone, coder sandboxes (`per_user_sandboxes`, default on), and config in
 `PER_USER_KEYS` / `PER_USER_CORE_KEYS` (`core/config.py`).
 
@@ -151,6 +151,15 @@ Known gaps, highest priority first:
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
   `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
   one, and an event whose job was deleted in Settings > Schedule has its reminder turned off.
+- iCloud calendar: each user connects their own Apple ID with an app-specific password
+  in Settings > Calendar (`/api/calendar/account`). It's stored by hand in
+  `data/{owner}/calendar_accounts.json`, never seeded to new users.
+  `calendar_add_reminder` writes the event over CalDAV: no time gives an all-day event
+  with a 9 AM alert, a time gives a timed event alerting as it starts. The local copy
+  keeps `remote` and `notify: False`, so there's no scheduler reminder and the phone
+  alerts. Edit/delete change the iCloud copy too. Without a connected calendar the tool
+  tells the AI to use a scheduled reminder. `CalDavClient` uses `requests` (no new
+  dependency) and only ever sends credentials to `https://*.icloud.com`.
 - A task's `last_status` is `error: ...` when the AI run fails (WebUI: the run entry's
   `error`; other channels: `send()` replies flagged `_error`).
 - Stored times are always UTC (`_parse_time`): jobs are ordered by their `next_run` text.

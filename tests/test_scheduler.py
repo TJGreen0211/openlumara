@@ -559,6 +559,14 @@ class ModuleTests(unittest.TestCase):
         text = self.module._welcome_text()
         self.assertIn("Every weekday at 7:30, check my email", text)
         self.assertIn("remind you 15 minutes before", text)
+        self.assertIn("Connect your iCloud calendar in Settings > Calendar", text)
+
+        # once the user has connected iCloud, it says so instead of telling them how
+        calendar = type("Calendar", (), {"_connected": lambda self: {"calendar_url": "x"}})()
+        self.manager.modules["calendar"] = calendar
+        text = self.module._welcome_text()
+        self.assertIn("Your iCloud calendar is connected", text)
+        self.assertNotIn("Settings > Calendar", text)
 
         # with repeating jobs off, it only offers one-offs
         self.module._settings["allow_recurring_jobs"] = False
@@ -699,6 +707,222 @@ class CalendarReminderTests(unittest.TestCase):
             module._settings = {}
             self.assertIsNone(await module.on_system_prompt())
         run(go())
+
+
+# ---- reminders in the user's iCloud calendar ------------------------------------
+PROPFIND_REPLY = """<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+<d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop>
+<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"""
+
+HOME_REPLY = """<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+<d:response><d:href>/1234/calendars/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/1234/calendars/home/</d:href><d:propstat><d:prop><d:displayname>Home</d:displayname>
+<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/1234/calendars/tasks/</d:href><d:propstat><d:prop><d:displayname>Tasks</d:displayname>
+<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+<c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/1234/calendars/work/</d:href><d:propstat><d:prop><d:displayname>Work</d:displayname>
+<d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop>
+<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"""
+
+
+class FakeICloud:
+    """iCloud's CalDAV server, as CalDavClient's `send`: redirects the principal to a
+    numbered server the way iCloud does, and keeps the events it's sent"""
+    SHARD = "https://p42-caldav.icloud.com"
+
+    def __init__(self):
+        self.requests = []   # (method, url, body)
+        self.events = {}     # url -> ics
+        self.reject = False
+        self.redirect_to = None
+
+    def __call__(self, method, url, headers, body):
+        self.requests.append((method, url, body))
+        if self.reject:
+            return 401, {}, b""
+        if self.redirect_to:
+            return 302, {"Location": self.redirect_to}, b""
+        if method == "PROPFIND" and url == "https://caldav.icloud.com/":
+            props = "<d:current-user-principal><d:href>/1234/principal/</d:href></d:current-user-principal>"
+            return 207, {}, PROPFIND_REPLY.format(href="/", props=props).encode()
+        if method == "PROPFIND" and url == "https://caldav.icloud.com/1234/principal/":
+            return 301, {"Location": self.SHARD + "/1234/principal/"}, b""
+        if method == "PROPFIND" and url == self.SHARD + "/1234/principal/":
+            props = (f"<c:calendar-home-set><d:href>{self.SHARD}:443/1234/calendars/</d:href>"
+                     "</c:calendar-home-set>")
+            return 207, {}, PROPFIND_REPLY.format(href="/1234/principal/", props=props).encode()
+        if method == "PROPFIND" and url == self.SHARD + ":443/1234/calendars/":
+            return 207, {}, HOME_REPLY.encode()
+        if method == "PUT":
+            created = url not in self.events
+            self.events[url] = body.decode()
+            return (201 if created else 204), {}, b""
+        if method == "DELETE":
+            return (204 if self.events.pop(url, None) else 404), {}, b""
+        return 404, {}, b""
+
+    def calls(self, method):
+        return [r for r in self.requests if r[0] == method]
+
+
+class CalendarICloudTests(unittest.TestCase):
+    """reminders the AI makes go in the user's connected iCloud calendar, with an alert there
+    and no reminder from the server"""
+
+    def setUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_icloud_test_")
+        CONFIG.clear()
+        CONFIG["modules"] = {"settings": {"time": {"timezone": "America/New_York"}}}
+        self.clock = Clock(at("2026-12-03T13:00:00"))  # 08:00 in new york
+        self._utcnow = sched.utcnow
+        sched.utcnow = self.clock
+        self.webui = FakeChannel("webui")
+        self.manager = types.SimpleNamespace(channels={"webui": self.webui})
+        self.manager.scheduler = sched.Scheduler(self.manager, clock=self.clock)
+        core.current_user.set("alice")
+        self.icloud = FakeICloud()
+        self.calendar = calendar_module.Calendar()
+        self.calendar.manager = self.manager
+        self.calendar.channel = self.webui
+        self.calendar._settings = {"notifications": True, "notification_window": 30, "notification_channel": "webui"}
+        run(self.calendar.on_ready())
+        self.calendar._caldav_send = self.icloud
+
+    def tearDown(self):
+        sched.utcnow = self._utcnow
+        core.current_user.set(None)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    def _connect(self):
+        return run(self.calendar._panel_connect(" alice@icloud.com ", "abcd-efgh-ijkl-mnop"))
+
+    def _ok(self, reply):
+        self.assertEqual(reply["status"], "success", reply["content"])
+        return reply["content"]
+
+    def _put(self):
+        puts = self.icloud.calls("PUT")
+        self.assertEqual(len(puts), 1)
+        return puts[0][1], puts[0][2].decode()
+
+    def test_connecting_lists_the_event_calendars_and_keeps_the_password_out_of_the_view(self):
+        view = self._connect()["account"]
+        self.assertEqual([c["name"] for c in view["calendars"]], ["Home", "Work"])  # not the tasks-only one
+        self.assertEqual(view["calendar_name"], "Home")
+        self.assertEqual(view["calendar_url"], FakeICloud.SHARD + ":443/1234/calendars/home/")
+        self.assertNotIn("password", json.dumps(view))
+        with open(os.path.join(DATA_DIR["path"], "alice", "calendar_accounts.json"), encoding="utf-8") as f:
+            stored = json.load(f)["icloud"]
+        self.assertEqual((stored["username"], stored["password"]), ("alice@icloud.com", "abcd-efgh-ijkl-mnop"))
+
+        view = run(self.calendar._panel_choose_calendar(FakeICloud.SHARD + ":443/1234/calendars/work/"))["account"]
+        self.assertEqual(view["calendar_name"], "Work")
+        with self.assertRaises(calendar_module.CalendarError):
+            run(self.calendar._panel_choose_calendar("https://p42-caldav.icloud.com/someone-else/"))
+        self.assertIsNone(run(self.calendar._panel_disconnect())["account"])
+
+    def test_a_wrong_password_saves_nothing(self):
+        self.icloud.reject = True
+        with self.assertRaises(calendar_module.CalendarError) as caught:
+            self._connect()
+        self.assertIn("didn't accept", str(caught.exception))
+        self.assertIsNone(run(self.calendar._panel_account())["account"])
+
+    def test_the_password_never_leaves_icloud(self):
+        self.icloud.redirect_to = "https://evil.example.com/"
+        with self.assertRaises(calendar_module.CalendarError):
+            self._connect()
+        self.assertTrue(all(calendar_module._icloud_url(url) for _, url, _ in self.icloud.requests))
+        self.assertFalse(calendar_module._icloud_url("http://caldav.icloud.com/"))
+        self.assertFalse(calendar_module._icloud_url("https://icloud.com.evil.example/"))
+
+    def test_a_reminder_for_a_day_is_all_day_with_a_9am_alert(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        url, ics = self._put()
+        self.assertTrue(url.startswith(FakeICloud.SHARD + ":443/1234/calendars/home/") and url.endswith(".ics"))
+        self.assertIn("DTSTART;VALUE=DATE:20261205\r\n", ics)
+        self.assertIn("DTEND;VALUE=DATE:20261206\r\n", ics)
+        self.assertIn("TRIGGER:PT9H\r\n", ics)
+        self.assertIn("SUMMARY:Renew passport\r\n", ics)
+        event = self.calendar.events[0]
+        self.assertEqual((event["date"], event["all_day"], event["notify"]), ("2026-12-05T00:00:00", True, False))
+        self.assertEqual(event["remote"]["url"], url)
+        # the phone reminds them: no reminder from the server as well
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+
+    def test_no_date_means_today_before_9am_and_tomorrow_after(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Call the bank")))
+        self.assertIn("DTSTART;VALUE=DATE:20261203\r\n", self._put()[1])
+        self.clock.advance(hours=2)  # 10:00 in new york
+        self.icloud.requests.clear()
+        self._ok(run(self.calendar.add_reminder("Call the bank")))
+        self.assertIn("DTSTART;VALUE=DATE:20261204\r\n", self._put()[1])
+
+    def test_a_reminder_with_a_time_is_a_timed_event_alerting_as_it_starts(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Call mom", date="2026-12-03", time="15:00")))
+        ics = self._put()[1]
+        # 15:00 in new york
+        self.assertIn("DTSTART:20261203T200000Z\r\n", ics)
+        self.assertIn("DTEND:20261203T203000Z\r\n", ics)
+        self.assertIn("TRIGGER:PT0S\r\n", ics)
+        self.assertFalse(self.calendar.events[0]["all_day"])
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+
+    def test_bad_or_past_times_are_refused(self):
+        self._connect()
+        for date, time in (("2026-12-03", "07:00"), ("2026-12-02", ""), ("", "25:00"), ("12/05/2026", "")):
+            reply = run(self.calendar.add_reminder("Too late", date=date, time=time))
+            self.assertEqual(reply["status"], "error", (date, time))
+        self.assertEqual(self.icloud.calls("PUT"), [])
+
+    def test_without_a_connected_calendar_the_ai_is_told_to_use_a_scheduled_reminder(self):
+        reply = run(self.calendar.add_reminder("Renew passport", date="2026-12-05"))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("Settings > Calendar", reply["content"])
+        self.assertIn("scheduled reminder", reply["content"])
+        self.assertEqual(self.icloud.requests, [])
+        self.assertIsNone(run(self.calendar.on_system_prompt()))
+
+    def test_the_system_prompt_points_reminders_at_the_calendar(self):
+        self._connect()
+        self.assertIn("calendar_add_reminder", run(self.calendar.on_system_prompt()))
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        self.assertIn("2026-12-05 (all day): Renew passport [in their iCloud calendar]",
+                      run(self.calendar.on_system_prompt()))
+
+    def test_editing_and_deleting_change_the_icloud_event(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        url, _ = self._put()
+        event_id = self.calendar.events[0]["id"]
+
+        # giving it a time makes it a timed reminder, at the same address in iCloud
+        self._ok(run(self.calendar.edit_event(event_id, day=6, hour=10, minute=30, should_notify=True)))
+        self.assertIn("DTSTART:20261206T153000Z\r\n", self.icloud.events[url])
+        self.assertFalse(self.calendar.events[0]["all_day"])
+        self.assertFalse(self.calendar.events[0]["notify"])
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+
+        self._ok(run(self.calendar.delete_event(event_id)))
+        self.assertEqual(self.icloud.calls("DELETE")[0][1], url)
+        self.assertEqual((self.icloud.events, list(self.calendar.events)), ({}, []))
+
+    def test_titles_are_escaped_and_long_lines_folded(self):
+        title = "Buy milk, eggs; and bread\\ " + "é" * 60
+        ics = calendar_module.reminder_ics("UID1", title, datetime.date(2026, 12, 5), now=at("2026-12-03T13:00:00"))
+        self.assertIn("SUMMARY:Buy milk\\, eggs\\; and bread\\\\ ", ics)
+        for line in ics.split("\r\n"):
+            self.assertLessEqual(len(line.encode("utf-8")), 75)
+        unfolded = ics.replace("\r\n ", "")
+        self.assertIn("é" * 60, unfolded)
 
 
 if __name__ == "__main__":

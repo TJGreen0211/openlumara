@@ -60,6 +60,13 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
         order: 98,
         isThemeCategory: true
     };
+    // only listed while the calendar module is loaded (see SETTINGS_STORE.sortedCategories)
+    categories.calendar = {
+        title: 'Calendar',
+        description: 'The calendar the assistant puts your reminders in',
+        order: 97.5,
+        isThemeCategory: true
+    };
     // only listed while the scheduler module is loaded (see SETTINGS_STORE.sortedCategories)
     categories.schedule = {
         title: 'Schedule',

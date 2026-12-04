@@ -1,15 +1,208 @@
 import core
+import asyncio
 import datetime
 import os
+import re
+import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+
+import requests
 import ulid
 
 REMINDER_HANDLER = "calendar"
 
+# ---------------------------------------------------------------------------
+# iCloud calendar (CalDAV). each user connects their own Apple ID with an app-specific
+# password in Settings > Calendar; reminders the AI makes go there as events with an
+# alert, so the user's phone does the reminding
+# ---------------------------------------------------------------------------
+ICLOUD_CALDAV = "https://caldav.icloud.com/"
+CALENDAR_ACCOUNTS = "calendar_accounts"
+# an all-day reminder alerts at this hour on its day
+REMINDER_HOUR = 9
+# how long a reminder with a time of day lasts in the calendar
+TIMED_REMINDER_MINUTES = 30
+
+DAV_NS = "DAV:"
+CALDAV_NS = "urn:ietf:params:xml:ns:caldav"
+
+
+class CalendarError(Exception):
+    """a problem to show the user (or tell the AI) as is"""
+
+
+def _icloud_url(url: str) -> bool:
+    """an Apple ID and its password only ever go to iCloud, over https"""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "icloud.com" or host.endswith(".icloud.com"))
+
+
+def ics_text(text: str) -> str:
+    """escapes a TEXT value (RFC 5545 3.3.11)"""
+    text = text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    return text.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+
+
+def ics_fold(line: str) -> str:
+    """folds a content line at 75 bytes, never inside a UTF-8 character"""
+    data = line.encode("utf-8")
+    parts = []
+    while len(data) > (75 if not parts else 74):
+        cut = 75 if not parts else 74
+        while cut > 0 and (data[cut] & 0xC0) == 0x80:
+            cut -= 1
+        parts.append(data[:cut])
+        data = data[cut:]
+    parts.append(data)
+    return "\r\n ".join(part.decode("utf-8") for part in parts)
+
+
+def reminder_ics(uid: str, title: str, day: datetime.date, starts: datetime.datetime = None,
+                 now: datetime.datetime = None) -> str:
+    """a calendar event with an alert. without `starts` it's all day on `day`, alerting at
+    REMINDER_HOUR that morning in whatever timezone the phone is in; with `starts` (an aware
+    datetime) it lasts TIMED_REMINDER_MINUTES and alerts as it starts"""
+    utc = datetime.timezone.utc
+    stamp = (now or datetime.datetime.now(utc)).astimezone(utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//OpenLumara//Calendar//EN",
+        "CALSCALE:GREGORIAN",
+        "BEGIN:VEVENT",
+        f"UID:{uid}",
+        f"DTSTAMP:{stamp}",
+        f"SUMMARY:{ics_text(title)}",
+    ]
+    if starts is None:
+        lines += [
+            f"DTSTART;VALUE=DATE:{day:%Y%m%d}",
+            f"DTEND;VALUE=DATE:{day + datetime.timedelta(days=1):%Y%m%d}",
+            # an all-day reminder doesn't make the user look busy
+            "TRANSP:TRANSPARENT",
+        ]
+        # relative to the start of the day: the same trigger Apple's own "on the day at 9 AM" uses
+        trigger = f"PT{REMINDER_HOUR}H"
+    else:
+        begin = starts.astimezone(utc)
+        end = begin + datetime.timedelta(minutes=TIMED_REMINDER_MINUTES)
+        lines += [f"DTSTART:{begin:%Y%m%dT%H%M%SZ}", f"DTEND:{end:%Y%m%dT%H%M%SZ}"]
+        trigger = "PT0S"
+    lines += [
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        f"DESCRIPTION:{ics_text(title)}",
+        f"TRIGGER:{trigger}",
+        "END:VALARM",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return "\r\n".join(ics_fold(line) for line in lines) + "\r\n"
+
+
+def event_url(calendar_url: str, uid: str) -> str:
+    """where a new event with this uid goes in the calendar"""
+    base = calendar_url if calendar_url.endswith("/") else calendar_url + "/"
+    return urllib.parse.urljoin(base, f"{uid}.ics")
+
+
+def _find_href(tree, tag: str):
+    return (tree.findtext(f".//{tag}/{{{DAV_NS}}}href") or "").strip() or None
+
+
+class CalDavClient:
+    """one iCloud account over CalDAV. blocking: use it from a worker thread.
+    `send(method, url, headers, body) -> (status, headers, content)` replaces the HTTP
+    call (tests)"""
+
+    def __init__(self, username: str, password: str, send=None):
+        self.auth = (username, password)
+        self._send = send or self._http
+
+    def _http(self, method, url, headers, body):
+        reply = requests.request(method, url, headers=headers, data=body, auth=self.auth,
+                                 timeout=30, allow_redirects=False)
+        return reply.status_code, reply.headers, reply.content
+
+    def request(self, method: str, url: str, body: bytes = None, headers: dict = None):
+        """-> (status, final url, content). follows iCloud's redirects to its other servers"""
+        for _ in range(5):
+            if not _icloud_url(url):
+                raise CalendarError("iCloud sent the request to a server that isn't iCloud, so it was stopped.")
+            try:
+                status, reply_headers, content = self._send(method, url, dict(headers or {}), body)
+            except requests.RequestException as e:
+                raise CalendarError(f"Couldn't reach iCloud ({type(e).__name__}).")
+            location = reply_headers.get("Location") or reply_headers.get("location")
+            if status in (301, 302, 303, 307, 308) and location:
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if status == 401:
+                raise CalendarError("iCloud didn't accept that Apple ID and app-specific password.")
+            return status, url, content
+        raise CalendarError("iCloud redirected too many times.")
+
+    def propfind(self, url: str, props: str, depth: str = "0"):
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                f'<d:propfind xmlns:d="{DAV_NS}" xmlns:c="{CALDAV_NS}"><d:prop>{props}</d:prop></d:propfind>')
+        status, final, content = self.request(
+            "PROPFIND", url, body.encode("utf-8"),
+            {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"})
+        if status != 207:
+            raise CalendarError(f"iCloud didn't list the calendars (it answered {status}).")
+        try:
+            return final, ET.fromstring(content)
+        except ET.ParseError:
+            raise CalendarError("iCloud sent an answer that couldn't be read.")
+
+    def calendars(self) -> list:
+        """[{url, name}]: the account's calendars that can hold events"""
+        final, tree = self.propfind(ICLOUD_CALDAV, "<d:current-user-principal/>")
+        principal = _find_href(tree, f"{{{DAV_NS}}}current-user-principal")
+        if not principal:
+            raise CalendarError("iCloud didn't say where this account's calendars are.")
+        final, tree = self.propfind(urllib.parse.urljoin(final, principal), "<c:calendar-home-set/>")
+        home = _find_href(tree, f"{{{CALDAV_NS}}}calendar-home-set")
+        if not home:
+            raise CalendarError("iCloud didn't say where this account's calendars are.")
+        final, tree = self.propfind(
+            urllib.parse.urljoin(final, home),
+            "<d:displayname/><d:resourcetype/><c:supported-calendar-component-set/>", depth="1")
+
+        found = []
+        for response in tree.findall(f"{{{DAV_NS}}}response"):
+            href = (response.findtext(f"{{{DAV_NS}}}href") or "").strip()
+            if not href or response.find(f".//{{{DAV_NS}}}resourcetype/{{{CALDAV_NS}}}calendar") is None:
+                continue
+            # a calendar that only holds tasks (VTODO) can't take events
+            components = [c.get("name") for c in response.iter(f"{{{CALDAV_NS}}}comp")]
+            if components and "VEVENT" not in components:
+                continue
+            name = (response.findtext(f".//{{{DAV_NS}}}displayname") or "").strip() or "Calendar"
+            found.append({"url": urllib.parse.urljoin(final, href), "name": name})
+        return found
+
+    def put_event(self, url: str, ics: str) -> str:
+        """saves (or replaces) the event at `url` (see event_url); -> where it ended up"""
+        status, final, _ = self.request(
+            "PUT", url, ics.encode("utf-8"), {"Content-Type": "text/calendar; charset=utf-8"})
+        if status not in (200, 201, 204):
+            raise CalendarError(f"iCloud didn't save the event (it answered {status}).")
+        return final
+
+    def delete_event(self, url: str):
+        status, _, _ = self.request("DELETE", url)
+        # 404: the user already deleted it on their phone
+        if status not in (200, 204, 404):
+            raise CalendarError(f"iCloud didn't delete the event (it answered {status}).")
+
 
 class Calendar(core.module.Module):
-    """Lets your AI manage a calendar for you"""
-
-    # TODO: add caldav support, iCal support, etc. maybe also google cal
+    """Lets your AI manage a calendar for you. Each user can also connect their own iCloud calendar in \
+Settings > Calendar: then when they ask to be reminded of something, the AI puts it in their calendar with an \
+alert, so their phone reminds them."""
 
     settings = {
         "insert_system_prompt": {
@@ -48,6 +241,10 @@ class Calendar(core.module.Module):
         # per-owner event storage lists, keyed by username.
         # None = the global (shared, non-webui) calendar
         self._events = {}
+        # per-user connected calendar (iCloud), keyed by username
+        self._accounts_cache = {}
+        # tests replace the HTTP call to iCloud
+        self._caldav_send = None
 
         # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
         # survive restarts and show up in Settings > Schedule. events from before that
@@ -78,6 +275,29 @@ class Calendar(core.module.Module):
         deleted user's in-memory events. (their reminder jobs go with the scheduler's
         own cleanup)"""
         self._events.pop(username, None)
+        self._accounts_cache.pop(username, None)
+
+    # -- the user's connected calendar (iCloud) --
+    @property
+    def _account_store(self):
+        """this user's connected calendar: data/{user}/calendar_accounts.json. built by hand,
+        not with user_storage(): that seeds a new user's file from the global one, which
+        would hand the single-user owner's Apple ID password to every new account"""
+        user = core.current_user.get()
+        if user not in self._accounts_cache:
+            self._accounts_cache[user] = core.storage.StorageDict(
+                CALENDAR_ACCOUNTS, "json", path=core.get_data_path())
+        return self._accounts_cache[user]
+
+    def _connected(self):
+        """the user's iCloud account with a calendar picked, or None"""
+        account = self._account_store.get("icloud")
+        if account and account.get("calendar_url"):
+            return account
+        return None
+
+    def _client(self, account) -> CalDavClient:
+        return CalDavClient(account["username"], account["password"], send=self._caldav_send)
 
     @property
     def events(self):
@@ -235,17 +455,119 @@ class Calendar(core.module.Module):
 
         return -1
 
+    def _event_line(self, event) -> str:
+        if event.get("all_day"):
+            when = f"{event['date'][:10]} (all day)"
+        else:
+            when = event["date"]
+        where = " [in their iCloud calendar]" if event.get("remote") else ""
+        return f"{event.get('id')}: on {when}: {event['title']}{where}"
+
     async def on_system_prompt(self):
-        matches = await self._get_events_in_range()
-        output = []
+        parts = []
+        account = self._connected()
+        if account:
+            parts.append(
+                f"The user has connected their iCloud calendar \"{account.get('calendar_name')}\". When they ask to "
+                "be reminded of something, or tell you about something they need to do, use calendar_add_reminder: "
+                "it goes in that calendar with an alert, and their phone reminds them. Don't also schedule a "
+                "reminder for it.")
 
-        for event in matches:
-            output.append(f"{event.get('id')}: on {event['date']}: {event['title']}")
+        output = [self._event_line(event) for event in await self._get_events_in_range()]
+        if output:
+            parts.append("\n".join(output))
 
-        if not output:
-            return None
+        return "\n\n".join(parts) or None
 
-        return "\n".join(output)
+    # -- reminders in the user's own calendar --
+    def _reminder_when(self, date: str, time: str, now: datetime.datetime):
+        """-> (day, time of day or None) from the AI's arguments, in the user's local time.
+        no date: today, or tomorrow once the alert's time has passed"""
+        at = None
+        if (time or "").strip():
+            match = re.fullmatch(r"(\d{1,2}):(\d{2})", time.strip())
+            if not match or int(match[1]) > 23 or int(match[2]) > 59:
+                raise CalendarError("time must be 24-hour HH:MM, eg. '15:00'.")
+            at = datetime.time(int(match[1]), int(match[2]))
+        if (date or "").strip():
+            try:
+                day = datetime.date.fromisoformat(date.strip())
+            except ValueError:
+                raise CalendarError("date must be YYYY-MM-DD.")
+        else:
+            alert = at or datetime.time(REMINDER_HOUR)
+            day = now.date() if now.time() < alert else now.date() + datetime.timedelta(days=1)
+        return day, at
+
+    def _remote_ics(self, event, owner) -> str:
+        """the iCloud copy of one of our reminder events"""
+        when = datetime.datetime.fromisoformat(event["date"])
+        starts = None
+        if not event.get("all_day"):
+            starts = when.replace(tzinfo=core.scheduler.user_timezone(owner))
+        return reminder_ics(event["remote"]["uid"], event["title"], when.date(), starts,
+                            now=core.scheduler.utcnow())
+
+    async def add_reminder(self, title: str, date: str = "", time: str = ""):
+        """Puts a reminder in the user's own calendar (iCloud), where their phone alerts them. Use it when the \
+user asks to be reminded of something, or tells you about something they need to do. Without a time it's an \
+all-day event on that day with an alert at 9 AM; with a time it's an event at that time with an alert as it starts.
+
+        Args:
+            title: What to remind them of, short, eg. 'Renew passport'.
+            date: The day, YYYY-MM-DD, in the user's local time. Leave empty for today (tomorrow if it's already \
+past the alert's time).
+            time: A time of day, 24-hour HH:MM, eg. '15:00', for a reminder at that time. Leave empty for an \
+all-day reminder.
+        """
+        title = (title or "").strip()
+        if not title:
+            return self.result("The reminder needs a title.", success=False)
+        account = self._connected()
+        if not account:
+            return self.result(
+                "The user hasn't connected a calendar (they can in Settings > Calendar), so this can't go in "
+                "their calendar. Use a scheduled reminder instead.", success=False)
+
+        owner = core.current_user.get()
+        tz = core.scheduler.user_timezone(owner)
+        now = core.scheduler.utcnow().astimezone(tz)
+        try:
+            day, at = self._reminder_when(date, time, now)
+        except CalendarError as e:
+            return self.result(str(e), success=False)
+        starts = datetime.datetime.combine(day, at, tzinfo=tz) if at else None
+        if (starts and starts <= now) or (not starts and day < now.date()):
+            return self.result("That time has already passed. Check the date with the user.", success=False)
+
+        uid = str(uuid.uuid4()).upper()
+        ics = reminder_ics(uid, title, day, starts, now=now)
+        try:
+            url = await asyncio.to_thread(
+                self._client(account).put_event, event_url(account["calendar_url"], uid), ics)
+        except CalendarError as e:
+            return self.result(f"Couldn't add it to the user's iCloud calendar: {e}", success=False)
+
+        event = {
+            "id": str(ulid.ULID()),
+            "user": owner,
+            "title": title,
+            "date": datetime.datetime.combine(day, at or datetime.time()).isoformat(),
+            "all_day": at is None,
+            # the alert is in their calendar; the server doesn't remind them as well
+            "notify": False,
+            "remote": {"uid": uid, "url": url, "calendar": account.get("calendar_name")},
+        }
+        self.events.append(event)
+        self.events.save()
+
+        if at is None:
+            when = f"all day on {day.isoformat()}, with an alert at {REMINDER_HOUR}:00 that morning"
+        else:
+            when = f"on {day.isoformat()} at {at:%H:%M}, with an alert then"
+        return self.result(
+            f"Added \"{title}\" to the user's iCloud calendar \"{account.get('calendar_name')}\" {when}. "
+            f"Event id {event['id']}.")
 
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
         event = {
@@ -295,6 +617,25 @@ class Calendar(core.module.Module):
             )
         )
 
+        owner = core.current_user.get()
+        if event.get("remote"):
+            # a reminder in the user's iCloud calendar: change it there first. a time makes an
+            # all-day reminder a timed one; its alert stays in their calendar
+            account = self._connected()
+            if not account:
+                return self.result("The user's iCloud calendar isn't connected any more, so this reminder "
+                                   "can't be changed. They can reconnect it in Settings > Calendar.", success=False)
+            changed = dict(event, title=title or event["title"], date=new_date_iso,
+                           all_day=bool(event.get("all_day")) and hour is None and minute is None)
+            try:
+                await asyncio.to_thread(self._client(account).put_event, event["remote"]["url"],
+                                        self._remote_ics(changed, owner))
+            except CalendarError as e:
+                return self.result(f"Couldn't change it in the user's iCloud calendar: {e}", success=False)
+            event.update(changed)
+            self.events.save()
+            return self.result(f"event {event['id']} edited in the user's iCloud calendar")
+
         event["title"] = title or event['title']
         event["date"] = new_date_iso
         if should_notify is not None:
@@ -302,10 +643,9 @@ class Calendar(core.module.Module):
         event["notify_channel"] = notify_channel or event.get('notify_channel')
         # backfill the owner for legacy events (created before the field
         # existed), using the user doing the edit, who owns this calendar
-        event.setdefault("user", core.current_user.get())
+        event.setdefault("user", owner)
 
         # re-time the reminder (or drop it), keeping the chat it goes to
-        owner = core.current_user.get()
         old_job = self.manager.scheduler.get(owner, event.get("reminder_job") or "")
         _, asked_in = core.scheduler.asked_from(self.channel)
         chat_id = (old_job or {}).get("chat_id") or asked_in
@@ -322,10 +662,23 @@ class Calendar(core.module.Module):
         if index < 0:
             return self.result("Error: Event with that ID does not exist", success=False)
 
+        note = ""
+        remote = self.events[index].get("remote")
+        if remote:
+            account = self._connected()
+            if account:
+                try:
+                    await asyncio.to_thread(self._client(account).delete_event, remote["url"])
+                except CalendarError as e:
+                    return self.result(f"Couldn't delete it from the user's iCloud calendar: {e}", success=False)
+            else:
+                note = (" Their iCloud calendar isn't connected any more, so it's still there: they can delete "
+                        "it on their phone.")
+
         event = self.events.pop(index)
         self._disarm_reminder(event, core.current_user.get())
         self.events.save()
-        return self.result(f"event {id} deleted")
+        return self.result(f"event {id} deleted.{note}")
 
     @core.module.command("calendar", send_to_ai=False)
     async def cmd_calendar(self, args: list):
@@ -390,8 +743,89 @@ class Calendar(core.module.Module):
         if not matches:
             return self.result("No events found in this range.", success=False)
 
-        output = []
-        for event in matches:
-            output.append(f"{event.get('id')}: on {event['date']}: {event['title']}")
+        return self.result("\n".join(self._event_line(event) for event in matches))
 
-        return self.result("\n".join(output))
+    # -- WebUI panel (settings > calendar); always the logged-in user's own account --
+    def _panel_view(self) -> dict:
+        # never hand the password back to the browser
+        account = self._account_store.get("icloud")
+        if not account:
+            return {"account": None}
+        return {"account": {
+            "provider": "icloud",
+            "username": account.get("username", ""),
+            "calendar_url": account.get("calendar_url", ""),
+            "calendar_name": account.get("calendar_name", ""),
+            "calendars": account.get("calendars", []),
+            "added": account.get("added", ""),
+        }}
+
+    async def _panel_account(self) -> dict:
+        return self._panel_view()
+
+    async def _panel_connect(self, username: str, password: str) -> dict:
+        """lists the account's calendars before saving, so a saved account is one that works"""
+        username = (username or "").strip()
+        # app-specific passwords are shown as abcd-efgh-ijkl-mnop; pasted spaces don't belong
+        password = re.sub(r"\s+", "", password or "")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", username):
+            raise CalendarError("Enter your Apple ID (the email address you sign in to iCloud with).")
+        if not password:
+            raise CalendarError("Enter an app-specific password.")
+
+        calendars = await asyncio.to_thread(CalDavClient(username, password, send=self._caldav_send).calendars)
+        if not calendars:
+            raise CalendarError("No calendars were found in this iCloud account.")
+
+        store = self._account_store
+        previous = store.get("icloud") or {}
+        chosen = next((c for c in calendars if c["url"] == previous.get("calendar_url")), calendars[0])
+        store["icloud"] = {
+            "provider": "icloud",
+            "username": username,
+            "password": password,
+            "calendars": calendars,
+            "calendar_url": chosen["url"],
+            "calendar_name": chosen["name"],
+            "added": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        store.save()
+        self.log("calendar", f"connected iCloud for user {core.current_user.get() or '(global)'}")
+        return self._panel_view()
+
+    async def _panel_choose_calendar(self, url: str) -> dict:
+        store = self._account_store
+        account = store.get("icloud")
+        if not account:
+            raise CalendarError("No iCloud calendar is connected.")
+        chosen = next((c for c in account.get("calendars", []) if c["url"] == url), None)
+        if chosen is None:
+            raise CalendarError("That calendar isn't in this iCloud account.")
+        account["calendar_url"] = chosen["url"]
+        account["calendar_name"] = chosen["name"]
+        store.save()
+        return self._panel_view()
+
+    async def _panel_test(self) -> dict:
+        """signs in again and refreshes the list of calendars"""
+        store = self._account_store
+        account = store.get("icloud")
+        if not account:
+            raise CalendarError("No iCloud calendar is connected.")
+        calendars = await asyncio.to_thread(self._client(account).calendars)
+        account["calendars"] = calendars
+        chosen = next((c for c in calendars if c["url"] == account.get("calendar_url")), None)
+        if chosen is not None:
+            account["calendar_name"] = chosen["name"]
+        store.save()
+        if chosen is None:
+            raise CalendarError(f"The calendar \"{account.get('calendar_name')}\" isn't in this iCloud account any "
+                                "more. Pick another one.")
+        return self._panel_view()
+
+    async def _panel_disconnect(self) -> dict:
+        store = self._account_store
+        if "icloud" in store:
+            del store["icloud"]
+            store.save()
+        return self._panel_view()

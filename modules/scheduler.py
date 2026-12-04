@@ -88,6 +88,15 @@ your own timezone. You can see, pause and delete your jobs in Settings > Schedul
             window = core.config.get("modules", "settings", "calendar", "notification_window", default=30)
             lines += ["", f'**Keep your calendar.** "Add lunch with Sam on Friday at 12:30" and I\'ll remind you '
                           f"{window} minutes before."]
+            connected = getattr(modules["calendar"], "_connected", lambda: None)()
+            if connected:
+                lines += ["", "**Reminders on your phone.** Your iCloud calendar is connected, so \"remind me "
+                              "to...\" goes straight into it: an all-day event with a 9 AM alert, or an alert at "
+                              "the time if you give one."]
+            else:
+                lines += ["", "**Get reminders on your iPhone.** Connect your iCloud calendar in Settings > "
+                              "Calendar and \"remind me to...\" goes straight into it: an all-day event with a "
+                              "9 AM alert, or an alert at the time if you give one."]
         lines += [
             "",
             "**Where things show up.** One-off reminders and tasks come back to the chat you asked in. "
@@ -108,7 +117,8 @@ your own timezone. You can see, pause and delete your jobs in Settings > Schedul
     async def add_job(self, action: str, kind: str = "task", title: str = "", in_duration: str = "",
                       at_time: str = "", on_date: str = "", days: str = "", repeat: bool = False):
         """Schedules a reminder or a task for the user. A 'reminder' shows the user `action` word for word at \
-the time, with no AI involved: use it for "remind me to...". A 'task' has you carry out `action` at the time, with \
+the time, with no AI involved: use it for "remind me to...", unless the user has connected a calendar for \
+reminders (then use calendar_add_reminder). A 'task' has you carry out `action` at the time, with \
 your tools, and report back: use it for things like "every morning, check my email and tell me what's urgent". Give \
 either in_duration or at_time. Times are the user's local time. One-off results arrive in this chat; repeating jobs \
 get a chat of their own.

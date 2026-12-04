@@ -45,10 +45,12 @@ SETTINGS_STORE = {
         const memoryAvailable = systemData?.memory_available;
         const mailAvailable = systemData?.mail_available;
         const scheduleAvailable = systemData?.schedule_available;
+        const calendarAvailable = systemData?.calendar_available;
         return Object.entries(this.categories)
             .filter(([cat]) => cat !== 'memories' || memoryAvailable)
             .filter(([cat]) => cat !== 'mail' || mailAvailable)
             .filter(([cat]) => cat !== 'schedule' || scheduleAvailable)
+            .filter(([cat]) => cat !== 'calendar' || calendarAvailable)
             .sort(([a, catA], [b, catB]) => (catA.order || 0) - (catB.order || 0));
     },
 

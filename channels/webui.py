@@ -2206,6 +2206,49 @@ async def create_fastapi(channel):
         return await _mail_call(request, "_panel_remove_account", account_id)
 
     # ----------------------------
+    # The user's connected calendar (settings > calendar, modules/calendar.py)
+    # always the current user's own; the password goes in, never back out
+    # ----------------------------
+    async def _calendar_call(request, fn, *args):
+        calendar = channel.manager.modules.get("calendar")
+        if not calendar:
+            return api_result("calendar module not available", success=False)
+        if request.method != "GET" and channel.config.get("require_login", False) and not _verify_csrf(request):
+            return api_result("CSRF token missing or invalid", success=False)
+        try:
+            return api_result(await getattr(calendar, fn)(*args))
+        except Exception as e:
+            return api_result(str(e), success=False)
+
+    @app.get("/api/calendar/account")
+    async def calendar_account(request: fastapi.Request):
+        """The current user's connected iCloud calendar, if any"""
+        return await _calendar_call(request, "_panel_account")
+
+    @app.post("/api/calendar/account")
+    async def calendar_connect(request: fastapi.Request):
+        """Connects iCloud (signs in and lists the calendars first, so only a working account is saved)"""
+        body = await request.json()
+        return await _calendar_call(
+            request, "_panel_connect", str(body.get("username") or ""), str(body.get("password") or ""))
+
+    @app.post("/api/calendar/account/calendar")
+    async def calendar_choose(request: fastapi.Request):
+        """Picks which of the account's calendars reminders go in"""
+        body = await request.json()
+        return await _calendar_call(request, "_panel_choose_calendar", str(body.get("url") or ""))
+
+    @app.post("/api/calendar/account/test")
+    async def calendar_test(request: fastapi.Request):
+        """Signs in again and refreshes the list of calendars"""
+        return await _calendar_call(request, "_panel_test")
+
+    @app.delete("/api/calendar/account")
+    async def calendar_disconnect(request: fastapi.Request):
+        """Disconnects iCloud and forgets the password"""
+        return await _calendar_call(request, "_panel_disconnect")
+
+    # ----------------------------
     # Scheduled jobs (settings > schedule, and the strip on a job's chat)
     # always the current user's own jobs (None in single-user mode)
     # ----------------------------
@@ -2396,6 +2439,8 @@ if (popup) {{
             "mail_available": "mail" in channel.manager.modules,
             # and the schedule tab and the scheduler module
             "schedule_available": "scheduler" in channel.manager.modules,
+            # and the calendar tab (connecting iCloud) and the calendar module
+            "calendar_available": "calendar" in channel.manager.modules,
         }
 
         return api_result(data)
