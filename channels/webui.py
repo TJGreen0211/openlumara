@@ -823,6 +823,22 @@ def api_result(obj = None, success: bool = True):
     return {"data": result, "success": success}
 
 
+def category_allowed(category, metadata):
+    """built-in categories only take their own kind of chat, and their names (any
+    capitalisation) can't be used for the user's own. js/stores/chat.js
+    BUILT_IN_CATEGORIES has the same rules"""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    kinds = {
+        "general": True,
+        core.scheduler.CHECKINS_CATEGORY: bool(metadata.get("scheduled_job") or metadata.get("checkins_welcome")),
+        core.chat.MEETINGS_CATEGORY: bool(metadata.get("meeting_room")),
+    }
+    for name, fits in kinds.items():
+        if category.casefold() == name.casefold():
+            return category == name and fits
+    return True
+
+
 def _parse_replace_paths(raw):
     """Validates the settings payload's `replace_paths`: a list of non-empty string-key lists."""
     if not isinstance(raw, list):
@@ -1237,6 +1253,11 @@ async def create_fastapi(channel):
         except Exception:
             pass
 
+        if not isinstance(category, str) or not category.strip():
+            category = "general"
+        if not category_allowed(category, metadata):
+            return api_result(f"{category} is a built-in category for its own kind of chat", success=False)
+
         kwargs = {"category": category}
         if title:
             kwargs["title"] = title
@@ -1289,6 +1310,9 @@ async def create_fastapi(channel):
             index = uctx.chat._find_index(chat_id)
             if index is None:
                 return api_result("Chat not found", success=False)
+
+            if not category_allowed(new_category, uctx.chat.get("metadata", index=index)):
+                return api_result(f"That chat can't go in {new_category}", success=False)
 
             await uctx.chat.set("category", new_category, index=index)
 

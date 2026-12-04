@@ -521,5 +521,32 @@ class CheckinsWelcomeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self._ensure())
 
 
+class BuiltInCategoryTest(unittest.TestCase):
+    """category_allowed(): what /api/chat/new and /api/chat/category accept"""
+
+    allowed = staticmethod(webui_mod.category_allowed)
+
+    def test_meetings_takes_meeting_rooms_only(self):
+        self.assertTrue(self.allowed("Meetings", {"meeting_room": True}))
+        self.assertFalse(self.allowed("Meetings", {}))
+        self.assertFalse(self.allowed("Meetings", None))
+        # a room that was ended is a plain chat again
+        self.assertFalse(self.allowed("Meetings", {"meeting_room": False}))
+
+    def test_check_ins_takes_job_chats_and_the_welcome(self):
+        self.assertTrue(self.allowed("Check-ins", {"scheduled_job": "abc"}))
+        self.assertTrue(self.allowed("Check-ins", {"checkins_welcome": True}))
+        self.assertFalse(self.allowed("Check-ins", {"meeting_room": True}))
+
+    def test_any_chat_can_go_to_general_or_its_own_categories(self):
+        for metadata in ({}, {"meeting_room": True}, {"scheduled_job": "abc"}):
+            self.assertTrue(self.allowed("general", metadata))
+            self.assertTrue(self.allowed("Work", metadata))
+
+    def test_built_in_names_are_reserved_in_any_capitalisation(self):
+        for name in ("meetings", "MEETINGS", "check-ins", "General", "GENERAL"):
+            self.assertFalse(self.allowed(name, {"meeting_room": True, "scheduled_job": "abc"}), name)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

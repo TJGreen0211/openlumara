@@ -135,6 +135,14 @@ Known gaps, highest priority first:
   `core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in `js/stores/meets.js`).
   Check-ins and Meetings have their own icons from the design canvas
   (`templates/svg/checkins.svg`, `meetings.svg`) in the sidebar and move-to-category menu.
+  A divider in the sidebar separates them from the user's own categories.
+  Built-in categories take only their own kind of chat: Meetings takes `meeting_room` chats,
+  Check-ins takes `scheduled_job` and `checkins_welcome` chats. Their names, in any
+  capitalisation, can't be used for a user's category. `category_allowed()` in
+  `channels/webui.py` enforces this on create/move; `BUILT_IN_CATEGORIES` in
+  `js/stores/chat.js` mirrors it for the move menu and drag-and-drop. A chat can leave its
+  built-in category and come back: the move menu offers it even while it's empty and hidden.
+  Ending a meeting room makes it a plain chat that can't go back into Meetings.
   Meetings has no welcome chat: it shows only while it has chats. A meeting that fails to
   start deletes the empty chat it made (`meets.js` `_madeChatId`), and moving the last chat
   out of the category you're viewing follows the chat to its new category.

@@ -35,6 +35,15 @@ const COMMAND_TURNS = new Map();
 // a cached chat lands where they were instead of at the previous chat's offset
 const SCROLL_POSITIONS = new Map();
 
+// built-in categories and the chats each one takes; their names (any capitalisation)
+// can't be used for the user's own. channels/webui.py category_allowed() enforces the
+// same rules. names match core/scheduler.py CHECKINS_CATEGORY, core/chat.py MEETINGS_CATEGORY
+const BUILT_IN_CATEGORIES = {
+    'general': () => true,
+    'Check-ins': m => !!(m?.scheduled_job || m?.checkins_welcome),
+    'Meetings': m => !!m?.meeting_room,
+};
+
 function chatState(chatId) {
     if (!CHAT_STATE[chatId]) {
         CHAT_STATE[chatId] = makeReactive({
@@ -72,6 +81,7 @@ CHAT_STORE = {
 
     draggedChatId: null,
     draggedChatCategory: null,
+    draggedChatMeta: null,
     dragHoverCategory: null,
     categoryCounts: {},
     // category -> chats in it with a scheduled result the user hasn't opened yet
@@ -491,9 +501,16 @@ CHAT_STORE = {
     },
 
     async moveChatToCategory(chatId, targetCategory) {
-        if (chatId === null || targetCategory === null) return;
+        if (chatId === null || targetCategory === null) return false;
 
-        await simpleApiPost(`/api/chat/category/${chatId}`, { category: targetCategory });
+        try {
+            await simpleApiPost(`/api/chat/category/${chatId}`, { category: targetCategory });
+        } catch (err) {
+            // refused, eg. undoing the move of a plain chat that had been put in
+            // Meetings before only meeting rooms could go there
+            console.warn('chat not moved:', err);
+            return false;
+        }
 
         if (this.selectedChat === chatId) {
             this.selectedCategory = targetCategory;
@@ -507,6 +524,7 @@ CHAT_STORE = {
         if (!this.categories.includes(this.selectedCategory)) {
             await this.selectCategory(targetCategory);
         }
+        return true;
     },
 
     // shared entry point for drag/drop and the sidebar overflow menu
@@ -517,19 +535,23 @@ CHAT_STORE = {
         const source = fromCategory ?? listed?.category ?? (this.selectedChat === chatId ? this.chat.category : null);
         if (!source || source === targetCategory) return false;
 
-        await this.moveChatToCategory(chatId, targetCategory);
+        if (!await this.moveChatToCategory(chatId, targetCategory)) return false;
         this.showMoveToast(chatId, source, targetCategory);
         return true;
     },
 
     async dropChatOnCategory(category) {
+        const allowed = this.canDrop(category);
         const chatId = this.draggedChatId;
         const fromCategory = this.draggedChatCategory;
         this.draggedChatId = null;
         this.draggedChatCategory = null;
+        this.draggedChatMeta = null;
         this.dragHoverCategory = null;
 
-        await this.requestMove(chatId, category, fromCategory);
+        if (allowed) {
+            await this.requestMove(chatId, category, fromCategory);
+        }
     },
 
     showMoveToast(chatId, fromCategory, toCategory) {
@@ -548,6 +570,43 @@ CHAT_STORE = {
 
     categoryLabel(category) {
         return category === 'general' ? 'General' : category;
+    },
+
+    isBuiltIn(category) {
+        return Object.hasOwn(BUILT_IN_CATEGORIES, category);
+    },
+
+    // the user's own categories come after the built-in ones (the server sorts
+    // those first); the sidebar draws a divider above this one
+    get firstOwnCategory() {
+        return this.categories.find(c => !this.isBuiltIn(c)) ?? null;
+    },
+
+    // a meeting can leave Meetings and come back, as long as it's still a meeting
+    // room; a plain chat is never offered Meetings or Check-ins
+    canMoveTo(chat, category) {
+        if (!chat || category === chat.category) return false;
+        const fits = BUILT_IN_CATEGORIES[category];
+        return !this.isBuiltIn(category) || fits(chat.metadata);
+    },
+
+    // the move menu: a built-in category is offered to its own kind of chat even
+    // while it's empty and gone from the sidebar, so the last meeting moved out of
+    // Meetings can still go back. the chat's current category is listed (disabled)
+    moveTargets(chat) {
+        const own = this.categories.filter(c => !this.isBuiltIn(c));
+        return [...Object.keys(BUILT_IN_CATEGORIES), ...own]
+            .filter(c => c === chat.category || this.canMoveTo(chat, c));
+    },
+
+    canDrop(category) {
+        return !!this.draggedChatId &&
+            this.canMoveTo({ category: this.draggedChatCategory, metadata: this.draggedChatMeta }, category);
+    },
+
+    isReservedName(name) {
+        const wanted = (name || '').trim().toLowerCase();
+        return Object.keys(BUILT_IN_CATEGORIES).some(c => c.toLowerCase() === wanted);
     },
 
     // beforeShow runs right before the fetched chat goes on screen (same tick), so a

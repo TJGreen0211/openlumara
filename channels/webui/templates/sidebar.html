@@ -6,16 +6,24 @@
         creatingCategory: false,
         newCategoryName: '',
         saving: false,
+        error: '',
         async save() {
             const name = this.newCategoryName.trim();
             // blur/Enter/click can all arrive in quick succession; only one
             // request may create the category, or duplicate blank chats appear
             if (this.saving || !this.creatingCategory || !name) return;
+            if ($store.chat.isReservedName(name)) {
+                this.error = 'That name belongs to a built-in category';
+                return;
+            }
             this.saving = true;
             try {
                 await $store.chat.newCategory(name);
                 this.creatingCategory = false;
                 this.newCategoryName = '';
+                this.error = '';
+            } catch (err) {
+                this.error = typeof err === 'string' ? err : 'The category could not be created';
             } finally {
                 this.saving = false;
             }
@@ -24,6 +32,7 @@
             if (this.saving) return;
             this.creatingCategory = false;
             this.newCategoryName = '';
+            this.error = '';
         }
     }">
         <button class="add-cat-btn" :disabled="creatingCategory" @click="creatingCategory = true" title="New category" aria-label="New category">
@@ -39,12 +48,15 @@
                     placeholder="Category name"
                     aria-label="Category name"
                     x-model="newCategoryName"
+                    @input="error = ''"
                     @keydown.enter="save()"
                     @keydown.escape="cancel()"
                     :disabled="saving"
                     class="rename-input"
+                    :aria-invalid="!!error"
                     x-init="$nextTick(() => $refs.newCategoryInput?.focus())"
                 >
+                <span class="new-category-error" role="alert" x-show="error" x-text="error"></span>
                 <span class="item-actions">
                     <button type="button" @click="save()" :disabled="saving" class="action-btn save" title="Create category" aria-label="Create category">
                         {% include 'svg/checkmark.svg' %}
@@ -60,8 +72,9 @@
             <ul :class="{
                     'item': true,
                     'active': category == $store.chat.selectedCategory,
-                    'drop-candidate': $store.chat.draggedChatId && category !== $store.chat.draggedChatCategory,
-                    'drop-target': $store.chat.dragHoverCategory === category && category !== $store.chat.draggedChatCategory
+                    'drop-candidate': $store.chat.canDrop(category),
+                    'drop-target': $store.chat.dragHoverCategory === category && $store.chat.canDrop(category),
+                    'group-start': category === $store.chat.firstOwnCategory
                 }"
                 @click="
                     $store.chat.selectCategory(category);
@@ -69,7 +82,7 @@
                         await $store.ui.backFromCategories();
                     }
                 "
-                @dragover.stop.prevent="$store.chat.draggedChatId && category !== $store.chat.draggedChatCategory && ($store.chat.dragHoverCategory = category)"
+                @dragover.stop="if ($store.chat.canDrop(category)) { $event.preventDefault(); $store.chat.dragHoverCategory = category }"
                 @dragleave="if (!$el.contains($event.relatedTarget) && $store.chat.dragHoverCategory === category) { $store.chat.dragHoverCategory = null }"
                 @drop.prevent="$store.chat.dropChatOnCategory(category)"
             >
@@ -205,8 +218,8 @@
                             'renaming': renaming
                         }"
                         :draggable="!renaming"
-                        @dragstart="$store.chat.draggedChatId = chat.id; $store.chat.draggedChatCategory = chat.category; $event.dataTransfer.effectAllowed = 'move'; $event.dataTransfer.setData('text/plain', chat.id)"
-                        @dragend="$store.chat.draggedChatId = null; $store.chat.draggedChatCategory = null; $store.chat.dragHoverCategory = null"
+                        @dragstart="$store.chat.draggedChatId = chat.id; $store.chat.draggedChatCategory = chat.category; $store.chat.draggedChatMeta = chat.metadata; $event.dataTransfer.effectAllowed = 'move'; $event.dataTransfer.setData('text/plain', chat.id)"
+                        @dragend="$store.chat.draggedChatId = null; $store.chat.draggedChatCategory = null; $store.chat.draggedChatMeta = null; $store.chat.dragHoverCategory = null"
                         @click="
                             if (!renaming) {
                                 active = !active;
@@ -329,7 +342,8 @@
                                             <span>Move to category</span>
                                         </button>
                                         <div class="menu-hint">Choose a destination</div>
-                                        <template x-for="category in $store.chat.categories" :key="category">
+                                        <!-- Meetings and Check-ins are only offered to their own kind of chat -->
+                                        <template x-for="category in $store.chat.moveTargets(chat)" :key="category">
                                             <button type="button" class="category-option"
                                                     :class="{ 'current': category === chat.category }"
                                                     :disabled="category === chat.category"
