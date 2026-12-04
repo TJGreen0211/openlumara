@@ -1,0 +1,260 @@
+<template x-if="activeCategory === 'mail' && !activeModule && !activeChannel">
+    <div class="fullwidth mail-panel" x-init="$store.mail.load()">
+        <h3 class="section-title">Email</h3>
+        <p class="section-desc">
+            Connect your email so the assistant can check your inbox, point out what's important, and save draft
+            replies for you. It can't send or delete email. Only you can use the accounts you connect here.
+        </p>
+
+        <div x-show="$store.mail.loading" class="mail-empty">Loading…</div>
+
+        <template x-if="!$store.mail.loading">
+            <div>
+                <div x-show="!$store.mail.accounts.length" class="mail-empty">No email accounts connected yet.</div>
+
+                <ul class="mail-accounts" x-show="$store.mail.accounts.length">
+                    <template x-for="account in $store.mail.accounts" :key="account.id">
+                        <li class="mail-account">
+                            <div class="mail-account-info">
+                                <span class="mail-account-email" x-text="account.email"></span>
+                                <span class="mail-account-meta"
+                                      x-text="account.provider !== 'gmail' ? account.imap_host
+                                              : account.auth === 'google' ? 'Gmail · signed in with Google'
+                                              : 'Gmail · app password'"></span>
+                                <span class="mail-test-result failed" x-show="account.needs_signin">
+                                    The Google sign-in expired or was removed. Sign in again to keep using it.
+                                </span>
+                                <span class="mail-test-result"
+                                      x-show="$store.mail.testState[account.id] && $store.mail.testState[account.id] !== 'testing' && !account.needs_signin"
+                                      :class="{ failed: $store.mail.testState[account.id] !== 'ok' }"
+                                      x-text="$store.mail.testState[account.id] === 'ok' ? 'Connection works' : $store.mail.testState[account.id]"></span>
+                            </div>
+                            <template x-if="account.needs_signin && $store.mail.googleSignin">
+                                <button type="button" class="btn-small" :disabled="$store.mail.signingIn"
+                                        @click="$store.mail.signInWithGoogle(account.email)">Sign in again</button>
+                            </template>
+                            <template x-if="!account.needs_signin">
+                                <button type="button" class="btn-small btn-secondary" @click="$store.mail.test(account)"
+                                        :disabled="$store.mail.testState[account.id] === 'testing'"
+                                        x-text="$store.mail.testState[account.id] === 'testing' ? 'Testing…' : 'Test'"></button>
+                            </template>
+                            <button type="button" class="btn-small btn-secondary mail-remove"
+                                    @click="$store.mail.remove(account)">Disconnect</button>
+                        </li>
+                    </template>
+                </ul>
+
+                <div class="mail-connect">
+                    <h4>Connect an account</h4>
+
+                    <div class="item">
+                        <label for="mail-provider">Provider</label>
+                        <select id="mail-provider" x-model="$store.mail.form.provider">
+                            <template x-for="provider in $store.mail.providers" :key="provider.id">
+                                <option :value="provider.id" x-text="provider.title"
+                                        :selected="provider.id === $store.mail.form.provider"></option>
+                            </template>
+                        </select>
+                    </div>
+
+                    <!-- gmail: sign in with google -->
+                    <template x-if="$store.mail.showGoogleButton">
+                        <div class="mail-google">
+                            <button type="button" class="mail-google-button" :disabled="$store.mail.signingIn"
+                                    @click="$store.mail.signInWithGoogle()">
+                                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48">
+                                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                                </svg>
+                                <span x-text="$store.mail.signingIn ? 'Waiting for Google…' : 'Sign in with Google'"></span>
+                            </button>
+                            <p class="mail-help">
+                                Google may say <strong>"Google hasn't verified this app"</strong>. That's expected: this
+                                is your own private server, not a published app. Click <strong>Advanced</strong>, then
+                                <strong>Go to … (unsafe)</strong> to continue.
+                            </p>
+                            <p class="mail-help">
+                                Google will also say the app can read, send and delete your email, because that's the
+                                only kind of access Gmail offers. The assistant only reads email and saves drafts.
+                            </p>
+                            <button type="button" class="mail-link" @click="$store.mail.useAppPassword = true">
+                                Use an app password instead
+                            </button>
+                        </div>
+                    </template>
+
+                    <!-- password connect: gmail app password (guided) or any IMAP mailbox -->
+                    <template x-if="!$store.mail.showGoogleButton">
+                        <form @submit.prevent="$store.mail.connect()" autocomplete="off">
+                            <template x-if="$store.mail.isGmail">
+                                <div class="mail-steps">
+                                    <p class="mail-help">
+                                        Gmail needs an <strong>app password</strong>: a separate 16-letter password just
+                                        for this app. Your normal Google password won't work.
+                                    </p>
+                                    <ol>
+                                        <li>
+                                            <span>Turn on 2-Step Verification for your Google account. Skip this if it's
+                                                already on.</span>
+                                            <a class="btn-small btn-secondary" target="_blank" rel="noopener noreferrer"
+                                               href="https://myaccount.google.com/signinoptions/twosv">Open 2-Step Verification ↗</a>
+                                        </li>
+                                        <li>
+                                            <span>Create an app password. Google asks for a name: type
+                                                <strong>{{ config.get('title') or 'OpenLumara' }}</strong>, then click
+                                                Create.</span>
+                                            <a class="btn-small btn-secondary" target="_blank" rel="noopener noreferrer"
+                                               href="https://myaccount.google.com/apppasswords">Open App passwords ↗</a>
+                                        </li>
+                                        <li><span>Copy the 16 letters Google shows and paste them below, with your Gmail
+                                            address.</span></li>
+                                    </ol>
+                                    <p class="mail-help">
+                                        Google says <strong>"The setting you are looking for is not available for your
+                                        account"</strong>? Then App passwords are blocked for this account. Usually
+                                        2-Step Verification is off, or its only second step is a security key or
+                                        passkey: add the Google prompt on your phone, an authenticator app, or a text
+                                        message, then try again. Work and school accounts can have them turned off by
+                                        their admin, and Advanced Protection accounts can't use them at all.
+                                    </p>
+                                    <p class="mail-help" x-show="$store.mail.googleSignin">
+                                        Or skip all of this and use
+                                        <button type="button" class="mail-link mail-link-inline"
+                                                @click="$store.mail.useAppPassword = false">Sign in with Google</button>.
+                                    </p>
+                                </div>
+                            </template>
+
+                            <div class="item">
+                                <label for="mail-email" x-text="$store.mail.isGmail ? 'Gmail address' : 'Email address'"></label>
+                                <input id="mail-email" type="text" inputmode="email" autocomplete="off"
+                                       :placeholder="$store.mail.isGmail ? 'you@gmail.com' : 'you@example.com'"
+                                       x-model="$store.mail.form.email">
+                            </div>
+
+                            <div class="item">
+                                <label for="mail-password" x-text="$store.mail.isGmail ? 'App password' : 'Password'"></label>
+                                <input id="mail-password" type="password" autocomplete="new-password"
+                                       :placeholder="$store.mail.isGmail ? 'abcd efgh ijkl mnop' : ''"
+                                       x-model="$store.mail.form.password">
+                            </div>
+
+                            <template x-if="!$store.mail.isGmail">
+                                <div class="mail-imap-fields">
+                                    <div class="item mail-host">
+                                        <label for="mail-host">IMAP server</label>
+                                        <input id="mail-host" type="text" placeholder="imap.example.com"
+                                               x-model="$store.mail.form.imap_host">
+                                    </div>
+                                    <div class="item mail-port">
+                                        <label for="mail-port">Port</label>
+                                        <select id="mail-port" x-model.number="$store.mail.form.imap_port">
+                                            <option value="993">993 (SSL)</option>
+                                            <option value="143">143 (STARTTLS)</option>
+                                        </select>
+                                    </div>
+                                    <div class="item mail-username">
+                                        <label for="mail-username">Username (if not your email address)</label>
+                                        <input id="mail-username" type="text" autocomplete="off"
+                                               x-model="$store.mail.form.username">
+                                    </div>
+                                </div>
+                            </template>
+
+                            <p class="mail-help">
+                                Your password is stored on this server, unencrypted, in your own data folder. It is
+                                never shown to the assistant.
+                            </p>
+
+                            <button type="submit" class="btn-small" :disabled="!$store.mail.canConnect"
+                                    x-text="$store.mail.connecting ? 'Connecting…' : 'Connect'"></button>
+                            <template x-if="$store.mail.isGmail && $store.mail.googleSignin">
+                                <button type="button" class="mail-link" @click="$store.mail.useAppPassword = false">
+                                    Sign in with Google instead
+                                </button>
+                            </template>
+                        </form>
+                    </template>
+
+                    <div class="error-msg" x-show="$store.mail.error" x-text="$store.mail.error"></div>
+                    <div class="mail-notice" x-show="$store.mail.notice" x-text="$store.mail.notice"></div>
+                </div>
+
+                <!-- admin: the google client every user signs in through -->
+                <template x-if="$store.mail.isAdmin">
+                    <section class="mail-admin">
+                        <div class="mail-admin-head">
+                            <div>
+                                <h4>Sign in with Google <span class="mail-badge">Admin</span></h4>
+                                <p class="mail-help" x-show="$store.mail.googleClient.configured">
+                                    Set up. Everyone on this server can connect Gmail by signing in with Google.
+                                </p>
+                                <p class="mail-help" x-show="!$store.mail.googleClient.configured">
+                                    Not set up. Users connect Gmail with an app password until you do.
+                                </p>
+                            </div>
+                            <button type="button" class="btn-small btn-secondary"
+                                    @click="$store.mail.showGoogleSetup = !$store.mail.showGoogleSetup"
+                                    x-text="$store.mail.showGoogleSetup ? 'Close' : ($store.mail.googleClient.configured ? 'Change' : 'Set up')"></button>
+                        </div>
+
+                        <template x-if="$store.mail.showGoogleSetup">
+                            <form class="mail-admin-setup" @submit.prevent="$store.mail.saveGoogleClient()" autocomplete="off">
+                                <p class="mail-error-box" x-show="$store.mail.redirectUriProblem"
+                                   x-text="$store.mail.redirectUriProblem"></p>
+                                <ol>
+                                    <li>In the <a href="https://console.cloud.google.com/projectcreate" target="_blank"
+                                           rel="noopener noreferrer">Google Cloud console</a>, create a project.</li>
+                                    <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank"
+                                           rel="noopener noreferrer">Google Auth Platform</a>, click Get started, and
+                                        choose <strong>External</strong>.</li>
+                                    <li>Under <strong>Data Access</strong>, add the scope
+                                        <code>https://mail.google.com/</code>.</li>
+                                    <li>Under <strong>Audience</strong>, click <strong>Publish app</strong>. In testing
+                                        mode Google signs everyone out every 7 days. You don't need Google's review; users
+                                        will see an "unverified app" warning, and up to 100 people can sign in.</li>
+                                    <li>Under <strong>Clients</strong>, create a client of type
+                                        <strong>Web application</strong> and add this as an authorized redirect URI:
+                                        <div class="mail-copy">
+                                            <code x-text="$store.mail.redirectUri"></code>
+                                            <button type="button" class="btn-small btn-secondary"
+                                                    @click="$store.mail.copyRedirectUri()">Copy</button>
+                                        </div>
+                                    </li>
+                                    <li>Paste the client ID and secret here.</li>
+                                </ol>
+
+                                <div class="item">
+                                    <label for="mail-google-id">Client ID</label>
+                                    <input id="mail-google-id" type="text" autocomplete="off"
+                                           placeholder="1234-abcd.apps.googleusercontent.com"
+                                           x-model="$store.mail.googleForm.client_id">
+                                </div>
+                                <div class="item">
+                                    <label for="mail-google-secret">Client secret</label>
+                                    <input id="mail-google-secret" type="password" autocomplete="new-password"
+                                           :placeholder="$store.mail.googleClient.configured ? 'Enter it again to change the client' : ''"
+                                           x-model="$store.mail.googleForm.client_secret">
+                                </div>
+                                <p class="mail-help">Stored on this server and never sent back to any browser.</p>
+
+                                <div class="error-msg" x-show="$store.mail.googleError" x-text="$store.mail.googleError"></div>
+                                <div class="mail-admin-actions">
+                                    <button type="submit" class="btn-small"
+                                            :disabled="$store.mail.googleSaving || !$store.mail.googleForm.client_id.trim() || !$store.mail.googleForm.client_secret.trim()"
+                                            x-text="$store.mail.googleSaving ? 'Saving…' : 'Save'"></button>
+                                    <template x-if="$store.mail.googleClient.configured">
+                                        <button type="button" class="btn-small btn-secondary mail-remove"
+                                                @click="$store.mail.removeGoogleClient()">Turn off</button>
+                                    </template>
+                                </div>
+                            </form>
+                        </template>
+                    </section>
+                </template>
+            </div>
+        </template>
+    </div>
+</template>

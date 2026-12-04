@@ -31,6 +31,7 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store('speech', SPEECH_STORE);
     Alpine.store('artifact', ARTIFACT_STORE);
     Alpine.store('memories', MEMORIES_STORE);
+    Alpine.store('mail', MAIL_STORE);
     Alpine.store('update', UPDATE_STORE);
     Alpine.store('update').init();
     if (typeof USERS_STORE !== 'undefined') {

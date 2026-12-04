@@ -53,6 +53,13 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
         order: 99,
         isThemeCategory: true
     };
+    // only listed while the mail module is loaded (see SETTINGS_STORE.sortedCategories)
+    categories.mail = {
+        title: 'Email',
+        description: 'Email accounts the assistant can read and save drafts to',
+        order: 98,
+        isThemeCategory: true
+    };
     categories.system_prompt = {
         title: 'System Prompt',
         description: 'See the current system prompt',

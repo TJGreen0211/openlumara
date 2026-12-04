@@ -20,6 +20,7 @@ import asyncio
 import collections
 import datetime
 import hashlib
+import html
 import time
 import uuid
 
@@ -1994,6 +1995,130 @@ async def create_fastapi(channel):
         return await _memory_call(request, "_panel_restore", memory_id)
 
     # ----------------------------
+    # Email accounts API (the settings modal's email tab)
+    # always the logged-in user's own accounts (the middleware sets current_user);
+    # passwords go in, never back out
+    # ----------------------------
+    async def _mail_call(request, fn, *args, **kwargs):
+        mail = channel.manager.modules.get("mail")
+        if not mail:
+            return api_result("mail module not available", success=False)
+        if request.method != "GET" and channel.config.get("require_login", False) and not _verify_csrf(request):
+            return api_result("CSRF token missing or invalid", success=False)
+        try:
+            return api_result(await getattr(mail, fn)(*args, **kwargs))
+        except Exception as e:
+            return api_result(str(e), success=False)
+
+    @app.get("/api/mail/accounts")
+    async def mail_accounts(request: fastapi.Request):
+        """Lists the current user's connected email accounts"""
+        return await _mail_call(request, "_panel_accounts")
+
+    @app.post("/api/mail/accounts")
+    async def mail_add_account(request: fastapi.Request):
+        """Connects an email account (logs in first, so only working accounts are saved)"""
+        body = await request.json()
+        return await _mail_call(
+            request, "_panel_add_account",
+            str(body.get("provider") or ""), str(body.get("email") or ""), str(body.get("password") or ""),
+            imap_host=str(body.get("imap_host") or ""), imap_port=body.get("imap_port"),
+            username=str(body.get("username") or ""))
+
+    @app.post("/api/mail/accounts/{account_id}/test")
+    async def mail_test_account(request: fastapi.Request, account_id: str):
+        """Checks that a connected account can still log in"""
+        return await _mail_call(request, "_panel_test_account", account_id)
+
+    @app.delete("/api/mail/accounts/{account_id}")
+    async def mail_remove_account(request: fastapi.Request, account_id: str):
+        """Disconnects an email account and forgets its password"""
+        return await _mail_call(request, "_panel_remove_account", account_id)
+
+    # sign in with google: the admin sets up one oauth client, every user signs in with it
+    @app.get("/api/mail/google/client")
+    async def mail_google_client(request: fastapi.Request):
+        """The Google sign-in client's id and whether it's set up (admin only, never the secret)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can see this.", success=False)
+        return await _mail_call(request, "_panel_google_client")
+
+    @app.post("/api/mail/google/client")
+    async def mail_set_google_client(request: fastapi.Request):
+        """Saves the Google sign-in client (admin only)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can set up Google sign-in.", success=False)
+        body = await request.json()
+        return await _mail_call(
+            request, "_panel_set_google_client",
+            str(body.get("client_id") or ""), str(body.get("client_secret") or ""))
+
+    @app.delete("/api/mail/google/client")
+    async def mail_clear_google_client(request: fastapi.Request):
+        """Removes the Google sign-in client (admin only)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can remove Google sign-in.", success=False)
+        return await _mail_call(request, "_panel_clear_google_client")
+
+    @app.post("/api/mail/google/start")
+    async def mail_google_start(request: fastapi.Request):
+        """The Google page that starts sign in with Google for the current user"""
+        body = await request.json()
+        return await _mail_call(
+            request, "_panel_google_start",
+            str(body.get("origin") or ""), mode=str(body.get("mode") or "popup"),
+            login_hint=str(body.get("login_hint") or ""))
+
+    @app.get("/api/mail/google/callback")
+    async def mail_google_callback(request: fastapi.Request, state: str = "", code: str = "", error: str = ""):
+        """Where Google sends the user back after sign in with Google. The state (bound to the
+        user who started it, and single use) stands in for the CSRF token on this GET"""
+        mail = channel.manager.modules.get("mail")
+        mode = "popup"
+        if not mail:
+            ok, message = False, "The email module isn't running."
+        else:
+            mode = mail._google_signin_mode(state)
+            try:
+                address = await mail._panel_google_finish(state, code=code, error=error)
+                ok, message = True, f"Connected {address}."
+            except Exception as e:
+                ok, message = False, str(e)
+        return _mail_signin_page(ok, message, mode)
+
+    def _mail_signin_page(ok: bool, message: str, mode: str):
+        """tells the settings tab how the sign-in went, then closes the popup (or goes back
+        to the app when the sign-in ran in this tab)"""
+        payload = json.dumps({"type": "mail-google-signin", "ok": ok, "message": message}).replace("<", "\\u003c")
+        title = "Email connected" if ok else "Couldn't connect your email"
+        text = html.escape(message)
+        page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#080c14;
+color:#e0ecf8;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
+main{{max-width:420px;padding:24px}}h1{{font-size:18px;margin:0 0 8px}}p{{margin:0 0 12px;color:#94b0d0}}
+a{{color:#7fb0ff}}
+</style></head>
+<body><main><h1>{title}</h1><p>{text}</p><p id="next"></p></main>
+<script>
+const result = {payload};
+const popup = {json.dumps(mode != "tab")};
+const next = document.getElementById("next");
+if (popup) {{
+    try {{ new BroadcastChannel("ol-mail").postMessage(result); }} catch (e) {{}}
+    try {{ window.opener && window.opener.postMessage(result, location.origin); }} catch (e) {{}}
+    next.textContent = "You can close this window.";
+    setTimeout(() => window.close(), 400);
+}} else {{
+    next.innerHTML = '<a href="/">Back to the app</a>';
+    if (result.ok) setTimeout(() => location.replace("/"), 1500);
+}}
+</script></body></html>"""
+        return fastapi.responses.HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    # ----------------------------
     # System.. stuff
     # ----------------------------
     # -- GET
@@ -2004,6 +2129,8 @@ async def create_fastapi(channel):
             "max_context": core.config.get("api", "max_context"),
             # the settings modal only shows its memories tab when the module is loaded
             "memory_available": "memory" in channel.manager.modules,
+            # same for the email tab and the mail module
+            "mail_available": "mail" in channel.manager.modules,
         }
 
         return api_result(data)

@@ -38,6 +38,40 @@ no app build step, no npm, no monorepo, no CI. `.kilo/package.json` is Kilo tool
 - `core.storage.atomic_write` is the standard file-write path (temp + fsync +
   `os.replace`). Failed or corrupt loads keep the in-memory copy instead of clearing it.
 
+## Multi-user: direction and known gaps (to fix later)
+
+Direction (this fork has moved away from the original single-user design): the admin
+sets the instance up and most settings apply to every user. Regular users get only their
+own data and a small set of personal preferences. Module and channel settings, and which
+modules/channels are enabled, are admin-only, and more settings should move behind admin
+over time. Don't add new per-user settings unless they are personal preferences.
+
+Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
+notes, calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
+timezone, coder sandboxes (`per_user_sandboxes`, default on), and config in
+`PER_USER_KEYS` / `PER_USER_CORE_KEYS` (`core/config.py`).
+
+Known gaps, highest priority first:
+
+- **Machine-access tools are shared.** `file_manager` reaches the whole filesystem with
+  no per-user root. `unsafe_shell` is the host shell. `sandboxed_shell` runs one container
+  (`openlumara_shell`) with one workspace for everyone, so users see each other's files.
+- **Non-WebUI channels have no user.** Telegram, Discord, Matrix, ntfy and CLI always use
+  the global `data/` root, so their chats, memories and lists belong to no one. ntfy has
+  one global topic, so a notification can't target one user.
+- **`/api/settings/load` returns the full config to non-admins**, channel tokens and
+  module API keys included. The frontend hides those categories and the save path drops
+  non-admin global writes, but the GET doesn't filter. Strip global sections for
+  non-admins on the server.
+- **Characters are global.** `modules/characters.py` builds its `StorageDict`s in
+  `on_ready()` with no user set, so `data/characters.json`, the user profile and the
+  active character are shared. The feature may be removed instead of fixed.
+- New users are seeded once from global files by `user_storage()` (identity, lists,
+  notes, mail templates). Never use it for secrets; `mail.py` builds its accounts store
+  by hand for this reason.
+- The global `stt_whisper_server_url` overrides per-user `api.voice_url`. That's fine
+  under the admin-configures model, but it means the per-user field is mostly dead.
+
 ## Modules and channels
 
 - Auto-discovery scans `modules/`, `channels/`, `user_modules/`, `user_channels/`

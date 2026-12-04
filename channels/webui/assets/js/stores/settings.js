@@ -41,9 +41,12 @@ SETTINGS_STORE = {
     },
 
     get sortedCategories() {
-        const memoryAvailable = Alpine.store('system').data?.memory_available;
+        const systemData = Alpine.store('system').data;
+        const memoryAvailable = systemData?.memory_available;
+        const mailAvailable = systemData?.mail_available;
         return Object.entries(this.categories)
             .filter(([cat]) => cat !== 'memories' || memoryAvailable)
+            .filter(([cat]) => cat !== 'mail' || mailAvailable)
             .sort(([a, catA], [b, catB]) => (catA.order || 0) - (catB.order || 0));
     },
 

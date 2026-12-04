@@ -53,6 +53,9 @@
                         <!-- MEMORIES -->
                         {% include 'modals/settings/memories.html' %}
 
+                        <!-- EMAIL ACCOUNTS -->
+                        {% include 'modals/settings/mail.html' %}
+
                         <!-- SYSTEM PROMPT -->
                         {% include 'modals/settings/system_prompt.html' %}
 
@@ -61,7 +64,7 @@
                         
                         <!-- ALL OTHER $store.settings.categories (core and so on) -->
                         <template x-if="!activeModule && !activeChannel && 
-                                         !['appearance', 'audio', 'modules', 'user_modules', 'channels', 'user_channels', 'memories', 'system_prompt', 'system_logs'].includes(activeCategory) && 
+                                         !['appearance', 'audio', 'modules', 'user_modules', 'channels', 'user_channels', 'memories', 'mail', 'system_prompt', 'system_logs'].includes(activeCategory) && 
                                          activeCategory">
                             <div class="section">
                                 <h3 class="section-title" x-text="$store.settings.categories[activeCategory].title"></h3>
