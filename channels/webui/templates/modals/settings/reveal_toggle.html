@@ -1,0 +1,6 @@
+<!-- show/hide a masked secret field; the including row holds `revealed` -->
+<button type="button" class="reveal-toggle" :class="{ revealed }" @click="revealed = !revealed"
+        :title="revealed ? 'Hide value' : 'Show value'" :aria-pressed="revealed" tabindex="-1">
+    <span x-show="!revealed">{% include 'svg/eye.svg' %}</span>
+    <span x-show="revealed">{% include 'svg/eye_off.svg' %}</span>
+</button>

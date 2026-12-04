@@ -1,0 +1,23 @@
+{#- the icon beside a settings section's name; `cat` is the section key in Alpine scope -#}
+{% set section_icons = {
+    'appearance': 'svg/sun.svg',
+    'audio': 'svg/audio.svg',
+    'core': 'svg/gear.svg',
+    'api': 'svg/plug.svg',
+    'model': 'svg/cube.svg',
+    'channels': 'svg/chat.svg',
+    'user_channels': 'svg/chat.svg',
+    'modules': 'svg/wrench.svg',
+    'user_modules': 'svg/wrench.svg',
+    'memories': 'svg/brain.svg',
+    'mail': 'svg/mail.svg',
+    'calendar': 'svg/calendar.svg',
+    'schedule': 'svg/clock.svg',
+    'system_prompt': 'svg/thought_bubble.svg',
+    'system_logs': 'svg/clipboard.svg'
+} %}
+<span class="item-icon" aria-hidden="true">
+    {%- for key, icon in section_icons.items() %}
+    <template x-if="cat === '{{ key }}'">{% include icon %}</template>
+    {%- endfor %}
+</span>

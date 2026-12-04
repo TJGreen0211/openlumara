@@ -1,0 +1,30 @@
+/* ==========================================================================
+ *  Skip rendering of long lists while they're off screen
+ *  --------------------------------------------------------------------------
+ *  content-visibility: auto lets the browser skip layout and paint for an
+ *  element until it nears the viewport; contain-intrinsic-size is the height
+ *  it assumes meanwhile ("auto" keeps the real height once it has been seen).
+ *
+ *  It also turns on paint containment, which clips anything drawn outside
+ *  the element's box. So it only goes on boxes whose content stays inside:
+ *  not .turn, whose user bubble hangs its message buttons below the box
+ *  (message_bubble.css), and not memory rows, which open menus.
+ *  ========================================================================== */
+
+/* finished assistant replies (markdown, code, steps): the bulk of a chat's
+   render cost. the streaming reply isn't inside a .turn, so it's never skipped */
+.turn .message.assistant {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 400px;
+}
+
+/* the log view keeps thousands of entries on a long-running server */
+.system-logs .entry {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 28px;
+}
+
+.global-search-result {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 70px;
+}
