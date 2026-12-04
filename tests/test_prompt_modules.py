@@ -139,8 +139,14 @@ class ListsTest(unittest.TestCase):
         mod = lists_mod.Lists(store=_lists_store())
         self.assertIsNone(run(mod.on_system_prompt()))
 
+    def test_stale_insert_system_prompt_key_is_ignored(self):
+        # configs written while the old insert_system_prompt key defaulted to True still carry it
+        mod = lists_mod.Lists(config={"insert_system_prompt": True}, store=_lists_store())
+        self.assertIsNone(run(mod.on_system_prompt()))
+        self.assertNotIn("insert_system_prompt", lists_mod.Lists.settings)
+
     def test_max_pinned_counts_only_pinned_lists(self):
-        mod = lists_mod.Lists(config={"insert_system_prompt": True, "max_pinned_lists": 1}, store=_lists_store())
+        mod = lists_mod.Lists(config={"pinned_lists_in_prompt": True, "max_pinned_lists": 1}, store=_lists_store())
         prompt = run(mod.on_system_prompt())
         # Shopping is visited first (reversed order): Groceries takes the single pinned slot
         self.assertIn("- milk", prompt)
@@ -152,7 +158,7 @@ class ListsTest(unittest.TestCase):
         self.assertNotIn("Empty", prompt)
 
     def test_all_pinned_lists_shown_under_cap(self):
-        mod = lists_mod.Lists(config={"insert_system_prompt": True, "max_pinned_lists": 10}, store=_lists_store())
+        mod = lists_mod.Lists(config={"pinned_lists_in_prompt": True, "max_pinned_lists": 10}, store=_lists_store())
         prompt = run(mod.on_system_prompt())
         self.assertIn("- step 49", prompt)
         self.assertIn("- eggs", prompt)

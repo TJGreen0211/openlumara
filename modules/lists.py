@@ -6,15 +6,19 @@ class Lists(core.module.Module):
     Lets the AI manage lists for you, such as shopping lists, simple todo lists, and so on.
     """
 
+    # The prompt switch was called insert_system_prompt and defaulted to True. Its default
+    # was later flipped to False, but config sync only adds missing keys, so every existing
+    # config kept the old True. The rename makes the sync drop the stale key (module settings
+    # not in this schema are pruned) and add this one with its False default.
     settings = {
-        "insert_system_prompt": {
+        "pinned_lists_in_prompt": {
             "description": "Whether to put pinned lists in the system prompt. This makes your AI aware of pinned lists and their content at all times, but every item is sent with every message, so large lists blow up context size fast. When this is off, the AI looks lists up with its tools only when a conversation needs them.",
             "default": False
         },
         "max_pinned_lists": {
             "description": "Maximum number of pinned lists whose content is put in the system prompt.",
             "default": 10,
-            "depends": "insert_system_prompt"
+            "depends": "pinned_lists_in_prompt"
         }
     }
 
@@ -27,7 +31,7 @@ class Lists(core.module.Module):
         return self.user_storage("lists", "yaml", self._data_cache, core.storage.StorageDict)
 
     async def on_system_prompt(self):
-        if not self.config.get("insert_system_prompt"):
+        if not self.config.get("pinned_lists_in_prompt"):
             return None
 
         output = ""
@@ -117,7 +121,7 @@ class Lists(core.module.Module):
         return self.result("list deleted!")
 
     async def pin(self, category: str, list_name: str):
-        """Pins a list. Pinned lists are shown in your system prompt only when the lists module's insert_system_prompt setting is on."""
+        """Pins a list. Pinned lists are shown in your system prompt only when the lists module's pinned_lists_in_prompt setting is on."""
         if not self._verify_target(category, list_name):
             return self.result("that list doesn't exist")
 
