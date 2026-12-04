@@ -65,6 +65,11 @@
         <link rel="stylesheet" href="{{ url_for('assets', path='css/'+file) ~ '?v=' ~ asset_version }}" />
         {% endfor %}
 
+        {# css files from modules (webui extensions) #}
+        {% for url in ext_css_files %}
+        <link rel="stylesheet" href="{{ url }}" />
+        {% endfor %}
+
         <link rel="stylesheet" id="code-theme" href="{{ url_for('assets', path='css/code-themes/github-dark.css') ~ '?v=' ~ asset_version }}">
 
         <!--
@@ -104,6 +109,7 @@
             })();
         </script>
 
+        {{ extension_slot("head") }}
     </head>
     <body>
         <!-- 
@@ -127,6 +133,8 @@
                 $store.ui._navDepth = 0;
             }
         ">
+            {{ extension_slot("above_page") }}
+
             <section id="main-wrapper">
                 <div class="sidebar-backdrop" x-show="$store.ui.isMobile && $store.ui.showSidebar" x-cloak
                      @click="$store.ui.closeSidebar()" aria-hidden="true"></div>
@@ -138,15 +146,24 @@
                     </button>
                 {% endif %}
                 {% if config.get("enable_sidebar") %}
-                    <section id="sidebar" 
+                    <section id="sidebar"
+                        :class="{ 'collapsed': $store.ui.sidebarCollapsed && !$store.ui.isMobile, 'resizing': $store.ui.sidebarResizing }"
+                        :style="(!$store.ui.sidebarCollapsed && !$store.ui.isMobile)
+                            ? `flex-basis: ${$store.ui.sidebarWidth}px; width: ${$store.ui.sidebarWidth}px; max-width: ${$store.ui.sidebarWidth}px`
+                            : ''"
                         x-show="$store.ui.showSidebar"
-                        x-transition:enter="transition ease-out duration-200"
-                        x-transition:enter-start="-translate-x-full"
-                        x-transition:leave="transition ease-in duration-150"
-                        x-transition:leave-end="-translate-x-full"
+                        x-transition:enter="sidebar-slide-in"
+                        x-transition:enter-start="sidebar-slide-start"
+                        x-transition:leave="sidebar-slide-out"
+                        x-transition:leave-end="sidebar-slide-end"
                     >
                         {% include 'sidebar.html' %}
                     </section>
+                    <div class="sidebar-resizer"
+                        x-show="!$store.ui.isMobile && !$store.ui.sidebarCollapsed"
+                        x-cloak
+                        @pointerdown="$store.ui.startSidebarResize($event)"
+                        @dblclick="$store.ui.resetSidebarWidth()"></div>
                 {% endif %}
 
                 <section id="chat-window"
@@ -168,6 +185,8 @@
             <section id="modals">
                 {% include 'modals/index.html' %}
             </section>
+
+            {{ extension_slot("below_page") }}
         </div>
 
         <!-- utility functions used by everything else -->
@@ -178,6 +197,11 @@
         <!-- javascript files -->
         {% for file in js_files %}
         <script src="{{ url_for('assets', path='js/'+file) ~ '?v=' ~ asset_version }}"></script>
+        {% endfor %}
+
+        {# scripts from modules (webui extensions) #}
+        {% for url in ext_js_files %}
+        <script src="{{ url }}"></script>
         {% endfor %}
 
         <!--

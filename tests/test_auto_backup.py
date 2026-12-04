@@ -1,5 +1,5 @@
 """
-Self-contained unit test for modules/auto_backup.py (audit 2.5):
+Self-contained unit test for modules/auto_backup/module.py (audit 2.5):
   - _create_zip zips the data folder, skips a backup dir nested inside it
     (separator-aware), writes atomically via .tmp, and cleans up on failure.
   - _prune_backups rotates to the newest keep_backups zips (0 = keep all).
@@ -55,13 +55,23 @@ _core_mod.detail_error = lambda e: str(e)
 _core_mod.current_user = types.SimpleNamespace(get=lambda: None)
 sys.modules["core"] = _core_mod
 
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
 _module_mod = types.ModuleType("core.module")
 _module_mod.Module = _ModuleBase
 _module_mod.command = _command
+_module_mod.tool = _tool
 _core_mod.module = _module_mod
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_auto_backup_under_test", os.path.join(ROOT, "modules", "auto_backup.py"))
+    "ol_auto_backup_under_test", os.path.join(ROOT, "modules", "auto_backup", "module.py"))
 ab = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ab)
 

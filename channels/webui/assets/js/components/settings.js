@@ -14,6 +14,13 @@ function settingsModal() {
             user_channels: false
         },
         
+        // category groups folded away in the sidebar's module/channel lists, keyed
+        // "list::Label"; kept in localStorage so a tidied sidebar stays tidied
+        collapsedGroups: (() => {
+            try { return JSON.parse(localStorage.getItem('settingsCollapsedGroups') || '{}'); }
+            catch (e) { return {}; }
+        })(),
+
         // --- Viewport ---
         mobile: window.innerWidth <= 768,
 
@@ -62,11 +69,19 @@ function settingsModal() {
             // each open starts from the top level again on mobile. only on the
             // transition to open: rotating the device mid-session flips `mobile`
             // and must not throw the user out of the page they're on
+            // a button that leads to one section (ui.openSettings) opens there instead
             let wasOpen = false;
             Alpine.effect(() => {
-                const open = Alpine.store('ui').currentModal === 'settings';
-                if (open && !wasOpen && this.mobile) {
-                    this.backToCategories();
+                const ui = Alpine.store('ui');
+                const open = ui.currentModal === 'settings';
+                if (open && !wasOpen) {
+                    const section = ui.settingsSection;
+                    ui.settingsSection = null;
+                    if (section) {
+                        this.switchCategory(section);
+                    } else if (this.mobile) {
+                        this.backToCategories();
+                    }
                 }
                 wasOpen = open;
             });
@@ -103,6 +118,20 @@ function settingsModal() {
             for (const key in this.expanded) {
                 this.expanded[key] = (cat === key);
             }
+        },
+
+        isGroupCollapsed(cat, group) {
+            // the group holding the open module stays open, or it would vanish from view
+            const open = cat.includes('module') ? this.activeModule : this.activeChannel;
+            if (open && group.items.includes(open)) return false;
+            return !!this.collapsedGroups[`${cat}::${group.label}`];
+        },
+
+        toggleGroup(cat, group) {
+            const key = `${cat}::${group.label}`;
+            this.collapsedGroups[key] = !this.isGroupCollapsed(cat, group);
+            if (!this.collapsedGroups[key]) delete this.collapsedGroups[key];
+            localStorage.setItem('settingsCollapsedGroups', JSON.stringify(this.collapsedGroups));
         },
 
         selectItem(item, cat) {

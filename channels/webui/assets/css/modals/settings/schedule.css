@@ -233,18 +233,6 @@
     background: var(--accent);
 }
 
-/* a category's dot sits on its icon */
-#category-list .item .icon {
-    position: relative;
-}
-
-.unread-dot.unread-badge {
-    position: absolute;
-    top: -2px;
-    right: -3px;
-    margin: 0;
-}
-
 /* the label above a scheduled task's instruction in the chat */
 .scheduled-label {
     display: flex;

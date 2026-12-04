@@ -125,12 +125,15 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
             
             const descriptions = {};
             const unsafeModules = {};
+            const moduleCategories = {};
             for (const [itemName, info] of Object.entries(moduleInfo)) {
                 if (info.description) descriptions[itemName] = info.description;
                 if (info.unsafe) unsafeModules[itemName] = true;
+                if (info.category) moduleCategories[itemName] = info.category;
             }
             category.descriptions = descriptions;
             category.unsafeModules = unsafeModules;
+            category.moduleCategories = moduleCategories;
 
             category.settings = {};
             if (topValue.settings && typeof topValue.settings === 'object') {

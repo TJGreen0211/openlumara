@@ -80,59 +80,6 @@
         min-width: 0;
         width: min(88vw, 360px) !important;
         overflow: hidden;
-
-        /* Both panes stack full-width, slide relative to each other */
-        #category-list,
-        #chat-list {
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-        }
-
-        .cat-enter-from { transform: translateX(-100%); }
-        .cat-leave-to   { transform: translateX(-100%); }
-
-        .chat-enter-from { transform: translateX(100%); }
-        .chat-leave-to   { transform: translateX(100%); }
-
-        .header-btn {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            width: 100%;
-            padding: 14px 16px;
-            background: transparent;
-            border: none;
-            border-bottom: 1px solid var(--border-sidebar);
-            color: var(--text-primary);
-            font-size: var(--text-md);
-            font-weight: 600;
-            cursor: pointer;
-            text-align: left;
-            transition: background 0.2s ease;
-
-            &:hover {
-                background: var(--bg-tertiary);
-            }
-
-            svg {
-                width: 16px;
-                height: 16px;
-                flex-shrink: 0;
-                color: var(--text-secondary);
-            }
-
-            .header-btn-category {
-                min-width: 0;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                color: var(--text-muted);
-                font-size: var(--text-sm);
-                font-weight: 400;
-            }
-        }
     }
 
     /* Header — constrained so it doesn't push content off-screen */

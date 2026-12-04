@@ -7,6 +7,11 @@
     <title>Login - TJ GPT</title>
     <link rel="stylesheet" href="{{ url_for('assets', path='css/base/base.css') ~ '?v=' ~ asset_version }}">
     <link rel="stylesheet" href="{{ url_for('assets', path='css/login.css') ~ '?v=' ~ asset_version }}">
+
+    {# css files from modules (webui extensions) #}
+    {% for url in ext_css_files %}
+    <link rel="stylesheet" href="{{ url }}">
+    {% endfor %}
 </head>
 <body>
     <div class="login-wrapper">
@@ -16,6 +21,8 @@
                  submitted so a double click doesn't count as two (rate-limited) attempts -->
             <form method="POST" action="/login" id="login-form"
                   onsubmit="document.getElementById('login-submit').disabled = true;">
+                {{ extension_slot("top") }}
+
                 {% if error %}
                     <div class="error-msg" role="alert">{{ error }}</div>
                 {% endif %}
@@ -32,7 +39,12 @@
                     <input type="password" id="password" name="password"
                            autocomplete="current-password" required {% if username %}autofocus{% endif %}>
                 </div>
+
+                {{ extension_slot("before_signin_button") }}
+
                 <button type="submit" id="login-submit">Sign In</button>
+
+                {{ extension_slot("bottom") }}
             </form>
         </div>
     </div>

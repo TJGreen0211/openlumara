@@ -218,7 +218,8 @@ function makeEnv() {
     runs.beginSend({ run_id: 'run-a', chat_id: 'chat-b', content: 'background' });
     await chat.reloadChat('chat-b');
     assert.equal(chat.selectedChat, 'chat-a');
-    assert.ok(fetched.includes('/api/chat/chat-b'));
+    // the read carries a paging query (tail / from); the path is what matters
+    assert.ok(fetched.some(url => url.split('?')[0] === '/api/chat/chat-b'));
     assert.ok(runs.isBusy('chat-b'));
 
     await handle('turn_stream', {

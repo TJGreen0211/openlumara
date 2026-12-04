@@ -1,6 +1,6 @@
 """
 Self-contained unit test for the /api/settings/save and /api/settings/load routes
-in channels/webui.py:
+in channels/webui/channel.py:
   - module settings apply to the whole server: an admin's save lands in the global
     config, a regular user's save never touches it
   - a save merges into the global config, so whatever the payload leaves out stays
@@ -28,6 +28,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 
 try:
     from fastapi.testclient import TestClient
@@ -83,6 +84,22 @@ _config_mod.PER_USER_CORE_KEYS = {"auto_resume_chats", "cmd_prefix", "tool_timeo
 _config_mod.load_user_config = lambda username: _user_configs.get(username, {})
 _config_mod.save_user_config = lambda username, data: _user_configs.__setitem__(username, data)
 
+
+def _config_get(*keys, default=None):
+    """core.config.get over the global config (a non-string last argument is the default)"""
+    keys = list(keys)
+    if keys and not isinstance(keys[-1], str):
+        default = keys.pop()
+    value = _config_mod.config
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            return default
+        value = value[key]
+    return value
+
+
+_config_mod.get = _config_get
+
 _real["default_config"] = _config_mod.default_config
 _real["load_user_config"] = _config_mod.load_user_config
 _real["PER_USER_KEYS"] = _config_mod.PER_USER_KEYS
@@ -104,7 +121,7 @@ _channel_mod.Channel = type("Channel", (), {})
 _core_mod.channel = _channel_mod
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_webui_settings_test", os.path.join(ROOT, "channels", "webui.py"))
+    "ol_webui_settings_test", os.path.join(ROOT, "channels", "webui", "channel.py"))
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
 
@@ -128,7 +145,7 @@ class _FakeUsers:
         return {"role": self.roles[username]} if username in self.roles else None
 
 
-class _FakeChannel:
+class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
     def __init__(self, tmp_dir, require_login=True):
         self.name = "webui"
         self.config = _FakeConfig({"require_login": require_login, "login_lifetime": 30})
@@ -137,6 +154,16 @@ class _FakeChannel:
         self.manager = _FakeManager()
         self.user_manager = _FakeUsers()
         self.login_attempts = {}
+        # the real templates and extension loader (no module ships webui files here)
+        from fastapi.templating import Jinja2Templates
+        self.template_path = os.path.join(ROOT, "channels", "webui", "templates")
+        self.templates = Jinja2Templates(directory=self.template_path)
+        self.ui_extension_setups = 0
+        self.setup_ui_extensions()
+
+    def setup_ui_extensions(self):
+        self.ui_extension_setups += 1
+        super().setup_ui_extensions()
 
     def log(self, *args, **kwargs):
         pass
@@ -200,6 +227,7 @@ class AdminSaveTest(_SettingsTest):
         self.assertEqual(coder["sandbox_paths"], ["coder"], "keys left out of the payload must stay")
         self.assertNotIn("modules", _user_configs.get("root", {}))
         self.assertEqual(self.channel.manager.reloaded, ["coder"])
+        self.assertEqual(self.channel.ui_extension_setups, 2, "a save rebuilds the webui extensions")
 
     async def test_keys_the_frontend_never_sends_survive(self):
         self._login("root")
@@ -312,8 +340,6 @@ class SingleUserSaveTest(_SettingsTest):
 class LoginPageTest(_SettingsTest):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        from fastapi.templating import Jinja2Templates
-        self.channel.templates = Jinja2Templates(directory=os.path.join(ROOT, "channels", "webui", "templates"))
         self.channel._sw_version = "test"
         self.channel.user_manager.authenticate = lambda username, password: None
 

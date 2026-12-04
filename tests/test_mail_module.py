@@ -1,5 +1,5 @@
 """
-Self-contained tests for modules/mail.py: message parsing (html -> text, plain/html
+Self-contained tests for modules/mail/module.py: message parsing (html -> text, plain/html
 preference), IMAP response parsing, gmail and generic IMAP search building, draft
 replies (threading headers, quoting, \\Draft flag in the drafts folder), the AI tools,
 templates, and per-user isolation of connected accounts (no seeding of a new user's
@@ -98,10 +98,19 @@ class FakeModuleBase:
             cache.pop(username, None)
 
 
-core.module = types.SimpleNamespace(Module=FakeModuleBase)
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
+core.module = types.SimpleNamespace(Module=FakeModuleBase, tool=_tool)
 sys.modules["core"] = core
 
-_spec = importlib.util.spec_from_file_location("ol_mail_under_test", os.path.join(ROOT, "modules", "mail.py"))
+_spec = importlib.util.spec_from_file_location("ol_mail_under_test", os.path.join(ROOT, "modules", "mail", "module.py"))
 mail = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mail)
 

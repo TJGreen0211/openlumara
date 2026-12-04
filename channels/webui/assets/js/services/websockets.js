@@ -134,7 +134,8 @@ async function connectWebSocket() {
 async function sessionExpired() {
     // true only for a definite 401; a network failure is not an expired session
     try {
-        const response = await fetch('/api/chat/current', { cache: 'no-store' });
+        // tail=1: only the status matters, not the chat's whole history
+        const response = await fetch('/api/chat/current?tail=1', { cache: 'no-store' });
         return response.status === 401;
     } catch (e) {
         return false;

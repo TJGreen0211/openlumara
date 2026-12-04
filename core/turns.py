@@ -23,6 +23,11 @@ class TurnCollector:
         current_assistant_turn = None
 
         for index, msg in enumerate(history):
+            # hidden messages (Messages.add(hide=True)) still go to the AI but aren't
+            # shown. skipped here, so the remaining messages keep their real indices
+            if (msg.get('_metadata') or {}).get('hide'):
+                continue
+
             # copy the message so we never mutate the stored history:
             # the original code added 'index' / 'response' keys straight onto
             # the live message objects, which then leaked into saved history
@@ -86,6 +91,24 @@ class TurnCollector:
                         if tool.get("id") in response_map:
                             tool["response"] = response_map[tool["id"]]
                             
+        return turns
+
+    async def group_messages(self, messages):
+        """
+        group_history() for a core.messages.Messages object, cached on it until the
+        history changes (Messages.version, bumped by every add/edit/delete/save). callers
+        must not modify the result: it's shared by every read until the next change
+        """
+        version = getattr(messages, "version", None)
+        if version is None:
+            # no change tracking (a stand-in for Messages): don't cache
+            return await self.group_history(await messages.get())
+        key = (version, len(messages.data))
+        cached = messages._turns_cache
+        if cached and cached[0] == key:
+            return cached[1]
+        turns = await self.group_history(await messages.get())
+        messages._turns_cache = (key, turns)
         return turns
 
     async def group_stream(self, stream_generator):

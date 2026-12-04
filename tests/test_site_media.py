@@ -1,8 +1,8 @@
 """
 Self-contained unit test for per-user sandboxes and site media:
-  - modules/coder.py: per-user sandbox scoping, saving/listing/deleting site media,
+  - modules/coder/module.py: per-user sandbox scoping, saving/listing/deleting site media,
     placeholders (+ replacing them with reference rewriting), the URL import ssrf guard
-  - channels/webui.py: save_attachments_to_site() and the /api/site-media routes
+  - channels/webui/channel.py: save_attachments_to_site() and the /api/site-media routes
 
 Like test_html_preview.py, it injects a lightweight stand-in `core` module into
 sys.modules (reusing the REAL core/functions.py sandbox_path) so the app is never
@@ -21,6 +21,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 
 try:
     from fastapi.testclient import TestClient
@@ -90,18 +91,28 @@ _channel_mod = types.ModuleType("core.channel")
 _channel_mod.Channel = type("Channel", (), {})
 _core_mod.channel = _channel_mod
 
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
 _module_mod = types.ModuleType("core.module")
 _module_mod.Module = _ModuleBase
 _module_mod.command = _command
+_module_mod.tool = _tool
 _core_mod.module = _module_mod
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_coder_media_test", os.path.join(ROOT, "modules", "coder.py"))
+    "ol_coder_media_test", os.path.join(ROOT, "modules", "coder", "module.py"))
 coder_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(coder_mod)
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_webui_media_test", os.path.join(ROOT, "channels", "webui.py"))
+    "ol_webui_media_test", os.path.join(ROOT, "channels", "webui", "channel.py"))
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
 

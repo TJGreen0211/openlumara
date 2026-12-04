@@ -1,12 +1,120 @@
-<!-- list of categories -->
-<div id="category-list" x-ref="category-list"
-    x-show="!$store.ui.isMobile || $store.ui.showCategories" x-cloak
-    >
-    <div class="list" x-data="{
+<!--
+    the sidebar shell (copied from upstream): a tab bar, and the active tab's panel
+    beside it. Chats ('') lists General and the user's own categories (picked from the
+    menu at the panel's top); Check-ins and Meetings are this fork's built-in tabs, each
+    listing its own category in the same chat list; modules add tabs through
+    <module>/webui/templates/sidebars/. clicking the tab already showing folds the panel
+    away on desktop. the tab lives in $store.ui.sidebarTab (see ui.setSidebarTab)
+-->
+<div class="sidebar-shell" x-data="{
+        // which panel is shown lives in $store.ui.sidebarTab, so clicking a
+        // tab and the prev/next-tab keyboard shortcut drive the same state
+        init() {
+            // a saved tab whose panel no longer exists (module uninstalled)
+            // would leave the sidebar showing nothing: fall back to the chat
+            // list. validated here rather than in the store because the tabs
+            // only exist in the DOM once Alpine has walked the page.
+            const tabs = Array.from(document.querySelectorAll('.sidebar-tab-list .sidebar-tab[data-tab]')).map(b => b.dataset.tab);
+            if (!tabs.includes($store.ui.sidebarTab)) $store.ui.setSidebarTab('');
+
+            // fork: no collapse reset here. upstream un-collapses when no module adds a
+            // tab, as its tab list is hidden then; this fork's built-in tabs always show
+        },
+        setTab(tab) {
+            // clicking the tab you're already on collapses/expands the rail,
+            // except on mobile where there is no rail to collapse to
+            if (tab === $store.ui.sidebarTab && !$store.ui.isMobile) {
+                $store.ui.setSidebarCollapsed(!$store.ui.sidebarCollapsed);
+                return;
+            }
+
+            $store.ui.setSidebarTab(tab);
+        },
+    }">
+    <nav class="sidebar-tabbar" aria-label="Sidebar tabs">
+        <div class="sidebar-tab-list">
+            <button type="button" class="sidebar-tab" data-tab=""
+                :class="{ 'active': $store.ui.sidebarTab === '' }"
+                title="Chats"
+                @click="setTab('')">
+                {% include 'svg/chat.svg' %}
+                <span class="tab-dot" x-show="$store.chat.panelUnread('chats')" x-cloak></span>
+            </button>
+            {# fork: built-in tabs. Check-ins shows while the scheduler is on or it has
+               chats, Meetings while voice is on or it has chats #}
+            <button type="button" class="sidebar-tab builtin" data-tab="checkins"
+                x-show="{{ scheduler_enabled | tojson | forceescape }} || $store.chat.categories.includes({{ checkins_category | tojson | forceescape }}) || $store.ui.sidebarTab === 'checkins'"
+                :class="{ 'active': $store.ui.sidebarTab === 'checkins' }"
+                title="Check-ins"
+                @click="setTab('checkins')">
+                {% include 'svg/checkins.svg' %}
+                <span class="tab-dot" x-show="$store.chat.panelUnread('checkins')" x-cloak></span>
+            </button>
+            <button type="button" class="sidebar-tab builtin" data-tab="meetings"
+                x-show="$store.settings.settings?.api?.voice_enabled || $store.chat.categories.includes({{ meetings_category | tojson | forceescape }}) || $store.ui.sidebarTab === 'meetings'"
+                :class="{ 'active': $store.ui.sidebarTab === 'meetings' }"
+                title="Meetings"
+                @click="setTab('meetings')">
+                {% include 'svg/meetings.svg' %}
+                <span class="tab-dot" x-show="$store.chat.panelUnread('meetings')" x-cloak></span>
+            </button>
+            {% for panel in extension_sidebars() %}
+            <button type="button" class="sidebar-tab ext" data-tab="{{ panel.module }}/{{ panel.name }}"
+                :class="{ 'active': $store.ui.sidebarTab === '{{ panel.module }}/{{ panel.name }}' }"
+                title="{{ panel.label }}"
+                @click="setTab('{{ panel.module }}/{{ panel.name }}')">
+                {{ panel.icon }}
+            </button>
+            {% endfor %}
+        </div>
+
+        <div class="sidebar-tabbar-footer">
+            {{ extension_slot('sidebar_bottom') }}
+            {# fork: Settings for everyone (users have personal settings; upstream shows it
+               only with enable_admin_settings) #}
+            <button type="button" class="sidebar-tab footer-btn" title="Settings" aria-label="Settings"
+                @click="await $store.ui.openModal('settings')">
+                {% include 'svg/gear.svg' %}
+            </button>
+            {# fork: closeSidebar, so the phone's back history stays right #}
+            <button type="button" class="sidebar-tab sidebar-close-btn" x-show="$store.ui.isMobile" x-cloak
+                aria-label="Close sidebar" title="Close sidebar"
+                @click="$store.ui.closeSidebar()">
+                {% include 'svg/cross.svg' %}
+            </button>
+        </div>
+    </nav>
+
+<!-- the panel: the selected category's chats, under date headings -->
+<div id="chat-list" x-ref="chat-list"
+    x-show="['', 'checkins', 'meetings'].includes($store.ui.sidebarTab) && ($store.ui.isMobile || !$store.ui.sidebarCollapsed)" x-cloak
+    x-data="{
+        query: '',
+        shownPanel: null,
+        // the category menu at the top of the Chats panel
+        menuOpen: false,
+        menuPos: { top: 0, left: 0, width: 240 },
         creatingCategory: false,
         newCategoryName: '',
         saving: false,
         error: '',
+        toggleMenu() {
+            if (!this.menuOpen) {
+                const rect = this.$refs.categoryBtn.getBoundingClientRect();
+                const width = Math.max(220, rect.width);
+                this.menuPos = { top: rect.bottom + 6, left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), width };
+            }
+            this.menuOpen = !this.menuOpen;
+            if (!this.menuOpen) this.cancel();
+        },
+        closeMenu() {
+            this.menuOpen = false;
+            this.cancel();
+        },
+        async pick(category) {
+            this.closeMenu();
+            await $store.chat.selectCategory(category);
+        },
         async save() {
             const name = this.newCategoryName.trim();
             // blur/Enter/click can all arrive in quick succession; only one
@@ -19,9 +127,8 @@
             this.saving = true;
             try {
                 await $store.chat.newCategory(name);
-                this.creatingCategory = false;
-                this.newCategoryName = '';
-                this.error = '';
+                this.saving = false;
+                this.closeMenu();
             } catch (err) {
                 this.error = typeof err === 'string' ? err : 'The category could not be created';
             } finally {
@@ -34,100 +141,112 @@
             this.newCategoryName = '';
             this.error = '';
         }
-    }">
-        <button class="add-cat-btn" :disabled="creatingCategory" @click="creatingCategory = true" title="New category" aria-label="New category">
-            {% include 'svg/add.svg' %}
-            <span class="label">New category</span>
-        </button>
+    }"
+    x-effect="if ($store.chat.panel !== shownPanel) { shownPanel = $store.chat.panel; query = ''; closeMenu(); }"
+    @keydown.escape.window="if (menuOpen) closeMenu()"
+>
+    {{ extension_slot("top") }}
 
-        <template x-if="creatingCategory">
-            <div class="new-category-input">
-                <input
-                    x-ref="newCategoryInput"
-                    type="text"
-                    placeholder="Category name"
-                    aria-label="Category name"
-                    x-model="newCategoryName"
-                    @input="error = ''"
-                    @keydown.enter="save()"
-                    @keydown.escape="cancel()"
-                    :disabled="saving"
-                    class="rename-input"
-                    :aria-invalid="!!error"
-                    x-init="$nextTick(() => $refs.newCategoryInput?.focus())"
-                >
-                <span class="new-category-error" role="alert" x-show="error" x-text="error"></span>
-                <span class="item-actions">
-                    <button type="button" @click="save()" :disabled="saving" class="action-btn save" title="Create category" aria-label="Create category">
-                        {% include 'svg/checkmark.svg' %}
-                    </button>
-                    <button type="button" @click="cancel()" :disabled="saving" class="action-btn cancel" title="Cancel" aria-label="Cancel">
-                        {% include 'svg/cross.svg' %}
-                    </button>
-                </span>
-            </div>
+    <div class="panel-header">
+        <template x-if="$store.chat.panel === 'chats'">
+            <button type="button" class="panel-title category-picker" x-ref="categoryBtn"
+                    :class="{ 'open': menuOpen }" aria-haspopup="true" :aria-expanded="menuOpen"
+                    title="Choose a category" @click="toggleMenu()">
+                <span class="panel-title-icon" x-show="$store.chat.selectedCategory === 'general'">{% include 'svg/home.svg' %}</span>
+                <span class="panel-title-icon" x-show="$store.chat.selectedCategory !== 'general'">{% include 'svg/folder.svg' %}</span>
+                <span class="panel-title-text" x-text="$store.chat.categoryLabel($store.chat.selectedCategory)"></span>
+                <!-- a scheduled result waits in another category -->
+                <span class="unread-dot" x-cloak title="New results in another category"
+                      x-show="$store.chat.panelUnread('chats') > ($store.chat.unreadCounts[$store.chat.selectedCategory] || 0)"></span>
+                <svg class="panel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
         </template>
+        <template x-if="$store.chat.panel === 'checkins'">
+            <h2 class="panel-title">
+                <span class="panel-title-icon">{% include 'svg/checkins.svg' %}</span>
+                <span class="panel-title-text">Check-ins</span>
+            </h2>
+        </template>
+        <template x-if="$store.chat.panel === 'meetings'">
+            <h2 class="panel-title">
+                <span class="panel-title-icon">{% include 'svg/meetings.svg' %}</span>
+                <span class="panel-title-text">Meetings</span>
+            </h2>
+        </template>
+        <button type="button" class="panel-collapse" x-show="!$store.ui.isMobile" x-cloak
+                title="Hide panel" aria-label="Hide panel" @click="$store.ui.setSidebarCollapsed(true)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 17l-5-5 5-5"/><path d="M18 17l-5-5 5-5"/>
+            </svg>
+        </button>
+    </div>
 
-        <template x-for="category in $store.chat.categories" :key="category">
-            <ul :class="{
-                    'item': true,
-                    'active': category == $store.chat.selectedCategory,
-                    'drop-candidate': $store.chat.canDrop(category),
-                    'drop-target': $store.chat.dragHoverCategory === category && $store.chat.canDrop(category),
-                    'group-start': category === $store.chat.firstOwnCategory
-                }"
-                @click="
-                    $store.chat.selectCategory(category);
-                    if ($store.ui.isMobile) {
-                        await $store.ui.backFromCategories();
-                    }
-                "
-                @dragover.stop="if ($store.chat.canDrop(category)) { $event.preventDefault(); $store.chat.dragHoverCategory = category }"
-                @dragleave="if (!$el.contains($event.relatedTarget) && $store.chat.dragHoverCategory === category) { $store.chat.dragHoverCategory = null }"
-                @drop.prevent="$store.chat.dropChatOnCategory(category)"
-            >
-                <span class="icon">
+    <!-- the category menu: teleported so the panel can't clip it -->
+    <template x-teleport="body">
+        <div class="chat-item-menu-backdrop" x-show="menuOpen" x-cloak @click="closeMenu()"></div>
+    </template>
+    <template x-teleport="body">
+        <div class="chat-item-menu category-menu" x-show="menuOpen" x-cloak role="menu"
+             :style="{ top: menuPos.top + 'px', left: menuPos.left + 'px', width: menuPos.width + 'px' }"
+             @click.stop>
+            <template x-for="category in $store.chat.chatCategories" :key="category">
+                <button type="button" class="category-option" role="menuitem"
+                        :class="{ 'current': category === $store.chat.selectedCategory }"
+                        @click="pick(category)">
                     <template x-if="category === 'general'">
                         {% include 'svg/home.svg' %}
                     </template>
-                    <template x-if="category === {{ checkins_category | tojson | forceescape }}">
-                        {% include 'svg/checkins.svg' %}
+                    <template x-if="category !== 'general'">
+                        {% include 'svg/folder.svg' %}
                     </template>
-                    <template x-if="category === {{ meetings_category | tojson | forceescape }}">
-                        {% include 'svg/meetings.svg' %}
-                    </template>
-                    <template x-if="category != 'general' && category !== {{ checkins_category | tojson | forceescape }} && category !== {{ meetings_category | tojson | forceescape }}">
-                        {% include 'svg/chat.svg' %}
-                    </template>
-                    <!-- on the icon, so it doesn't take the name's room -->
-                    <span class="unread-dot unread-badge" x-show="$store.chat.unreadCounts[category]"
+                    <span class="option-name" x-text="$store.chat.categoryLabel(category)"></span>
+                    <span class="unread-dot" x-show="$store.chat.unreadCounts[category]"
                           :title="$store.chat.unreadCounts[category] + ' unread'"></span>
-                </span>
-                <span class="title" x-text="$store.chat.categoryLabel(category)"></span>
-                <span class="count" x-show="$store.chat.categoryCounts[category]" x-text="$store.chat.categoryCounts[category]"></span>
-            </ul>
-        </template>
-    </div>
-
-</div>
-
-<!-- list of chats -->
-<div id="chat-list" x-ref="chat-list" x-data="{query: ''}"
-    x-show="!$store.ui.isMobile || $store.ui.showChatList" x-cloak
->
-    <button class="header-btn" x-show="$store.ui.isMobile" x-cloak
-            aria-label="Back to categories" @click="$store.ui.toggleMobileSidebarView()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M15 18l-6-6 6-6"/>
-        </svg>
-        <span>Categories</span>
-        <span class="header-btn-category"
-              x-text="$store.chat.selectedCategory === 'general' ? 'General' : $store.chat.selectedCategory"></span>
-    </button>
+                    <span class="option-count" x-show="$store.chat.categoryCounts[category]"
+                          x-text="$store.chat.categoryCounts[category]"></span>
+                </button>
+            </template>
+            <div class="menu-divider"></div>
+            <template x-if="!creatingCategory">
+                <button type="button" class="new-category-option" @click="creatingCategory = true">
+                    {% include 'svg/add.svg' %}
+                    <span>New category</span>
+                </button>
+            </template>
+            <template x-if="creatingCategory">
+                <div class="new-category-input">
+                    <input
+                        type="text"
+                        placeholder="Category name"
+                        aria-label="Category name"
+                        x-model="newCategoryName"
+                        @input="error = ''"
+                        @keydown.enter="save()"
+                        @keydown.escape.stop="cancel()"
+                        :disabled="saving"
+                        class="rename-input"
+                        :aria-invalid="!!error"
+                        x-init="$nextTick(() => $el.focus())"
+                    >
+                    <span class="new-category-error" role="alert" x-show="error" x-text="error"></span>
+                    <span class="item-actions">
+                        <button type="button" @click="save()" :disabled="saving" class="action-btn save" title="Create category" aria-label="Create category">
+                            {% include 'svg/checkmark.svg' %}
+                        </button>
+                        <button type="button" @click="cancel()" :disabled="saving" class="action-btn cancel" title="Cancel" aria-label="Cancel">
+                            {% include 'svg/cross.svg' %}
+                        </button>
+                    </span>
+                </div>
+            </template>
+        </div>
+    </template>
 
     <div class="search">
-        <input name="search" type="text" placeholder="Search chats" x-model="query" aria-label="Search chats"
+        <input name="search" type="text" x-model="query" aria-label="Search chats"
+               :placeholder="$store.chat.panel === 'checkins' ? 'Search check-ins' : $store.chat.panel === 'meetings' ? 'Search meetings' : 'Search chats'"
                x-ref="chatSearch" @keydown.escape="query && ($event.stopPropagation(), query = '')">
         <button type="button" class="search-clear" x-show="query" x-cloak
                 aria-label="Clear search" title="Clear search"
@@ -139,17 +258,18 @@
         </button>
     </div>
 
+    {{ extension_slot("above_chat_list") }}
+
     <div class="chats">
+        {{ extension_slot("top_of_chat_list") }}
+
         <div class="flex fullwidth">
-            <template x-for="chat in $store.chat.visibleChats" :key="chat.id">
-                <!-- only show if it matches the current category and search query -->
-                <template
-                    x-if="
-                        chat.category === $store.chat.selectedCategory
-                        &&
-                        (chat.title || '').toLowerCase().includes(query.toLowerCase())
-                    "
-                >
+            <!-- the chats in the selected category that match the search, under date
+                 headings (Today, Yesterday, ..., Last Week, then months) -->
+            <template x-for="group in $store.chat.chatGroups(query)" :key="group.id">
+            <section class="chat-group" :aria-label="group.label">
+                <h3 class="chat-group-label" x-text="group.label"></h3>
+                <template x-for="chat in group.chats" :key="chat.id">
                     <!-- give selected chats a nice border via the CSS class -->
                     <div
                         x-data="{
@@ -217,9 +337,6 @@
                             'active': chat.id === $store.chat.selectedChat,
                             'renaming': renaming
                         }"
-                        :draggable="!renaming"
-                        @dragstart="$store.chat.draggedChatId = chat.id; $store.chat.draggedChatCategory = chat.category; $store.chat.draggedChatMeta = chat.metadata; $event.dataTransfer.effectAllowed = 'move'; $event.dataTransfer.setData('text/plain', chat.id)"
-                        @dragend="$store.chat.draggedChatId = null; $store.chat.draggedChatCategory = null; $store.chat.draggedChatMeta = null; $store.chat.dragHoverCategory = null"
                         @click="
                             if (!renaming) {
                                 active = !active;
@@ -372,8 +489,29 @@
                         </template>
                     </div>
                 </template>
+            </section>
             </template>
         </div>
+
+        <!-- nothing to list: say what goes here -->
+        <template x-if="!$store.chat.hasMoreChats && !$store.chat.chatGroups(query).length">
+            <div class="panel-empty">
+                <template x-if="query">
+                    <p>No chats match your search.</p>
+                </template>
+                <template x-if="!query && $store.chat.panel === 'chats'">
+                    <p>No chats in this category yet.</p>
+                </template>
+                <template x-if="!query && $store.chat.panel === 'checkins'">
+                    <p>Reminders and tasks that repeat each get a chat here, with their results.
+                       Ask the assistant to check in on something, for example
+                       <q>every morning, sum up my calendar</q>.</p>
+                </template>
+                <template x-if="!query && $store.chat.panel === 'meetings'">
+                    <p>Recorded meetings show up here, with their transcripts.</p>
+                </template>
+            </div>
+        </template>
 
         <!-- make sure there's always more chats than the viewport -->
         <template x-if="$store.chat.hasMoreChats">
@@ -381,12 +519,46 @@
         </template>
     </div>
 
+    <!-- each panel's main action -->
     <div class="sidebar-bottom-actions">
-        <button class="new-chat-btn" type="button" title="New chat" aria-label="New chat"
-                @click="$store.chat.newChat(); if ($store.ui.isMobile) { $store.ui.showSidebar = false }"
-                >
-            {% include 'svg/add.svg' %}
-            <span>New chat</span>
-        </button>
+        <template x-if="$store.chat.panel === 'chats'">
+            <button class="new-chat-btn" type="button" title="New chat" aria-label="New chat"
+                    @click="await $store.chat.newChat(); if ($store.ui.isMobile) { $store.ui.closeSidebar() }">
+                {% include 'svg/add.svg' %}
+                <span>New chat</span>
+            </button>
+        </template>
+        <template x-if="$store.chat.panel === 'checkins'">
+            <button class="new-chat-btn" type="button" title="See and change scheduled jobs"
+                    @click="await $store.ui.openSettings('schedule')">
+                {% include 'svg/clock.svg' %}
+                <span>Manage schedule</span>
+            </button>
+        </template>
+        <template x-if="$store.chat.panel === 'meetings' && $store.settings.settings?.api?.voice_enabled">
+            <button class="new-chat-btn" type="button" title="Record a meeting"
+                    :disabled="$store.meets.active || $store.runs.isBusy($store.chat.selectedChat) || $store.voice.recording || $store.voice.transcribing || $store.voice._starting || $store.meets.stopping || $store.meets._starting"
+                    @click="if ($store.ui.isMobile) { $store.ui.closeSidebar() } await $store.meets.startMeeting()">
+                {% include 'svg/record.svg' %}
+                <span x-text="$store.meets.active ? 'Meeting in progress' : 'Start meeting'"></span>
+            </button>
+        </template>
+        <template x-if="$store.chat.panel === 'meetings' && !$store.settings.settings?.api?.voice_enabled">
+            <button class="new-chat-btn" type="button" title="Meetings need voice input"
+                    @click="await $store.ui.openSettings('api')">
+                {% include 'svg/mic.svg' %}
+                <span>Turn on voice to record</span>
+            </button>
+        </template>
     </div>
+</div>
+
+    {% for panel in extension_sidebars() %}
+    {# the owning module's settings are exposed to the included panel as
+       `module_config` (a loop-scoped set is visible to includes) #}
+    {% set module_config = panel.config %}
+    <div class="sidebar-panel" x-show="$store.ui.sidebarTab === '{{ panel.module }}/{{ panel.name }}' && ($store.ui.isMobile || !$store.ui.sidebarCollapsed)" x-cloak>
+        {% include panel.template %}
+    </div>
+    {% endfor %}
 </div>

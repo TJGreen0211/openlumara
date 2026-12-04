@@ -214,7 +214,7 @@ Framework for extensible plugins.
 9. `on_shutdown()` - Cleanup on shutdown
 
 **Tool Registration:**
-Any public method in a module class (not starting with `_` or `on_`) automatically becomes an AI tool. Method signatures and docstrings are used to generate the tool schema.
+Methods marked `@core.module.tool` become AI tools. Method signatures and docstrings are used to generate the tool schema. A module that has public methods but no marked ones gets a startup warning.
 
 **Command Decorator:**
 ```python

@@ -1,6 +1,6 @@
 /*
  * the settings modal's calendar tab: the logged-in user's connected calendar
- * (modules/calendar.py), iCloud or Outlook. reminders the assistant makes go in
+ * (modules/calendar/module.py), iCloud or Outlook. reminders the assistant makes go in
  * the calendar picked here, with an alert. outlook uses an account connected in
  * the email tab (sign in with microsoft). the iCloud password never comes back
  * from the server

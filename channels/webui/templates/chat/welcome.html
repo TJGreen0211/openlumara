@@ -1,6 +1,14 @@
+{% set slot_above = extension_slot("above_message") %}
+{% set slot_below = extension_slot("below_message") %}
 <div class="welcome" x-cloak x-show="$store.ui.isNewChat" x-transition.opacity.duration.200ms>
+    {{ slot_above }}
+
+    {% if not (slot_above | trim or slot_below | trim) %}
     <div class="welcome__mark" aria-hidden="true"></div>
     <p class="welcome__eyebrow">New chat</p>
     <h1 class="welcome__title" x-text="$store.ui.welcomeTitle">Good evening.</h1>
     <p class="welcome__subtitle" x-text="$store.ui.welcomeSubtitle">What’s next?</p>
+    {% endif %}
+
+    {{ slot_below }}
 </div>

@@ -1,123 +1,450 @@
+/* the sidebar shell, tab bar and resizer: copied from upstream (channels/webui/assets/css/sidebar.css) */
 #sidebar {
-    /* divides the sidebar into the category list and the chat list */
-    width: 30%;
-    /* fixed basis + min-width 0: otherwise the flex layout sizes the sidebar
-       by its content, so it changes width whenever a different category
-       (and therefore a different set of chat titles) is shown */
-    flex: 0 0 30%;
-    min-width: 0;
+    flex: 0 0 288px;
+    width: 288px;
+    max-width: 288px;
     box-sizing: border-box;
     display: flex;
     flex-direction: row;
     height: 100%;
+    overflow: hidden;
+    border-right: 1px solid var(--border-color);
+
+    transition: flex-basis 0.15s ease, width 0.15s ease;
 }
 
-/* category list */
-#category-list {
-    width: 40%;
-    min-width: 40%;
-    background: var(--bg-secondary);
-    border-right: 1px solid var(--border-sidebar);
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    transition: width 0.3s ease, transform 0.3s ease;
-    padding: 8px;
+#sidebar.resizing {
+    transition: none;
+}
 
-    .list {
-        display: flex;
-        flex-direction: column;
-        overflow-x: hidden;
-        text-overflow: ellipsis;
-        overflow-y: auto;
-        height: 100%;
+html:not(.has-bg) .sidebar-tabbar,
+html:not(.has-bg) .sidebar-panel,
+html:not(.has-bg) #chat-list,
+html.has-bg:not(.bg-page) .sidebar-tabbar,
+html.has-bg:not(.bg-page) .sidebar-panel,
+html.has-bg:not(.bg-page) #chat-list {
+    background: var(--bg-primary);
+}
+
+.sidebar-resizer {
+    flex: 0 0 5px;
+    margin: 0 -3px 0 -2px;
+    cursor: col-resize;
+    z-index: 10;
+    position: relative;
+    touch-action: none;
+
+    &::after {
+        content: '';
+        position: absolute;
+        inset: 0 2px;
+        background: transparent;
+        transition: background 0.15s ease;
     }
 
-    .item {
+    &:hover::after,
+    body:has(.sidebar-resizer:active)::after {
+        background: color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+}
+
+body:has(.sidebar-resizer:active) {
+    cursor: col-resize;
+    user-select: none;
+}
+
+#sidebar.collapsed {
+    flex: 0 0 38px;
+    width: 38px;
+    max-width: 38px;
+    border-right: none;
+    
+    .sidebar-tab.active {
+        background: var(--bg-primary);
+        color: var(--text-secondary);
+        box-shadow: none;
+        border-radius: 8px;
+        
+        &:hover {
+            background: var(--bg-secondary, rgba(255, 255, 255, 0.06));
+            color: var(--text-primary, #eee);
+            box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent, #00d4ff) 35%, transparent);
+            border-radius: 0 8px 8px 0;
+        }
+    }
+}
+
+#sidebar.sidebar-slide-in {
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#sidebar.sidebar-slide-out {
+    transition: transform 0.28s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+#sidebar.sidebar-slide-start,
+#sidebar.sidebar-slide-end {
+    transform: translateX(-100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #sidebar.sidebar-slide-in,
+    #sidebar.sidebar-slide-out {
+        transition: none;
+    }
+}
+
+.sidebar-shell {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+.sidebar-tabbar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 0 0 38px;
+    width: 38px;
+    padding: 7px 0;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+.sidebar-tab-list {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.sidebar-tab-list:has(.sidebar-tab.ext) {
+    display: flex;
+}
+
+.sidebar-tabbar-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin-top: auto;
+    padding-top: 6px;
+    width: 100%;
+}
+
+.sidebar-tabbar-footer .sidebar-tab:hover {
+    background: var(--bg-secondary, rgba(255, 255, 255, 0.06));
+    color: var(--text-primary, #eee);
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+.sidebar-tabbar-footer .sidebar-tab:active {
+    background: var(--button-bg, rgba(255, 255, 255, 0.1));
+}
+
+.sidebar-tab {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-secondary, #999);
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-tab svg {
+    width: 20px;
+    height: 20px;
+}
+
+.sidebar-tab:hover {
+    background: none;
+    color: var(--text-primary, #eee);
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent, #00d4ff) 35%, transparent);
+    border-radius: 0 8px 8px 0;
+}
+
+.sidebar-tab.active {
+    background: none;
+    color: var(--accent, #00d4ff);
+    box-shadow: inset 2px 0 0 var(--accent, #00d4ff);
+    border-radius: 0 8px 8px 0;
+}
+
+.sidebar-tab:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* extension panel body: same footprint as #chat-list */
+.sidebar-panel {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+@media (max-width: 768px) {  /* fork: this fork's phone breakpoint (ui.isMobile) */
+    #sidebar.sidebar-slide-in {
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#sidebar.sidebar-slide-out {
+    transition: transform 0.28s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+#sidebar.sidebar-slide-start,
+#sidebar.sidebar-slide-end {
+    transform: translateX(-100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #sidebar.sidebar-slide-in,
+    #sidebar.sidebar-slide-out {
+        transition: none;
+    }
+}
+
+.sidebar-shell {
+        flex-direction: column;
+    }
+
+    .sidebar-tabbar {
+        flex-direction: row;
+        align-items: stretch;
+        flex: 0 0 50px;
+        width: 100%;
+        height: 50px;
+        padding: 3px 7px;
+        border-right: none;
+        border-bottom: 1px solid var(--border-color);
+        overflow: hidden;
+    }
+
+    .sidebar-tab-list {
+        flex-direction: row;
+        align-items: stretch;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+
+    .sidebar-tab-list:has(.sidebar-tab.ext) {
+        /* the scrollable tab row rides next to the fixed footer */
+        flex: 1;
+        min-width: 0;
+    }
+
+    .sidebar-tabbar-footer {
+        flex-direction: row;
+        margin-top: 0;
+        margin-left: auto;
+        padding-top: 0;
+        padding-left: 8px;
+        width: auto;
+        gap: 0;
+        border-left: 1px dashed color-mix(in srgb, var(--border-color) 75%, transparent);
+    }
+
+    .sidebar-tabbar-footer .sidebar-tab {
+        width: 34px;
+    }
+
+    .sidebar-tab {
+        width: 44px;
+        height: 44px;
+    }
+
+    .sidebar-tab:hover {
+        box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent, #00d4ff) 35%, transparent);
+        border-radius: 0 0 8px 8px;
+    }
+
+    .sidebar-tab.active {
+        box-shadow: inset 0 2px 0 var(--accent, #00d4ff);
+        border-radius: 0 0 8px 8px;
+    }
+
+    #chat-list .search .forge-field {
+        min-height: 42px;
+        padding: 6px 40px 6px 10px;
+        font-size: 0.95rem;
+    }
+
+    #chat-list .search input[name="search"] {
+        font-size: 16px;
+        padding: 8px 0;
+    }
+
+    #chat-list .search .filter-cap {
+        width: 38px;
+        height: 38px;
+        top: 2px;
+        right: 2px;
+    }
+
+    .search-plus {
+        width: 42px;
+        height: 44px;
+    }
+
+    .forge-row {
+        min-height: 44px;
+        padding: 10px 14px;
+        font-size: 0.95rem;
+    }
+
+}
+
+/* ---- fork additions to upstream's shell ---- */
+
+/* the built-in tabs (Chats, Check-ins, Meetings) always show, so the tab list does too
+   (upstream shows it only once a module adds a tab) */
+.sidebar-tab-list {
+    display: flex;
+}
+
+/* a scheduled result waits in this tab */
+.sidebar-tab {
+    position: relative;
+
+    .tab-dot {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 0 2px var(--bg-primary);
+    }
+}
+
+/* the panel's title row: the category menu in Chats, the panel's name in the others */
+#chat-list .panel-header {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 40px;
+    padding: 2px 2px 0 4px;
+
+    .panel-title {
         display: flex;
         align-items: center;
-        gap: 10px;
-        width: 100%;
-        padding: 10px 12px;
+        gap: 8px;
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        padding: 6px 8px;
         background: transparent;
         border: none;
         border-radius: var(--radius-sm);
-        color: var(--text-secondary);
-        font-size: var(--text-sm);
-        cursor: pointer;
+        color: var(--text-primary);
+        font: inherit;
+        font-size: var(--text-md, 15px);
+        font-weight: 600;
         text-align: left;
-        transition: all 0.15s ease;
-        margin-bottom: 4px;
+    }
 
-        .header {
-            padding: 16px 12px;
-            border-bottom: 1px solid var(--border-sidebar);
-
-            h3 {
-                font-size: var(--text-xs);
-                text-transform: uppercase;
-                letter-spacing: 0.08em;
-                color: var(--text-muted);
-                font-weight: 600;
-            }
-        }
-
-        .icon {
-            width: 18px;
-            height: 18px;
-            opacity: 0.9;
-            flex-shrink: 0;
-        }
-
-        .title {
-            flex: 1;
-            min-width: 0;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .count {
-            flex-shrink: 0;
-            margin-left: auto;
-            font-size: var(--text-xs);
-            font-variant-numeric: tabular-nums;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-
-        .name {
-            flex: 1;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
+    .panel-title-icon {
+        display: flex;
+        flex-shrink: 0;
+        color: var(--text-secondary);
 
         svg {
-            width: 20px;
-            height: 20px;
-        }
-
-        &.disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-            &:hover {
-                transform: none;
-                background: var(--bg-tertiary);
-                opacity: 0.5;
-                border-color: transparent;
-            }
+            width: 17px;
+            height: 17px;
         }
     }
 
-    .item:hover {
-        background: var(--bg-tertiary);
-        color: var(--text-primary);
+    .panel-title-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
-    .item.active {
-        background: color-mix(in srgb, var(--accent) 14%, transparent);
-        color: var(--accent);
-        font-weight: 600;
+
+    .category-picker {
+        cursor: pointer;
+        transition: background 0.15s ease;
+
+        .unread-dot {
+            margin: 0;
+        }
+
+        .panel-chevron {
+            width: 14px;
+            height: 14px;
+            flex-shrink: 0;
+            color: var(--text-muted);
+            transition: transform 0.15s ease;
+        }
+
+        &:hover,
+        &.open {
+            background: var(--bg-tertiary);
+        }
+
+        &.open .panel-chevron {
+            transform: rotate(180deg);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -2px;
+        }
+    }
+
+    .panel-collapse {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        background: transparent;
+        border: none;
+        border-radius: var(--radius-sm);
+        color: var(--text-muted);
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+
+        svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        &:hover {
+            background: var(--bg-tertiary);
+            color: var(--text-primary);
+        }
+    }
+}
+
+/* what a panel with no chats is for */
+#chat-list .panel-empty {
+    padding: 16px 12px;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+
+    p {
+        margin: 0;
     }
 }
 
@@ -125,8 +452,7 @@
 #chat-list {
     padding: 7px;
     flex: 1;
-    min-width: 50%;
-    width: 50%;
+    min-width: 0;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
@@ -142,6 +468,27 @@
         overflow-x: hidden;
         overflow-y: scroll;
         gap: var(--gap);
+
+        /* chats under one date heading (chat store chatGroups) */
+        .chat-group {
+            display: flex;
+            flex-direction: column;
+            gap: var(--gap);
+        }
+
+        .chat-group-label {
+            margin: 6px 0 -2px;
+            padding: 0 12px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--text-muted);
+        }
+
+        .chat-group:first-child .chat-group-label {
+            margin-top: 0;
+        }
 
         .item {
             padding: 10px 12px;
@@ -535,109 +882,76 @@
 }
 
 
-/* while a chat is being dragged every other category is outlined as a valid
-   drop target; the one under the cursor gets the strong highlight */
-#category-list .item.drop-candidate {
-    outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
-    outline-offset: -1px;
-    background: color-mix(in srgb, var(--accent) 6%, transparent);
-    color: var(--text-primary);
-}
+/* the Chats panel's category menu (shares the chat row menu's look; the doubled
+   class outranks that menu's rules for its spans) */
+.chat-item-menu.category-menu {
+    .category-option {
+        .option-name {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
 
-#category-list .item.drop-target {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
-    font-weight: 600;
-    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 30%, transparent);
+        .unread-dot {
+            margin: 0;
+        }
 
-    .count { color: var(--accent); }
-}
-
-/* the user's own categories start under the built-in ones (General, Check-ins, Meetings) */
-#category-list .item.group-start {
-    position: relative;
-    margin-top: 13px;
-}
-
-#category-list .item.group-start::before {
-    content: "";
-    position: absolute;
-    top: -7px;
-    left: 12px;
-    right: 12px;
-    border-top: 1px solid var(--border-sidebar);
-    pointer-events: none;
-}
-
-#category-list .new-category-error {
-    color: var(--error);
-    font-size: var(--text-xs, 12px);
-}
-
-/* Draggable chat items */
-#chat-list .chats .item[draggable="true"] {
-    cursor: grab;
-}
-
-#chat-list .chats .item[draggable="true"]:active {
-    cursor: grabbing;
-}
-
-#chat-list .chats .item[draggable="false"] {
-    cursor: not-allowed;
-}
-
-/* New category input in category list */
-#category-list .new-category-input {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--accent);
-    border-radius: var(--radius-sm);
-    margin-bottom: 4px;
-
-    .rename-input {
-        width: 100%;
-        box-sizing: border-box;
-        background: var(--bg-secondary);
-        border: 1px solid var(--accent);
-        border-radius: var(--radius-sm);
-        color: var(--text-primary);
-        padding: 4px 10px;
-        font-size: var(--text-sm);
-        font-family: inherit;
-        outline: none;
-        transition: all 0.2s ease;
-        height: 32px;
-
-        &:focus {
-            border-color: var(--accent);
-            box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+        .option-count {
+            flex: none;
+            color: var(--text-muted);
+            font-size: var(--text-xs);
+            font-variant-numeric: tabular-nums;
         }
     }
 
-    .item-actions {
+    .menu-divider {
+        height: 1px;
+        margin: 4px 6px;
+        background: var(--border-color);
+    }
+
+    .new-category-input {
         display: flex;
-        justify-content: flex-end;
-        gap: 6px;
+        flex-direction: column;
+        gap: 8px;
+        padding: 6px;
+
+        .rename-input {
+            width: 100%;
+            box-sizing: border-box;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--accent);
+            border-radius: var(--radius-sm);
+            color: var(--text-primary);
+            padding: 4px 10px;
+            font-size: var(--text-sm);
+            font-family: inherit;
+            outline: none;
+            height: 32px;
+
+            &:focus {
+                box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+            }
+        }
+
+        .new-category-error {
+            color: var(--error);
+            font-size: var(--text-xs, 12px);
+        }
+
+        .item-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+        }
 
         .action-btn {
-            display: flex;
-            align-items: center;
             justify-content: center;
-            width: 28px;
-            height: 28px;
+            width: 32px;
+            min-height: 32px;
             padding: 0;
-            background: transparent;
-            border: none;
-            border-radius: var(--radius-sm);
-            color: var(--text-muted);
-            cursor: pointer;
-            transition: all 0.15s ease;
 
             svg {
                 width: 14px;
@@ -650,57 +964,9 @@
             }
 
             &.cancel {
-                background: var(--bg-secondary);
+                background: var(--bg-tertiary);
                 border: 1px solid var(--border-color);
             }
-        }
-    }
-}
-
-/* Compact add-category button at top of list */
-#category-list > .list > .add-cat-btn {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 10px 12px;
-    margin-bottom: 4px;
-    background: transparent;
-    border: none;
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-    cursor: pointer;
-    text-align: left;
-    transition: all 0.15s ease;
-    box-sizing: border-box;
-
-    svg {
-        width: 18px;
-        height: 18px;
-        opacity: 0.9;
-        flex-shrink: 0;
-        stroke: currentColor;
-    }
-
-    .label {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    &:hover {
-        background: var(--bg-tertiary);
-        color: var(--text-primary);
-    }
-
-    &:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-
-        &:hover {
-            background: transparent;
-            color: var(--text-secondary);
         }
     }
 }

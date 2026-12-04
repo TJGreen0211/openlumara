@@ -45,7 +45,8 @@ Modules can influence the AI's behavior by injecting text into the context windo
 
 ### 2. Tool Provisioning
 Modules can expose Python functions as "tools" that the AI can call.
-- Any method in a module can be converted into a tool.
+- A method becomes a tool when it is decorated with `@core.module.tool`. Undecorated methods are never tools, so helpers can be public.
+- `@core.module.tool(bypass_timeout=True)` exempts a tool from the `core.tool_timeout` limit (for long-running jobs).
 - The `Manager` uses inspection to automatically generate the JSON schema required for OpenAI-compatible function calling.
 - Docstrings are used to provide instructions to the AI about what the tool does and what its arguments are.
 - Use `self.result(data, success=True)` to return a unified response format: `{"status": "success"|"error", "content": data}`.
@@ -83,11 +84,9 @@ Helper functions:
 ```python
 import core
 
-# ALWAYS ensure the class name maps perfectly to the filename.
-# the class name is in CamelCase, the filename is the snake_case equivalent of it.
-# e.g. ExampleModule -> example_module.py
-#
-# This is ESSENTIAL for the module to be detected and loaded.
+# a module is a folder with a module.py entry file: modules/example_module/module.py
+# the folder name is the module's name (example_module); the class name doesn't matter.
+# no __init__.py in the folder: other files next to module.py can be imported relatively.
 class ExampleModule(core.module.Module):
     """
     A sample module demonstrating core features.
@@ -178,9 +177,10 @@ class ExampleModule(core.module.Module):
     #   AI TOOLS
     # -------------------------
 
-    # tools are simply class methods. the framework will read the definition
+    # tools are class methods marked with @core.module.tool. the framework will read the definition
     # and translate the name, arguments and docstring to a tool usable by the AI
-    # tools don't need a special decorator
+    # methods without the decorator are never tools
+    @core.module.tool
     async def ping(self, latency: int):
         """
         Simulates a ping to the user.
@@ -191,6 +191,7 @@ class ExampleModule(core.module.Module):
         # always return results using self.result, which standardizes the json output emitted by toolcalls
         return self.result(f"Pong! latency: {latency}", success=True)
 
+    @core.module.tool
     async def demonstration(self):
         # this tool definition is a guide for you, the AI (or human) reading this template, to know what you can do with the framework API
         # do not copy this section verbatim - use only what you need for your module
@@ -261,14 +262,16 @@ The `core.modules` file provides the engine for OpenLumara's extensibility. It i
 
 ## Dynamic Discovery
 
-OpenLumara uses filesystem scanning to find modules. Users can simply drop a new `.py` file into the `modules/`, `user_modules/`, or `channels/` directory, and the system will automatically pick it up on the next restart.
+OpenLumara uses filesystem scanning to find modules. Every module is a folder with an entry file: `modules/<name>/module.py` (also `user_modules/`), and every channel is `channels/<name>/channel.py` (also `user_channels/`). Drop a new folder in and the system picks it up on the next restart. Single `.py` files are not loaded, and the folders must not contain an `__init__.py`.
+
+`import modules.<name>` works from anywhere: a meta path finder (`_EntryFileFinder`) resolves it to the folder's entry file, and other files in the folder can be imported relatively.
 
 The `load()` function performs the following steps:
-1.  **Package Scanning**: Uses `pkgutil` to iterate through all sub-modules within a given package.
+1.  **Folder Scanning**: `discover_module_names()` lists the folders that have an entry file, and `import_entry()` imports each one as a package.
 2.  **Dependency Check**: Before importing, parses the module file with `ast` to extract the `dependencies` list and checks if they're installed. Skips modules with missing deps (logs a warning unless `loading_config=True`).
 3.  **Conditional Import**: Only imports modules that are present in the `filter` list.
 4.  **Reload Support**: If `reload=True`, forces a reload via `importlib.reload()`.
-5.  **Class Inspection**: Scans for classes inheriting from `base_class`.
+5.  **Class Inspection**: Scans for classes inheriting from `base_class` that are defined in the folder itself (a class imported from another module, such as `modules.http.Http`, isn't picked up twice).
 6.  **Filtering**: Returns only valid, relevant classes. Skips the base class itself.
 7.  **Error Handling**: Catches all exceptions. Failed modules are added to `reported_broken` to avoid repeated logging.
 
@@ -285,16 +288,16 @@ Dependencies are extracted using AST parsing (no import needed), looking for a `
 
 ## Naming Convention
 
-OpenLumara automatically converts `CamelCase` class names to `snake_case`:
-- Class: `LifeOrganizer` → Module Name: `life_organizer`
-- Class: `TelegramChannel` → Channel Name: `telegram_channel`
+A module's name is its folder name: `modules/life_organizer/module.py` is `life_organizer`, whatever its class is called. Config keys and CLI argument groups use that name.
 
 ## Key Functions
 
 | Function | Description |
 | :--- | :--- |
 | `load(package, base_class=None, filter=None, reload=False, loading_config=False)` | Discovers and imports classes from a package. |
-| `get_name(obj)` | Converts a class name or instance to `snake_case` identifier. |
+| `get_name(obj)` | The module or channel name of a class or instance: the folder it is defined in. |
+| `discover_module_names(package)` | The module or channel folders in a package, without importing them. |
+| `import_entry(package, module_name, reload=False)` | Imports a module or channel folder through its entry file. |
 
 ## Logging
 

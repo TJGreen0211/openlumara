@@ -34,6 +34,7 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store('mail', MAIL_STORE);
     Alpine.store('calendar', CALENDAR_STORE);
     Alpine.store('schedule', SCHEDULE_STORE);
+    Alpine.store('commands', COMMANDS_STORE);
     Alpine.store('update', UPDATE_STORE);
     Alpine.store('update').init();
     if (typeof USERS_STORE !== 'undefined') {

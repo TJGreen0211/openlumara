@@ -8,6 +8,7 @@
 {% if config.get('enable_chat_titlebar') %}
     {% include 'chat/titlebar.html' %}
 {% endif %}
+{{ extension_slot("below_header") }}
 
 <!-- a repeating scheduled job's own chat -->
 {% include 'chat/schedule_strip.html' %}
@@ -47,6 +48,8 @@
          state, so the normal message list keeps its own layout and scrolling -->
     {% include 'chat/welcome.html' %}
 
+    {{ extension_slot("above_chat_history") }}
+
     <!-- loading skeleton while switching to a chat that isn't cached yet
          (it fades in after a moment, so a fast load never flashes it) -->
     <template x-if="$store.chat.chatLoading">
@@ -59,7 +62,9 @@
     </template>
 
     <!-- older turns render when this scrolls into view (see chat.renderOlderTurns) -->
-    <div class="history-loader" x-show="$store.chat.renderStart > 0" x-intersect.margin.400px="$store.chat.renderOlderTurns()"></div>
+    <!-- older turns render (or, past what the server sent, are fetched) when this
+         scrolls into view (see chat.renderOlderTurns) -->
+    <div class="history-loader" x-show="$store.chat.renderStart > 0 || $store.chat.turnOffset > 0" x-intersect.margin.400px="$store.chat.renderOlderTurns()"></div>
 
     <!-- historical turns -->
     <!-- turns before $store.chat.renderStart stay unrendered (hidden, empty
@@ -71,7 +76,7 @@
          turn; turns pushed mid-stream lack the index and fall back to a
          string key, which cannot collide with the numeric message indices -->
     <template x-for="(turn, turnIndex) in $store.chat.turnHistory" :key="turn.first_message_index ?? 'pos' + turnIndex">
-        <div class="fullwidth turn" :data-turn-index="turnIndex" x-show="turnIndex >= $store.chat.renderStart">
+        <div class="fullwidth turn" :data-turn-index="turnIndex" :data-turn-key="turn.first_message_index ?? ''" x-show="turnIndex >= $store.chat.renderStart">
             <!-- user turn (always one message) -->
             <template x-if="turnIndex >= $store.chat.renderStart && turn.role === 'user' && !turn.messages[0]?._metadata?.signal">
                 <div class="message-wrapper user" x-data="{ get message() { return turn.messages[0] } }">
@@ -140,15 +145,21 @@
     <template x-if="run?.state === 'processing'">
         {% include 'chat/prompt_processing.html' %}
     </template>
+
+    {{ extension_slot("below_chat_history") }}
 </div>
 
 <!-- invisible upload form -->
 {% include 'chat/upload.html' %}
 
+{{ extension_slot("above_input_bar") }}
+
 <!-- input field -->
 <div id="input">
     {% include 'chat/input.html' %}
 </div>
+
+{{ extension_slot("below_input_bar") }}
 
 <!-- prompt starters shown under the composer on a blank chat -->
 {% include 'chat/suggestions.html' %}

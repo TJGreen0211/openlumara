@@ -119,9 +119,9 @@ Prompt content from module
 
 ## Tool Registration Flow
 
-1. `load_module_tools()` iterates over all public methods of a module class (from `type(module).__dict__`)
-2. Skips methods starting with `_`, `result`, or `on_*`
-3. Skips methods decorated with `@core.module.command`
+1. `load_module_tools()` iterates over the methods of a module class (from `type(module).__dict__`)
+2. Keeps only methods decorated with `@core.module.tool`, and skips those in `disabled_tools`
+3. Skips methods decorated with `@core.module.command`, even if also marked as a tool
 4. Parses the docstring for parameter descriptions (Google-style)
 5. Inspects the function signature to determine parameter types:
    - `str` → `string`

@@ -13,18 +13,37 @@
                     @click="await switchCategory(cat)"
                     class="item"
                 >
+                    {% include 'modals/settings/section_icon.html' %}
                     <span x-text="data.title"></span>
                 </button>
 
                 <!-- Module/Channel sub-lists -->
                 <template x-if="(cat === 'modules' || cat === 'user_modules' || cat === 'channels' || cat === 'user_channels') && expanded[cat] && !$store.ui.isMobile">
                     <div class="sub-list">
-                        <template x-for="item in $store.settings.filteredSubItems(cat)" :key="item">
-                            <button 
-                                :class="{ active: (cat.includes('module') ? activeModule : activeChannel) === item }"
-                                @click.stop="selectItem(item, cat)"
-                                x-text="formatLabel(item)"
-                            ></button>
+                        <!-- grouped by the modules' categories; a list with none (channels)
+                             is one group without a heading -->
+                        <template x-for="group in $store.settings.groupedSubItems(cat)" :key="group.label">
+                            <div class="sub-group">
+                                <button type="button" class="sub-group-label" x-show="group.label"
+                                        :class="{ collapsed: isGroupCollapsed(cat, group) }"
+                                        :aria-expanded="!isGroupCollapsed(cat, group)"
+                                        @click.stop="toggleGroup(cat, group)">
+                                    <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                                    <span x-text="group.label"></span>
+                                </button>
+                                <template x-if="!isGroupCollapsed(cat, group)">
+                                    <div class="sub-group-items">
+                                        <template x-for="item in group.items" :key="item">
+                                            <button
+                                                :class="{ active: (cat.includes('module') ? activeModule : activeChannel) === item }"
+                                                @click.stop="selectItem(item, cat)"
+                                                x-text="formatLabel(item)"
+                                            ></button>
+                                        </template>
+                                    </div>
+                                </template>
+                            </div>
                         </template>
                     </div>
                 </template>
@@ -34,12 +53,15 @@
         <!-- special buttons like System Logs, Restart, etc -->
         <hr>
 
+        {{ extension_slot("buttons") }}
+
         <!-- Restart is an instance-wide, admin-only action in multi-user mode -->
         <button 
             class="item" 
             x-show="$store.settings.isAdmin"
             @click="await $store.system.restart()"
         >
+            <span class="item-icon" aria-hidden="true">{% include 'svg/reload.svg' %}</span>
             <span>Restart Server</span>
         </button>
     </nav>

@@ -21,7 +21,11 @@ async function simpleApiPost(url, content=null) {
     const raw_data = await(
         await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            // the token is checked by routes that need it (e.g. /api/ext/ writes)
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": document.documentElement.getAttribute('data-csrf-token') || ''
+            },
             body: JSON.stringify(content)
         })
     ).json()

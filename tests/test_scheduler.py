@@ -1,5 +1,5 @@
 """
-Self-contained tests for core/scheduler.py (the timer) and modules/scheduler.py
+Self-contained tests for core/scheduler.py (the timer) and modules/scheduler/module.py
 (the AI's tools): schedule maths in the user's timezone (including a DST change),
 parsing the AI's arguments, missed-run handling (repeating jobs skip, one-offs run
 late), per-user storage, one job at a time per user but users in parallel,
@@ -113,7 +113,16 @@ def _command(name, **kwargs):
     return lambda fn: fn
 
 
-core.module = types.SimpleNamespace(Module=FakeModuleBase, command=_command)
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
+core.module = types.SimpleNamespace(Module=FakeModuleBase, command=_command, tool=_tool)
 sys.modules["core"] = core
 
 
@@ -126,8 +135,8 @@ def _load(name, path):
 
 sched = _load("ol_core_scheduler_under_test", os.path.join(ROOT, "core", "scheduler.py"))
 core.scheduler = sched
-sched_module = _load("ol_scheduler_module_under_test", os.path.join(ROOT, "modules", "scheduler.py"))
-calendar_module = _load("ol_calendar_module_under_test", os.path.join(ROOT, "modules", "calendar.py"))
+sched_module = _load("ol_scheduler_module_under_test", os.path.join(ROOT, "modules", "scheduler", "module.py"))
+calendar_module = _load("ol_calendar_module_under_test", os.path.join(ROOT, "modules", "calendar", "module.py"))
 
 
 def run(coro):
@@ -934,7 +943,7 @@ class CalendarICloudTests(unittest.TestCase):
 
 # ---- reminders in the user's Outlook calendar -----------------------------------
 class GraphError(Exception):
-    """stands in for modules/mail.py's GraphError"""
+    """stands in for modules/mail/module.py's GraphError"""
 
     def __init__(self, message, status=0):
         super().__init__(message)

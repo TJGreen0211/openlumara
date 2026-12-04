@@ -1,5 +1,5 @@
 """
-WebSocket frame-level tests for channels/webui.py:
+WebSocket frame-level tests for channels/webui/channel.py:
 
   - typed /stop cancels the active run for the target chat without creating a
     chat message or a run of its own

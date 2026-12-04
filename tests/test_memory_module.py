@@ -1,5 +1,5 @@
 """
-Self-contained tests for modules/memory.py: automatic extraction (on chat
+Self-contained tests for modules/memory/module.py: automatic extraction (on chat
 switch + idle fallback), the memory tools, per-user isolation and cleanup.
 
 Uses the REAL core/memory_store.py (sqlite + sqlite-vec) with a fake `core`:
@@ -85,7 +85,16 @@ def _command(name, help=None, send_to_ai=True):
     return decorator
 
 
-core.module = types.SimpleNamespace(Module=FakeModuleBase, command=_command)
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
+core.module = types.SimpleNamespace(Module=FakeModuleBase, command=_command, tool=_tool)
 MODEL_CONFIG = {"use_tools": True}
 core.config = types.SimpleNamespace(get=lambda key, *a, **k: MODEL_CONFIG if key == "model" else {})
 sys.modules["core"] = core
@@ -154,7 +163,7 @@ core.embeddings = types.SimpleNamespace(
     get=lambda: ENGINE, MODEL_ID="fake-model", MODEL_DIM=DIM, EmbeddingsError=EmbeddingsError)
 sys.modules["core.embeddings"] = core.embeddings
 
-mem_mod = _load("ol_memory_module_under_test", "modules/memory.py")
+mem_mod = _load("ol_memory_module_under_test", "modules/memory/module.py")
 
 
 # ---- fakes for the module's surroundings ----------------------------------------

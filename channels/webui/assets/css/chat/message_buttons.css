@@ -64,6 +64,26 @@
     }
 }
 
+/* when the turn was sent, muted and to the left of the buttons */
+.message-buttons .turn-timestamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 6px;
+    font-size: var(--text-xs);
+    line-height: 1;
+    color: var(--text-muted);
+    white-space: nowrap;
+    user-select: none;
+    cursor: default;
+
+    svg {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+    }
+}
+
 .message:hover .message-buttons,
 .message-buttons:focus-within {
     opacity: 1;

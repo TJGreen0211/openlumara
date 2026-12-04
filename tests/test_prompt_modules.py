@@ -1,13 +1,13 @@
 """
 Self-contained unit tests for the system-prompt output of several modules:
 
-  * modules/lists.py         - lists stay out of the prompt by default, max_pinned_lists only counts
+  * modules/lists/module.py         - lists stay out of the prompt by default, max_pinned_lists only counts
                                pinned lists, lists_index / lists_get help the model find lists on demand
-  * modules/writing_style.py - prose guidelines: on by default, custom override, skipped when another
+  * modules/writing_style/module.py - prose guidelines: on by default, custom override, skipped when another
                                style setting asks for a different way of writing
-  * modules/models.py        - "Current model" line, respects insert_current_model_into_system_prompt
-  * modules/channel.py       - tutorial text is dedented, non-chat channels (logger) are hidden
-  * modules/chats.py         - category list comes with usage guidance
+  * modules/models/module.py        - "Current model" line, respects insert_current_model_into_system_prompt
+  * modules/channel/module.py       - tutorial text is dedented, non-chat channels (logger) are hidden
+  * modules/chats/module.py         - category list comes with usage guidance
 
 Like the other tests, it injects stand-in `core` modules into sys.modules so the app is never bootstrapped.
 
@@ -76,6 +76,15 @@ def _fake_config_get(*keys, default=None):
     return default
 
 
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
 _core = types.ModuleType("core")
 _core.get_path = lambda path: os.path.join(ROOT, path)
 _core_config = types.ModuleType("core.config")
@@ -83,6 +92,7 @@ _core_config.get = _fake_config_get
 _core_module = types.ModuleType("core.module")
 _core_module.Module = _FakeModule
 _core_module.command = _command
+_core_module.tool = _tool
 _core_modules = types.ModuleType("core.modules")
 _core_modules.get_name = lambda obj: _state["channel_name"]
 _core_storage = types.ModuleType("core.storage")
@@ -99,7 +109,7 @@ for _name, _mod in {"core": _core, "core.config": _core_config, "core.module": _
 
 def _load(filename):
     spec = importlib.util.spec_from_file_location(f"ol_{filename}_under_test",
-                                                  os.path.join(ROOT, "modules", f"{filename}.py"))
+                                                  os.path.join(ROOT, "modules", filename, "module.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

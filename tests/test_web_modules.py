@@ -1,6 +1,6 @@
 """
-Self-contained tests for modules/web_reader.py, modules/web_search.py and the
-shared pieces of modules/http.py they rely on.
+Self-contained tests for modules/web_reader/module.py, modules/web_search/module.py and the
+shared pieces of modules/http/module.py they rely on.
 
 Uses a fake `core` (no app bootstrap) and fakes the network: _make_request is
 patched for the reader, DDGS is patched for search.
@@ -49,7 +49,17 @@ class Module:
         return {"status": "success" if success else "error", "content": data}
 
 
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
 core_module.Module = Module
+core_module.tool = _tool
 core.module = core_module
 core.config = types.ModuleType("core.config")
 core.config.get = lambda *path, default=None: default
@@ -57,9 +67,24 @@ sys.modules["core.config"] = core.config
 sys.modules["core"] = core
 sys.modules["core.module"] = core_module
 
-import modules.http as http  # noqa: E402
-import modules.web_reader as web_reader  # noqa: E402
-import modules.web_search as web_search  # noqa: E402
+def _load_module(name):
+    """modules/<name>/module.py as `modules.<name>`. the real loader (core/modules.py) resolves
+    that import to the folder's entry file; the fake core above doesn't install it"""
+    import importlib.util
+    import modules as modules_pkg
+    path = os.path.join(ROOT, "modules", name, "module.py")
+    spec = importlib.util.spec_from_file_location(
+        f"modules.{name}", path, submodule_search_locations=[os.path.dirname(path)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"modules.{name}"] = mod
+    setattr(modules_pkg, name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+http = _load_module("http")
+web_reader = _load_module("web_reader")
+web_search = _load_module("web_search")
 
 
 def run(coro):

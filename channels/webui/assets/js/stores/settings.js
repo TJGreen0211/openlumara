@@ -64,6 +64,30 @@ SETTINGS_STORE = {
         };
     },
 
+    groupByCategory(catData, items) {
+        // modules name a category on their class ("core", "life", ...): group them under
+        // those headings, alphabetically, with uncategorised ones last as "Other". a list
+        // with nothing categorised (channels, most user modules) gets one unlabelled group
+        const moduleCategories = catData?.moduleCategories || {};
+        const groups = new Map();
+        for (const item of items) {
+            const label = moduleCategories[item] ? formatLabel(moduleCategories[item]) : 'Other';
+            if (!groups.has(label)) groups.set(label, []);
+            groups.get(label).push(item);
+        }
+        const sorted = [...groups.entries()].sort(([a], [b]) => {
+            if (a === 'Other') return 1;
+            if (b === 'Other') return -1;
+            return a.localeCompare(b);
+        });
+        const unlabelled = sorted.length === 1 && sorted[0][0] === 'Other';
+        return sorted.map(([label, groupItems]) => ({ label: unlabelled ? '' : label, items: groupItems }));
+    },
+
+    get groupedSubItems() {
+        return (cat) => this.groupByCategory(this.categories[cat], this.filteredSubItems(cat));
+    },
+
     // --- Init & Load ---
     async init() {
         // load() already checks the API connection
@@ -136,6 +160,28 @@ SETTINGS_STORE = {
         }
 
         this.loading = false;
+    },
+
+    revertChanges() {
+        // put back everything changed since the last load or save. copied into the existing
+        // objects rather than swapping in a fresh copy: rows keep a reference to their
+        // setting object (x-data="{ setting: ... }"), and would go on editing a stale one
+        const restore = (target, source) => {
+            for (const key of Object.keys(target)) {
+                if (!(key in source)) delete target[key];
+            }
+            for (const [key, value] of Object.entries(source)) {
+                const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
+                if (isObject(value) && isObject(target[key])) {
+                    restore(target[key], value);
+                } else {
+                    target[key] = value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value;
+                }
+            }
+        };
+        restore(this.categories, this.originalCategories);
+        this.changedModuleSettings.clear();
+        this.error = null;
     },
 
     async saveSettings() {
@@ -221,6 +267,13 @@ SETTINGS_STORE = {
             return [...catData.enabled, ...catData.disabled];
         }
         return [...catData.enabled];
+    },
+
+    groupedUnifiedList(catData) {
+        // the module list page, under the same category headings as the sidebar
+        const visible = this.filterUnifiedList(catData)
+            .filter(item => this.showUnsafe || !catData.unsafeModules[item]);
+        return this.groupByCategory(catData, visible);
     },
 
     toggleEnabled(category, itemName) {

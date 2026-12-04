@@ -1,5 +1,5 @@
 """
-Self-contained tests for the WebUI run registry (channels/webui.py):
+Self-contained tests for the WebUI run registry (channels/webui/channel.py):
 
   - two chats run at once and a view switch does not cancel either
   - stop/delete are scoped by chat and (username, run_id)
@@ -24,6 +24,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 DATA_DIR = {"path": None}
 
 
@@ -73,7 +74,7 @@ _core.api = types.ModuleType("core.api")
 _core.api.APIClient = lambda manager: types.SimpleNamespace()
 sys.modules["core.api"] = _core.api
 
-webui_mod = _load("ol_webui_concurrent_under_test", "channels/webui.py")
+webui_mod = _load("ol_webui_concurrent_under_test", "channels/webui/channel.py")
 _core.scheduler = types.SimpleNamespace(CHECKINS_CATEGORY="Check-ins")
 
 

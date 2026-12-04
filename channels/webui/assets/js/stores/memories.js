@@ -1,6 +1,6 @@
 /*
  * the settings modal's memories tab: the logged-in user's long-term memories
- * (modules/memory.py), listed, searched, edited, pinned and forgotten
+ * (modules/memory/module.py), listed, searched, edited, pinned and forgotten
  */
 const MEMORIES_STORE = {
     items: [],

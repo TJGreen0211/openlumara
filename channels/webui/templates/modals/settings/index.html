@@ -32,6 +32,7 @@
                                     <!-- switchCategory, not a bare assignment: it saves and
                                          fetches the model list for the Model category -->
                                     <button @click="await switchCategory(cat)" class="mobile-category-btn">
+                                        {% include 'modals/settings/section_icon.html' %}
                                         <span x-text="data.title"></span>
                                     </button>
                                 </template>
@@ -67,6 +68,8 @@
 
                         <!-- SYSTEM LOGS -->
                         {% include 'modals/settings/logs.html' %}
+
+                        {{ extension_slot("settings_page") }}
                         
                         <!-- ALL OTHER $store.settings.categories (core and so on) -->
                         <template x-if="!activeModule && !activeChannel && 
@@ -99,5 +102,16 @@
             </main>
 
         </div>
+
+        <!-- settings also save on their own when you switch section or close; this
+             shows what's pending and lets you drop it. a failed save is reported here -->
+        <footer class="settings-footer" x-show="!error">
+            <span class="settings-footer-status" :class="{ error: $store.settings.error }"
+                  x-text="$store.settings.error || ($store.settings.hasChanges ? 'Unsaved changes' : '')"></span>
+            <button type="button" class="settings-footer-revert" @click="$store.settings.revertChanges()"
+                    :disabled="!$store.settings.hasChanges || $store.settings.loading">Revert</button>
+            <button type="button" class="settings-footer-save" @click="await $store.settings.saveSettings()"
+                    :disabled="!$store.settings.hasChanges || $store.settings.loading">Save</button>
+        </footer>
     </div>
 </div>

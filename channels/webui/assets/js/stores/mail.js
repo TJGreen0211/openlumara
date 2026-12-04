@@ -1,6 +1,6 @@
 /*
  * the settings modal's email tab: the logged-in user's connected email
- * accounts (modules/mail.py). gmail connects with "sign in with google" (once
+ * accounts (modules/mail/module.py). gmail connects with "sign in with google" (once
  * an admin has set up the google client here) or an app password; outlook only
  * with "sign in with microsoft" (once an admin has set up the microsoft app).
  * passwords, tokens and client secrets never come back from the server

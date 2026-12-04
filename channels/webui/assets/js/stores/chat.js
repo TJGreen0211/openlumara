@@ -8,6 +8,15 @@ const CHAT_CACHE_SIZE = 8;
 // batches when scrolled up to (each turn's markdown + highlighting is costly)
 const INITIAL_RENDERED_TURNS = 30;
 const OLDER_TURNS_BATCH = 20;
+// the server also sends only that many newest turns; older ones are fetched a page
+// at a time when scrolled up to (see _loadOlderTurns and _page_turns in webui.py)
+const TAIL_QUERY = `tail=${INITIAL_RENDERED_TURNS}`;
+
+function oldestTurnIndex(turns) {
+    // message index the oldest turn shown starts at (command bubbles have string keys)
+    const turn = (turns || []).find(t => typeof t.first_message_index === 'number');
+    return turn ? turn.first_message_index : null;
+}
 
 // per-chat view state. switching chats only changes selectedChat; everything
 // below stays with its own chat so a background run cannot clobber the view.
@@ -36,12 +45,19 @@ const COMMAND_TURNS = new Map();
 const SCROLL_POSITIONS = new Map();
 
 // built-in categories and the chats each one takes; their names (any capitalisation)
-// can't be used for the user's own. channels/webui.py category_allowed() enforces the
+// can't be used for the user's own. channels/webui/channel.py category_allowed() enforces the
 // same rules. names match core/scheduler.py CHECKINS_CATEGORY, core/chat.py MEETINGS_CATEGORY
 const BUILT_IN_CATEGORIES = {
     'general': () => true,
     'Check-ins': m => !!(m?.scheduled_job || m?.checkins_welcome),
     'Meetings': m => !!m?.meeting_room,
+};
+
+// the sidebar panels that each show one built-in category; every other category is
+// shown in the Chats panel, picked from its category menu
+const SIDEBAR_PANEL_CATEGORIES = {
+    checkins: 'Check-ins',
+    meetings: 'Meetings',
 };
 
 function chatState(chatId) {
@@ -50,6 +66,9 @@ function chatState(chatId) {
             chat: {},
             turnHistory: [],
             renderStart: 0,
+            // turns older than turnHistory[0] that the server hasn't sent yet
+            turnOffset: 0,
+            loadingOlder: false,
             editingMessageIndex: null,
             editContent: '',
             editAttached: [],
@@ -77,12 +96,12 @@ CHAT_STORE = {
     categories: [],
     chat: {},
     selectedChat: null,
-    selectedCategory: 'general',
+    // the category whose chats the sidebar lists; Check-ins and Meetings have
+    // their own panels, any other category shows in the Chats panel
+    _selectedCategory: 'general',
+    // the category the Chats panel last showed, to go back to from another panel
+    chatsCategory: 'general',
 
-    draggedChatId: null,
-    draggedChatCategory: null,
-    draggedChatMeta: null,
-    dragHoverCategory: null,
     categoryCounts: {},
     // category -> chats in it with a scheduled result the user hasn't opened yet
     unreadCounts: {},
@@ -91,6 +110,55 @@ CHAT_STORE = {
     moveToast: null,
     _moveToastTimer: null,
 
+    get selectedCategory() { return this._selectedCategory; },
+    set selectedCategory(value) {
+        this._selectedCategory = value;
+        if (!this.isPanelCategory(value)) { this.chatsCategory = value; }
+        // the sidebar's tab follows (ui.followChatPanel)
+        Alpine.store('ui')?.followChatPanel?.(this.panel);
+    },
+
+    // which sidebar panel lists the selected category: 'chats', 'checkins' or 'meetings'
+    get panel() {
+        for (const [panel, category] of Object.entries(SIDEBAR_PANEL_CATEGORIES)) {
+            if (this.selectedCategory === category) { return panel; }
+        }
+        return 'chats';
+    },
+
+    isPanelCategory(category) {
+        return Object.values(SIDEBAR_PANEL_CATEGORIES).includes(category);
+    },
+
+    // the categories the Chats panel's menu offers (General and the user's own)
+    get chatCategories() {
+        const own = this.categories.filter(c => !this.isPanelCategory(c));
+        return own.includes('general') ? own : ['general', ...own];
+    },
+
+    // a scheduled result the user hasn't opened yet, anywhere in a panel
+    panelUnread(panel) {
+        const counts = this.unreadCounts || {};
+        if (panel !== 'chats') { return counts[SIDEBAR_PANEL_CATEGORIES[panel]] || 0; }
+        return this.chatCategories.reduce((sum, c) => sum + (counts[c] || 0), 0);
+    },
+
+    async showPanel(panel) {
+        // a sidebar tab (ui.setSidebarTab): lists that panel's chats. the open chat stays open
+        if (panel === 'chats') {
+            const back = this.chatCategories.includes(this.chatsCategory) ? this.chatsCategory : 'general';
+            await this.selectCategory(back);
+        } else {
+            await this.selectCategory(SIDEBAR_PANEL_CATEGORIES[panel]);
+        }
+    },
+
+    // a new chat goes in the Chats panel's category: Check-ins and Meetings only
+    // take their own kind of chat
+    get newChatCategory() {
+        return this.isPanelCategory(this.selectedCategory) ? this.chatsCategory : this.selectedCategory;
+    },
+
     // visible-view aliases: the data itself lives in CHAT_STATE[selectedChat]
     get chat() { return chatState(this.selectedChat).chat; },
     set chat(value) { chatState(this.selectedChat).chat = value; },
@@ -98,6 +166,7 @@ CHAT_STORE = {
     set turnHistory(value) { chatState(this.selectedChat).turnHistory = value; },
     get renderStart() { return chatState(this.selectedChat).renderStart; },
     set renderStart(value) { chatState(this.selectedChat).renderStart = value; },
+    get turnOffset() { return chatState(this.selectedChat).turnOffset; },
     get editingMessageIndex() { return chatState(this.selectedChat).editingMessageIndex; },
     set editingMessageIndex(value) { chatState(this.selectedChat).editingMessageIndex = value; },
     get editContent() { return chatState(this.selectedChat).editContent; },
@@ -127,7 +196,7 @@ CHAT_STORE = {
         const listedCategory = this.selectedCategory;
         const lists = Promise.allSettled([this.reloadChats(), this.reloadCategories()]);
 
-        const result = await simpleApiFetch(`/api/chat/current`);
+        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result) { return }
 
         // showing the chat selects its category; the list above was fetched for the
@@ -181,7 +250,7 @@ CHAT_STORE = {
 
         let result = null;
         try {
-            result = await simpleApiFetch(`/api/chat/load/${encodeURIComponent(chatId)}`, {
+            result = await simpleApiFetch(`/api/chat/load/${encodeURIComponent(chatId)}?${this._historyQuery(chatId)}`, {
                 headers: { 'X-Client-Id': CLIENT_ID }
             });
         } catch (e) {
@@ -210,7 +279,7 @@ CHAT_STORE = {
         if (this._switching) { return; }
 
         const seq = ++this._loadSeq;
-        const result = await simpleApiFetch(`/api/chat/current`);
+        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result || seq !== this._loadSeq) { return; }
 
         this.selectedCategory = result.category;
@@ -224,6 +293,14 @@ CHAT_STORE = {
         chatState(this.selectedChat).reloadSeq++;
         this._switching = false;
         this.chatLoading = false;
+    },
+
+    _historyQuery(chatId) {
+        // a chat already on hand is reread from the oldest turn it shows, so the older
+        // pages scrolled up to don't drop out; otherwise just its newest turns
+        const state = chatState(chatId);
+        const oldest = state.chat?.id === chatId ? oldestTurnIndex(state.turnHistory) : null;
+        return oldest === null ? TAIL_QUERY : `from=${oldest}`;
     },
 
     _showChat(result, { view = true } = {}) {
@@ -254,6 +331,7 @@ CHAT_STORE = {
 
         state.chat = result;
         state.currentTokenUsage = result.token_usage;
+        state.turnOffset = result.turn_offset || 0;
 
         if (sameChat) {
             state.turnHistory = this._mergeTurns(turns, chatId);
@@ -265,11 +343,14 @@ CHAT_STORE = {
             if (view) { this._startHistoryPaging(); }
         }
 
-        Alpine.store('artifact').restoreFromHistory(chatId, state.turnHistory);
+        Alpine.store('artifact').restoreFromHistory(chatId, state.turnHistory, { partial: state.turnOffset > 0 });
 
         if (view) {
+            // a switch shows the chat's category; a reload of the chat on screen leaves
+            // the sidebar where the user put it (they may have gone to another panel)
+            const switching = this.selectedChat !== chatId;
             this.selectedChat = chatId;
-            this.selectedCategory = result.category;
+            if (switching) { this.selectedCategory = result.category; }
         }
         if (returning) { this._restoreScroll(chatId); }
 
@@ -284,8 +365,21 @@ CHAT_STORE = {
         const chatId = this.selectedChat;
         const el = document.getElementById('messages');
         if (!chatId || !el || el.clientHeight === 0) { return; }
+        // remember the turn at the top of the view and how far into it we were, not just a
+        // pixel offset: turns off screen are skipped by the browser (content-visibility) and
+        // measure at an estimated height, so the same scrollTop lands elsewhere next time
+        const viewTop = el.getBoundingClientRect().top;
+        let anchor = null;
+        for (const turnEl of el.querySelectorAll('.turn[data-turn-key]')) {
+            const rect = turnEl.getBoundingClientRect();
+            if (rect.height > 0 && rect.bottom > viewTop) {
+                anchor = { key: turnEl.dataset.turnKey, offset: viewTop - rect.top };
+                break;
+            }
+        }
         SCROLL_POSITIONS.set(chatId, {
             top: el.scrollTop,
+            anchor,
             atBottom: Alpine.store('ui').shouldScroll,
         });
     },
@@ -303,7 +397,15 @@ CHAT_STORE = {
             el.scrollTop = el.scrollHeight;
             ui.shouldScroll = true;
         } else {
-            el.scrollTop = saved.top;
+            const turnEl = saved.anchor
+                ? el.querySelector(`.turn[data-turn-key="${CSS.escape(saved.anchor.key)}"]`)
+                : null;
+            if (turnEl && turnEl.getBoundingClientRect().height > 0) {
+                el.scrollTop += turnEl.getBoundingClientRect().top - el.getBoundingClientRect().top
+                    + saved.anchor.offset;
+            } else {
+                el.scrollTop = saved.top;
+            }
             ui.onScroll();
         }
     },
@@ -343,14 +445,24 @@ CHAT_STORE = {
         // the loader would never come into view: fill the screen up front
         // (a hidden container measures 0 tall and would render everything)
         const el = document.getElementById('messages');
-        while (el && el.clientHeight > 0 && this.renderStart > 0 && el.scrollHeight <= el.clientHeight) {
+        while (el && el.clientHeight > 0 && (this.renderStart > 0 || this.turnOffset > 0)
+               && el.scrollHeight <= el.clientHeight) {
+            const before = this.turnHistory.length + this.renderStart;
             await this.renderOlderTurns();
+            // a failed fetch changes nothing: stop instead of spinning
+            if (this.turnHistory.length + this.renderStart === before && this.renderStart === 0) { break; }
+            if (chatId !== this.selectedChat) { break; }
         }
     },
 
     async renderOlderTurns() {
         // called when the loader above the oldest rendered turn scrolls into view
-        if (!this._historyPaging || this.renderStart <= 0) { return; }
+        if (!this._historyPaging) { return; }
+        if (this.renderStart <= 0) {
+            // everything on hand is rendered: fetch the next page up from the server
+            if (this.turnOffset > 0) { await this._loadOlderTurns(); }
+            return;
+        }
 
         const el = document.getElementById('messages');
         if (!el) { return; }
@@ -363,6 +475,55 @@ CHAT_STORE = {
         // the user may have jumped to the bottom while these were rendering;
         // restoring the old position would throw them back up
         el.scrollTop = Alpine.store('ui').shouldScroll ? el.scrollHeight : el.scrollHeight - fromBottom;
+    },
+
+    async _loadOlderTurns() {
+        const chatId = this.selectedChat;
+        const state = chatState(chatId);
+        const before = oldestTurnIndex(state.turnHistory);
+        if (state.loadingOlder || before === null) { return; }
+        state.loadingOlder = true;
+        try {
+            const result = await simpleApiFetch(
+                `/api/chat/${encodeURIComponent(chatId)}/turns?before=${before}&limit=${OLDER_TURNS_BATCH}`);
+            // a reload or delete meanwhile may have changed what the page starts with
+            if (!result || !Array.isArray(result.turns) || oldestTurnIndex(state.turnHistory) !== before) { return; }
+
+            const el = chatId === this.selectedChat ? document.getElementById('messages') : null;
+            const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+            state.turnHistory = [...result.turns, ...state.turnHistory];
+            state.turnOffset = result.turn_offset || 0;
+            Alpine.store('artifact').restoreFromHistory(chatId, result.turns, { partial: true });
+            if (!el) { return; }
+            // keep the turns the user is looking at in place while older ones appear above them
+            await Alpine.nextTick();
+            el.scrollTop = Alpine.store('ui').shouldScroll ? el.scrollHeight : el.scrollHeight - fromBottom;
+        } catch (e) {
+            console.warn('failed to load older turns:', e);
+        } finally {
+            state.loadingOlder = false;
+        }
+    },
+
+    chatGroups(query = '') {
+        // the sidebar's chats in the selected category that match the search, under date
+        // headings (chatListGroup). the server sends them most recently updated first, so
+        // a new heading starts wherever the group changes
+        const needle = (query || '').toLowerCase();
+        const groups = [];
+        for (const chat of this.visibleChats) {
+            if (chat.category !== this.selectedCategory) continue;
+            if (!(chat.title || '').toLowerCase().includes(needle)) continue;
+            const { key, label } = chatListGroup(chat.updated);
+            const last = groups[groups.length - 1];
+            if (last && last.key === key) {
+                last.chats.push(chat);
+            } else {
+                // id stays unique even if a group shows up twice (a list not yet resorted)
+                groups.push({ id: `${key}#${groups.length}`, key, label, chats: [chat] });
+            }
+        }
+        return groups;
     },
 
     async reloadChats() {
@@ -433,20 +594,23 @@ CHAT_STORE = {
         Alpine.store('ui').loadGreetingName(true);
         // the open chat is already a blank one in this category: reuse it
         // instead of piling up empty "New chat" entries
+        const category = this.newChatCategory;
         if (
             this.selectedChat &&
             this.turnHistory.length === 0 &&
-            this.chat.category === this.selectedCategory &&
+            this.chat.category === category &&
             !this.chat.metadata?.meeting_room
         ) {
+            // the list may be on another panel: show the chat's
+            if (this.selectedCategory !== category) { await this.selectCategory(category); }
             document.getElementById('user-input')?.focus();
             return;
         }
 
-        await simpleApiPost('/api/chat/new', { category: this.selectedCategory });
+        await simpleApiPost('/api/chat/new', { category });
 
         this._supersedeLoads();
-        const result = await simpleApiFetch('/api/chat/current');
+        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result) { return; }
 
         this.selectedCategory = result.category;
@@ -462,7 +626,7 @@ CHAT_STORE = {
         const newId = await simpleApiPost('/api/chat/new', { category: categoryName, metadata });
 
         this._supersedeLoads();
-        const result = await simpleApiFetch('/api/chat/current');
+        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (result) {
             this.selectedCategory = result.category;
             this._showChat(result);
@@ -527,7 +691,7 @@ CHAT_STORE = {
         return true;
     },
 
-    // shared entry point for drag/drop and the sidebar overflow menu
+    // entry point for the chat row's move menu
     async requestMove(chatId, targetCategory, fromCategory = null) {
         if (!chatId || !targetCategory) return false;
 
@@ -538,20 +702,6 @@ CHAT_STORE = {
         if (!await this.moveChatToCategory(chatId, targetCategory)) return false;
         this.showMoveToast(chatId, source, targetCategory);
         return true;
-    },
-
-    async dropChatOnCategory(category) {
-        const allowed = this.canDrop(category);
-        const chatId = this.draggedChatId;
-        const fromCategory = this.draggedChatCategory;
-        this.draggedChatId = null;
-        this.draggedChatCategory = null;
-        this.draggedChatMeta = null;
-        this.dragHoverCategory = null;
-
-        if (allowed) {
-            await this.requestMove(chatId, category, fromCategory);
-        }
     },
 
     showMoveToast(chatId, fromCategory, toCategory) {
@@ -576,12 +726,6 @@ CHAT_STORE = {
         return Object.hasOwn(BUILT_IN_CATEGORIES, category);
     },
 
-    // the user's own categories come after the built-in ones (the server sorts
-    // those first); the sidebar draws a divider above this one
-    get firstOwnCategory() {
-        return this.categories.find(c => !this.isBuiltIn(c)) ?? null;
-    },
-
     // a meeting can leave Meetings and come back, as long as it's still a meeting
     // room; a plain chat is never offered Meetings or Check-ins
     canMoveTo(chat, category) {
@@ -597,11 +741,6 @@ CHAT_STORE = {
         const own = this.categories.filter(c => !this.isBuiltIn(c));
         return [...Object.keys(BUILT_IN_CATEGORIES), ...own]
             .filter(c => c === chat.category || this.canMoveTo(chat, c));
-    },
-
-    canDrop(category) {
-        return !!this.draggedChatId &&
-            this.canMoveTo({ category: this.draggedChatCategory, metadata: this.draggedChatMeta }, category);
     },
 
     isReservedName(name) {
@@ -626,7 +765,7 @@ CHAT_STORE = {
 
         // read-only by id: never moves the backend's current pointer, so a run
         // in this chat (or another one) keeps writing to the right history
-        const result = await simpleApiFetch(`/api/chat/${encodeURIComponent(chatId)}`);
+        const result = await simpleApiFetch(`/api/chat/${encodeURIComponent(chatId)}?${this._historyQuery(chatId)}`);
         if (!result || seq !== state.reloadSeq || result.id !== chatId) { return false; }
 
         if (beforeShow) { beforeShow(); }
@@ -636,7 +775,7 @@ CHAT_STORE = {
     },
 
     async reloadCurrent() {
-        const result = await simpleApiFetch('/api/chat/current');
+        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result) { return null; }
         this._supersedeLoads();
         this._showChat(result);
@@ -814,12 +953,21 @@ CHAT_STORE = {
         let files = null;
 
         if (attached.length > 0) {
-            files = await Promise.all(
-                attached.map(async (file) => ({
-                    name: file.name,
-                    data: await uploadStore.readFileAsBase64(file)
-                }))
-            );
+            try {
+                files = await Promise.all(
+                    attached.map(async (file) => ({
+                        name: file.name,
+                        data: await uploadStore.readFileAsBase64(file)
+                    }))
+                );
+            } catch (err) {
+                // a file couldn't be read: nothing was sent, so give the text and files back
+                runs.cancel(runId, chatId, 'send_failed');
+                this.restoreRunInput(run);
+                runs.ack(runId, chatId);
+                Alpine.store('ui').notify(`Couldn't attach a file: ${err?.message || err}`);
+                return;
+            }
         }
 
         AudioManager.play("send_message");
@@ -1059,10 +1207,16 @@ CHAT_STORE = {
         let files = null;
         if (newFiles.length > 0) {
             const uploadStore = Alpine.store("upload");
-            files = await Promise.all(newFiles.map(async (e) => ({
-                name: e.name,
-                data: await uploadStore.readFileAsBase64(e.file)
-            })));
+            try {
+                files = await Promise.all(newFiles.map(async (e) => ({
+                    name: e.name,
+                    data: await uploadStore.readFileAsBase64(e.file)
+                })));
+            } catch (err) {
+                // keep the editor open so the user can drop the file and retry
+                Alpine.store('ui').notify(`Couldn't attach a file: ${err?.message || err}`);
+                return false;
+            }
         }
 
         const sent = await this._sendAction({

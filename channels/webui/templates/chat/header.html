@@ -13,8 +13,13 @@
                       x-text="$store.chat.chat.title"></span>
             </div>
         {% endif %}
+        <!-- extension slot: modules fill this via a left() macro in <module>/chat/header.html -->
+        {{ extension_slot("left") }}
     </div>
     <div class="right">
+        <!-- extension slot: modules fill this via a right() macro in <module>/chat/header.html -->
+        {{ extension_slot("right") }}
+
         <!-- TODO: global search
         <button class="btn" id="search-btn" title="Search messages (Ctrl+F)">
             {% include 'svg/search.svg' %}

@@ -2,6 +2,7 @@ import core
 import os
 import asyncio
 import copy
+import time
 
 class Messages:
     def __init__(self, channel, chat, chat_id=None):
@@ -32,11 +33,20 @@ class Messages:
         # base64 attachments, so the dump+write+fsync runs in a worker thread
         # (see save()); the lock keeps concurrent saves of this file ordered
         self._save_lock = asyncio.Lock()
+        # bumped on every change to the history, so derived data (the grouped turns,
+        # see Channel.group_messages) knows when it's stale
+        self.version = 0
+        self._turns_cache = None
         # serialize the awaited title/injection hooks with the list append so
         # concurrent runs targeting this chat cannot interleave their messages
         self._append_lock = asyncio.Lock()
 
+    def _changed(self):
+        self.version += 1
+        self._turns_cache = None
+
     def _schedule_save(self):
+        self._changed()
         self._dirty = True
         if self._save_task and not self._save_task.done():
             return
@@ -83,6 +93,8 @@ class Messages:
             except asyncio.CancelledError:
                 pass
 
+        # anything that edited the list in place and then saved is picked up here too
+        self._changed()
         await self.chat.update_timestamp_for(self.chat_id)
         # the history file can hold several MB of base64 attachments; run the
         # synchronous json dump + atomic write + fsync in a worker thread so
@@ -108,8 +120,12 @@ class Messages:
         # if no index is specified, just return the entire message history
         return self.data
 
-    async def add(self, message: dict, cmd=False, ghost = False):
-        """add message to current chat"""
+    async def add(self, message: dict, cmd=False, ghost = False, hide = False):
+        """add message to current chat.
+
+        ghost: kept in the chat, but never sent to the AI.
+        hide: sent to the AI, but not shown in the chat (channels that group history with
+        core.turns skip it), for modules that add context the user doesn't need to see"""
         async with self._append_lock:
             # make a copy so we don't modify the original reference
             new_message = message.copy()
@@ -133,9 +149,17 @@ class Messages:
             if ghost:
                 new_message["_metadata"]["ghost"] = True
 
+            if hide:
+                new_message["_metadata"]["hide"] = True
+
             if cmd:
                 # if the message is a command (or command response), mark it as such
                 new_message["_metadata"]["is_cmd"] = True
+
+            # when the message was added (epoch seconds), for channels to show. a copy of
+            # _metadata, so the caller's dict isn't stamped; kept if the caller set one
+            new_message["_metadata"] = {**new_message["_metadata"]}
+            new_message["_metadata"].setdefault("timestamp", int(time.time()))
 
             # inject any special messages coming from on_message_inject() in modules, such as timestamps
             injections = []
@@ -162,11 +186,13 @@ class Messages:
             return False
 
         self.data[index] = message
+        self._changed()
         await self.save()
 
     async def delete(self, index: int):
         """delete message from current chat"""
         self.data.pop(index)
+        self._changed()
         index = len(self.data) - 1
         await self.save()
 
@@ -183,11 +209,13 @@ class Messages:
         new_messages = self.data[:index]
 
         self.data.load(new_messages)
+        self._changed()
         await self.save()
         return True
 
     async def clear(self):
         self.data.clear()
+        self._changed()
         # persist the wipe: without a save here the old history file would
         # resurrect the messages on the next restart
         await self.save()

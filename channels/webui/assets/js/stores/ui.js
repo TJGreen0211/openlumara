@@ -1,3 +1,8 @@
+// fork: the sidebar's built-in tabs, which list chats: '' is Chats (as upstream), and
+// Check-ins and Meetings each list their own category (SIDEBAR_PANEL_CATEGORIES in
+// stores/chat.js). tab id -> the chat store's panel
+const SIDEBAR_CHAT_TABS = { '': 'chats', checkins: 'checkins', meetings: 'meetings' };
+
 UI_STORE = {
     scrollThreshold: 50,
     errors: [],
@@ -34,10 +39,20 @@ UI_STORE = {
     _lastGestureAt: 0,
 
     showSidebar: true,
-    showCategories: true,
-    showChatList: true,
-    // number of mobile navigation states pushed onto history (0, 1 or 2)
+    // number of mobile navigation states pushed onto history (0 or 1)
     _navDepth: 0,
+
+    // the sidebar shell (copied from upstream): a tab bar and the active tab's panel.
+    // collapsed leaves only the tab bar (desktop); the width is the whole sidebar's
+    sidebarCollapsed: localStorage.getItem('sidebarCollapsed') === 'true',
+
+    sidebarWidth: parseInt(localStorage.getItem('sidebarWidth')) || 288,
+    sidebarResizing: false,
+
+    sidebarTab: localStorage.getItem('sidebarTab') || '',
+
+    // the section Settings opens on, for a button that leads to one (see openSettings)
+    settingsSection: null,
 
     expandReasoning: true,
 
@@ -96,10 +111,8 @@ UI_STORE = {
 
         // restore any open mobile navigation from history after a reload
         const navDepth = Number(history.state?.uiNavDepth) || 0;
-        this._navDepth = this.isMobile ? navDepth : 0;
+        this._navDepth = this.isMobile ? Math.min(navDepth, 1) : 0;
         this.showSidebar = this.isMobile ? navDepth > 0 : true;
-        this.showCategories = this.isMobile ? history.state?.uiNav === 'categories' : true;
-        this.showChatList = !this.showCategories;
 
         // track viewport height for the mobile layout; the keyboard collapse is
         // driven by the tap that focuses the composer, not by this resize
@@ -142,8 +155,6 @@ UI_STORE = {
             const depth = Number(event.state?.uiNavDepth) || 0;
             this._navDepth = depth;
             this.showSidebar = depth > 0;
-            this.showCategories = event.state?.uiNav === 'categories';
-            this.showChatList = depth > 0 && !this.showCategories;
         });
 
         this.expandReasoning = localStorage.getItem("expandReasoning") !== 'false';
@@ -189,8 +200,6 @@ UI_STORE = {
             history.pushState({ uiNav: 'chatlist', uiNavDepth: 1 }, '');
         }
         this.showSidebar = true;
-        this.showChatList = true;
-        this.showCategories = false;
     },
 
     async closeSidebar() {
@@ -206,32 +215,126 @@ UI_STORE = {
         if (this.showSidebar) await this.closeSidebar();
         else await this.openSidebar();
     },
-    async toggleCategories() {
-        this.showCategories = !this.showCategories;
-    },
-    async toggleChatList() {
-        this.showChatList = !this.showChatList;
-    },
 
-    async toggleMobileSidebarView() {
-        // toggles between the chat list and the categories list
-        if (this.showChatList) {
-            this._navDepth = 2;
-            history.pushState({ uiNav: 'categories', uiNavDepth: 2 }, '');
-            this.showChatList = false;
-            this.showCategories = true;
-        } else {
-            await this.backFromCategories();
-        }
-    },
-
-    async backFromCategories() {
-        if (this._navDepth > 1) {
-            history.back();  // popstate restores the chat-list view
+    startSidebarResize(e) {
+        if (this._sidebarDrag) {
+            e.preventDefault();
             return;
         }
-        this.showCategories = false;
-        this.showChatList = true;
+
+        e.preventDefault();
+        this.sidebarResizing = true;
+
+        const startX = e.clientX;
+        const startWidth = this.sidebarWidth;
+        const pointerId = e.pointerId;
+        const target = e.currentTarget || e.target;
+
+        try {
+            target.setPointerCapture(pointerId);
+        } catch (err) {}
+
+        const onMove = (ev) => {
+            if (ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+            this.sidebarWidth = Math.min(560, Math.max(220, startWidth + ev.clientX - startX));
+        };
+
+        let ended = false;
+        const onEnd = (ev) => {
+            if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+            if (ended) return;
+
+            ended = true;
+            this.sidebarResizing = false;
+            this._sidebarDrag = null;
+            localStorage.setItem('sidebarWidth', String(this.sidebarWidth));
+
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onEnd);
+            window.removeEventListener('pointercancel', onEnd);
+            window.removeEventListener('blur', onEnd);
+            if (target) target.removeEventListener('lostpointercapture', onEnd);
+
+            try {
+                if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+            } catch (err) {}
+        };
+
+        this._sidebarDrag = { pointerId, cleanup: onEnd };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onEnd);
+        window.addEventListener('pointercancel', onEnd);
+        window.addEventListener('blur', onEnd);
+        if (target) target.addEventListener('lostpointercapture', onEnd);
+    },
+
+    resetSidebarWidth() {
+        if (this._sidebarDrag) this._sidebarDrag.cleanup();
+        this.sidebarWidth = 288;
+        localStorage.setItem('sidebarWidth', '288');
+    },
+
+    setSidebarCollapsed(collapsed) {
+        this.sidebarCollapsed = Boolean(collapsed);
+        localStorage.setItem('sidebarCollapsed', String(this.sidebarCollapsed));
+    },
+
+    sidebarTabs() {
+        return [...document.querySelectorAll('.sidebar-tab-list .sidebar-tab[data-tab]')]
+            .map(b => b.dataset.tab);
+    },
+
+    setSidebarTab(tab) {
+        if (this.sidebarTab !== tab) {
+            this.sidebarTab = tab;
+            localStorage.setItem('sidebarTab', tab);
+        }
+
+        if (this.sidebarCollapsed) this.setSidebarCollapsed(false);
+
+        // fork: a built-in tab lists its panel's category
+        const panel = SIDEBAR_CHAT_TABS[tab];
+        const chat = Alpine.store('chat');
+        if (panel !== undefined && chat && chat.panel !== panel) chat.showPanel(panel);
+    },
+
+    // fork: switching chats moves the sidebar to the chat's built-in tab (the chat
+    // store calls this when its category changes), unless a module's tab is showing
+    followChatPanel(panel) {
+        if (!(this.sidebarTab in SIDEBAR_CHAT_TABS)) return;
+        const tab = panel === 'chats' ? '' : panel;
+        if (this.sidebarTab === tab) return;
+        this.sidebarTab = tab;
+        localStorage.setItem('sidebarTab', tab);
+    },
+
+    showSidebarPanel() {
+        if (this.showSidebar) return;
+
+        // fork: opening goes through openSidebar, so the phone's back gesture closes it
+        this.openSidebar();
+    },
+
+    cycleSidebarTab(direction) {
+        const tabs = this.sidebarTabs();
+        if (tabs.length < 2) { this.notify('No sidebar tabs to cycle through'); return; }  // fork: notify (upstream: toast)
+
+        this.showSidebarPanel();
+
+        const idx = tabs.indexOf(this.sidebarTab);
+        if (idx === -1) {
+            this.setSidebarTab(direction < 0 ? tabs[tabs.length - 1] : tabs[0]);
+            return;
+        }
+
+        this.setSidebarTab(tabs[(idx + direction + tabs.length) % tabs.length]);
+    },
+
+    async openSettings(section = null) {
+        // Settings opened on one section (eg. 'schedule'), for a button that leads there
+        this.settingsSection = section;
+        await this.openModal('settings');
     },
 
     async openModal(name) {

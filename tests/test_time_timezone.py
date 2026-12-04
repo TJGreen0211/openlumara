@@ -1,9 +1,9 @@
 """
-Self-contained unit test for modules/time.py timezone resolution.
+Self-contained unit test for modules/time/module.py timezone resolution.
 
 It does NOT import the real `core` package (that pulls in the whole app bootstrap).
 Instead it injects lightweight stand-in `core` / `core.config` / `core.module`
-modules into sys.modules, loads modules/time.py as a standalone module, and drives
+modules into sys.modules, loads modules/time/module.py as a standalone module, and drives
 Time._get_current_time() to verify the per-user timezone logic:
 
   * timezone == "local" + a detected zone  -> uses the detected zone
@@ -21,10 +21,10 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-TIME_PATH = os.path.join(ROOT, "modules", "time.py")
+TIME_PATH = os.path.join(ROOT, "modules", "time", "module.py")
 
 # ---------------------------------------------------------------------------
-# fake core so we can load modules/time.py without the app bootstrap
+# fake core so we can load modules/time/module.py without the app bootstrap
 # ---------------------------------------------------------------------------
 _state = {
     "timezone": "local",        # what core.config.get() returns for the tz key

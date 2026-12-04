@@ -151,10 +151,17 @@ const ARTIFACT_STORE = {
 
     // Chat history is server-persisted, unlike localStorage. Rebuild this
     // chat's sites from its saved coder calls after history is loaded.
-    restoreFromHistory(chatId, turnHistory) {
+    // partial: only part of the history is loaded (a long chat arrives a page at a
+    // time), so the sites already known stay and these calls are added to them
+    restoreFromHistory(chatId, turnHistory, { partial = false } = {}) {
         if (!chatId || !Array.isArray(turnHistory)) return;
 
-        const rebuilt = { sites: [], active: null, page: null };
+        const prevSites = partial ? this.byChat[chatId]?.sites : null;
+        const rebuilt = {
+            sites: prevSites ? JSON.parse(JSON.stringify(prevSites)) : [],
+            active: null,
+            page: null,
+        };
         for (const turn of turnHistory) {
             for (const message of Array.isArray(turn?.messages) ? turn.messages : []) {
                 for (const toolCall of Array.isArray(message?.tool_calls) ? message.tool_calls : []) {

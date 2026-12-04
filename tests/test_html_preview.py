@@ -1,7 +1,7 @@
 """
 Self-contained unit test for the HTML preview MVP:
-  - modules/coder.py: the open_preview tool (success on existing file, failure on missing)
-  - channels/webui.py: the /api/artifact route (503 without coder, 200 + no-store for
+  - modules/coder/module.py: the open_preview tool (success on existing file, failure on missing)
+  - channels/webui/channel.py: the /api/artifact route (503 without coder, 200 + no-store for
     existing files, 404 for missing files and path traversal)
 
 It does NOT import the real `core` package (that pulls in the whole app bootstrap).
@@ -21,6 +21,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 
 try:
     from fastapi.testclient import TestClient
@@ -76,18 +77,28 @@ _channel_mod = types.ModuleType("core.channel")
 _channel_mod.Channel = type("Channel", (), {})
 _core_mod.channel = _channel_mod
 
+def _tool(func=None, bypass_timeout=False):
+    """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
+    def decorator(f):
+        f._is_tool = True
+        f._bypass_timeout = bypass_timeout
+        return f
+    return decorator(func) if func is not None else decorator
+
+
 _module_mod = types.ModuleType("core.module")
 _module_mod.Module = _ModuleBase
 _module_mod.command = _command
+_module_mod.tool = _tool
 _core_mod.module = _module_mod
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_coder_under_test", os.path.join(ROOT, "modules", "coder.py"))
+    "ol_coder_under_test", os.path.join(ROOT, "modules", "coder", "module.py"))
 coder_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(coder_mod)
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_webui_under_test", os.path.join(ROOT, "channels", "webui.py"))
+    "ol_webui_under_test", os.path.join(ROOT, "channels", "webui", "channel.py"))
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
 

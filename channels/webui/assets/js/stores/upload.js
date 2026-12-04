@@ -78,9 +78,16 @@ const UPLOAD_STORE = {
     },
 
     readFileAsBase64(file) {
-        return new Promise((resolve) => {
+        // rejects when the browser can't read the file (moved, deleted, no permission):
+        // without onerror the promise never settled and the send hung for good
+        return new Promise((resolve, reject) => {
             const reader = new FileReader();
-            reader.onload = () => resolve(reader.result.split(",")[1]);
+            reader.onload = () => {
+                const url = reader.result;
+                resolve(url.slice(url.indexOf(",") + 1));
+            };
+            reader.onerror = () => reject(reader.error || new Error(`couldn't read ${file.name}`));
+            reader.onabort = () => reject(new Error(`reading ${file.name} was cancelled`));
             reader.readAsDataURL(file);
         });
     },

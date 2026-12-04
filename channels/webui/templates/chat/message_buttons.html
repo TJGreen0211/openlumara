@@ -1,4 +1,16 @@
 <div class="message-buttons">
+    {{ extension_slot("before_timestamp") }}
+
+    <!-- when the turn was sent (hover for the full date); before the buttons on user
+         turns, after them on replies (order in message_buttons.css) -->
+    <span class="turn-timestamp" x-show="formatTurnTimestamp(turn)"
+          :title="turnTimestamp(turn)?.toLocaleString() || ''">
+        {% include 'svg/clock.svg' %}
+        <span x-text="formatTurnTimestamp(turn)"></span>
+    </span>
+
+    {{ extension_slot("before_buttons") }}
+
     <button
         x-data="{ copied: false }"
         @click="
@@ -55,4 +67,6 @@
         {% include 'svg/trash.svg' %}
     </button>
     {% endif %}
+
+    {{ extension_slot("after_buttons") }}
 </div>

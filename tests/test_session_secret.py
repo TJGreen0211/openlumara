@@ -22,6 +22,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 
 # ---------------------------------------------------------------------------
 # fake core + stub packages so core/config.py can be loaded standalone
@@ -43,7 +44,8 @@ sys.modules["core"] = _core_mod
 
 for _name in ("modules", "user_modules", "channels", "user_channels"):
     _stub = types.ModuleType(_name)
-    _stub.__path__ = []
+    # channels keeps its real folder: channel.py imports channels.webui.ui_extensions
+    _stub.__path__ = [os.path.join(ROOT, "channels")] if _name == "channels" else []
     sys.modules[_name] = _stub
 
 _channel_mod = types.ModuleType("core.channel")
@@ -56,7 +58,7 @@ config_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(config_mod)
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_webui_secret_under_test", os.path.join(ROOT, "channels", "webui.py"))
+    "ol_webui_secret_under_test", os.path.join(ROOT, "channels", "webui", "channel.py"))
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
 

@@ -299,6 +299,20 @@ const AudioManager = {
             lpf.frequency.value = 1800; // Reduced from 2kHz for more warmth
             lpf.Q.value = 0.8; // Gentler slope, less harsh transition
 
+            // a stopped oscillator stays wired into the graph (keeping its gain, panner and
+            // the filter alive) until it's disconnected: once every source of this sound has
+            // ended, unplug all of its nodes. the shared master gain is never in this list
+            const soundNodes = [lpf];
+            let liveSources = 0;
+            const track = (src, ...nodes) => {
+                liveSources++;
+                soundNodes.push(src, ...nodes);
+                src.onended = () => {
+                    if (--liveSources > 0) return;
+                    soundNodes.forEach(n => { try { n.disconnect(); } catch (e) { /* already gone */ } });
+                };
+            };
+
             // ── Helper: Schedule a single sine tone with smoother attack ──
             const playTone = (freq, startTime, attack = 0, decay = 0.01, volScale = 0.8) => {
                 const osc = ctx.createOscillator();
@@ -316,6 +330,7 @@ const AudioManager = {
                 gain.gain.linearRampToValueAtTime(vol * volScale, startTime + 0.003);
                 gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.003 + decay);
 
+                track(osc, gain);
                 osc.start(startTime);
                 osc.stop(startTime + 0.003 + decay + 0.05);
             };
@@ -340,6 +355,7 @@ const AudioManager = {
                 gain.gain.linearRampToValueAtTime(vol * volScale, t2 + 0.003); // 3ms attack
                 gain.gain.exponentialRampToValueAtTime(0.001, t2 + 0.003 + 0.25);
 
+                track(osc, gain, panner);
                 osc.start(t2);
                 osc.stop(t2 + 0.3);
             };
@@ -374,6 +390,8 @@ const AudioManager = {
                 osc2.connect(gain);
                 gain.connect(master);
 
+                track(osc1, gain);
+                track(osc2);
                 osc1.start(t);
                 osc2.start(t);
                 osc1.stop(t + 0.085);
@@ -397,6 +415,7 @@ const AudioManager = {
                 lpf.connect(gain);
                 gain.connect(master);
 
+                track(osc, gain);
                 osc.start(t);
 
                 // Envelope: 10ms attack, 100ms decay
@@ -470,6 +489,7 @@ const AudioManager = {
                 // Connect source directly to the cached master gain node.
                 // This avoids creating a new GainNode on every keystroke.
                 source.connect(this.masterGainNode);
+                source.onended = () => source.disconnect();
 
                 source.start(0);
             } catch (e) {
@@ -495,6 +515,7 @@ const AudioManager = {
             const source = ctx.createBufferSource();
             source.buffer = this.buffers['processing']; // Use your loaded file
             source.connect(this.masterGainNode);
+            source.onended = () => source.disconnect();
             source.start();
 
             this.processingSound = {
@@ -527,6 +548,9 @@ const AudioManager = {
             masterFilter.type = 'lowpass';
             masterFilter.frequency.value = 1200;
             masterFilter.Q.value = 0.5;
+            // wired once here, not on every tone: each tone used to re-connect the same pair
+            masterFilter.connect(convolver);
+            convolver.connect(this.masterGainNode);
 
             // Single frequency
             const baseFrequency = 196.00;
@@ -561,8 +585,7 @@ const AudioManager = {
 
                 osc.connect(gain);
                 gain.connect(masterFilter);
-                masterFilter.connect(convolver);
-                convolver.connect(this.masterGainNode);
+                osc.onended = () => { osc.disconnect(); gain.disconnect(); };
 
                 osc.start(now);
                 osc.stop(now + 1.5);
@@ -581,6 +604,11 @@ const AudioManager = {
                     isPlaying = false;
                     if (this.toneTimer) clearTimeout(this.toneTimer);
                     this.processingSound = null;
+                    // let the last tone (1.5s) and its reverb tail (1.2s) ring out, then drop
+                    // the filter and reverb: each processing session built its own pair
+                    setTimeout(() => {
+                        try { masterFilter.disconnect(); convolver.disconnect(); } catch (e) { /* gone */ }
+                    }, 3000);
                 }
             };
         }

@@ -35,6 +35,8 @@
             </div>
         </template>
 
+        {{ extension_slot("above_message") }}
+
         <!-- a scheduled task's instruction: label it, and hide the note to the AI that leads it -->
         <template x-if="message._metadata?.scheduled">
             <div class="scheduled-label">
@@ -47,6 +49,8 @@
             <div x-html="renderMarkdown(message._metadata?.scheduled ? message.content.replace(/^\[Scheduled task:[\s\S]*?\]\n\n/, '') : message.content)"
                  :class="{'command': message._metadata?.is_cmd}"></div>
         </template>
+
+        {{ extension_slot("below_message") }}
     </div>
 </template>
 

@@ -145,7 +145,56 @@ class MessagesSaveTest(unittest.IsolatedAsyncioTestCase):
         await self.messages.save()
 
         self.assertIsNotNone(seen["snapshot"])
-        self.assertEqual(self._read_history(), [{"role": "assistant", "content": "before", "_metadata": {}}])
+        # add() stamps a timestamp; the point here is only that the late edits didn't land
+        history = self._read_history()
+        for message in history:
+            message["_metadata"].pop("timestamp", None)
+        self.assertEqual(history, [{"role": "assistant", "content": "before", "_metadata": {}}])
+
+    async def test_add_stamps_timestamp_without_touching_caller(self):
+        metadata = {"x": 1}
+        await self.messages.add({"role": "user", "content": "hi", "_metadata": metadata})
+        await self.messages.add({"role": "user", "content": "old", "_metadata": {"timestamp": 123}})
+        stored = await self.messages.get()
+        self.assertIsInstance(stored[0]["_metadata"]["timestamp"], int)
+        self.assertEqual(stored[1]["_metadata"]["timestamp"], 123)  # a caller's own stamp is kept
+        self.assertNotIn("timestamp", metadata)
+
+    async def test_grouped_turns_cached_until_history_changes(self):
+        _spec = importlib.util.spec_from_file_location("ol_turns_under_test", os.path.join(ROOT, "core", "turns.py"))
+        turns_mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(turns_mod)
+        collector = turns_mod.TurnCollector()
+        calls = []
+        real_group = collector.group_history
+
+        async def counting_group(history):
+            calls.append(len(history))
+            return await real_group(history)
+        collector.group_history = counting_group
+
+        await self.messages.add({"role": "user", "content": "hi"})
+        first = await collector.group_messages(self.messages)
+        again = await collector.group_messages(self.messages)
+        self.assertIs(first, again)
+        self.assertEqual(len(calls), 1)
+
+        # every kind of change regroups
+        await self.messages.add({"role": "assistant", "content": "hello"})
+        self.assertEqual(len(await collector.group_messages(self.messages)), 2)
+        await self.messages.edit(1, {"role": "assistant", "content": "edited"})
+        turns = await collector.group_messages(self.messages)
+        self.assertEqual(turns[1]["messages"][0]["content"], "edited")
+        await self.messages.delete(1)
+        self.assertEqual(len(await collector.group_messages(self.messages)), 1)
+        await self.messages.clear()
+        self.assertEqual(await collector.group_messages(self.messages), [])
+        self.assertEqual(len(calls), 5)
+
+    async def test_hide_flag_is_stored(self):
+        await self.messages.add({"role": "user", "content": "context"}, hide=True)
+        stored = await self.messages.get()
+        self.assertTrue(stored[0]["_metadata"]["hide"])
 
     async def test_history_roundtrips_through_storage(self):
         await self.messages.add({"role": "user", "content": "round", "_metadata": {"x": 1}})

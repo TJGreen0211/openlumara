@@ -232,6 +232,20 @@ class Module:
         pass
 
 # --------------
+# tool decorator (@core.module.tool)
+def tool(func=None, bypass_timeout=False):
+    """Decorator that marks a method as a tool callable by the AI."""
+    def decorator(func):
+        func._is_tool = True
+        func._bypass_timeout = bypass_timeout
+        return func
+
+    if func is not None:
+        return decorator(func)
+
+    return decorator
+
+# --------------
 # command decorator (@core.module.command)
 # Registry format: {"command_name": [(class_type, method), ...]}
 _command_registry = {}

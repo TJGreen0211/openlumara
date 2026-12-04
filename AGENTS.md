@@ -3,6 +3,16 @@
 OpenLumara: local-first, modular Python AI agent framework. One app, `main.py`;
 no app build step, no npm, no monorepo, no CI. `.kilo/package.json` is Kilo tooling only.
 
+## Upstream parity (read first)
+
+This fork tracks upstream `Rose22/openlumara` `main` (git remote `rose22`) and is moving
+back toward it. **Copy upstream's code and structure instead of reimplementing** what it
+already has, and change only what this fork deliberately does differently.
+`UPSTREAM_PARITY.md` has the rule, the roadmap (folder layout -> `@core.module.tool` ->
+WebUI extension system -> upstream's sidebar shell -> module panels, meetings module),
+the list of deliberate differences to keep, and a ledger of copied files with the
+upstream commit each came from. Add a ledger row whenever you copy from upstream.
+
 ## Run and verify
 
 - `run.bat` / `run.sh` create `venv`, install `requirements.txt`, then run `python main.py`.
@@ -63,7 +73,7 @@ Known gaps, highest priority first:
   module API keys included. The frontend hides those categories and the save path drops
   non-admin global writes, but the GET doesn't filter. Strip global sections for
   non-admins on the server.
-- **Characters are global.** `modules/characters.py` builds its `StorageDict`s in
+- **Characters are global.** `modules/characters/module.py` builds its `StorageDict`s in
   `on_ready()` with no user set, so `data/characters.json`, the user profile and the
   active character are shared. The feature may be removed instead of fixed.
 - New users are seeded once from global files by `user_storage()` (identity, lists,
@@ -74,17 +84,29 @@ Known gaps, highest priority first:
 
 ## Modules and channels
 
-- Auto-discovery scans `modules/`, `channels/`, `user_modules/`, `user_channels/`
-  with pkgutil; no registration or imports elsewhere.
-- Class name must map exactly to the snake_case filename (`ExampleModule` ->
-  `example_module.py`). Config keys and CLI arg groups derive from it.
+- Every module is a folder with an entry file, as upstream: `modules/<name>/module.py`,
+  `channels/<name>/channel.py` (same for `user_modules/`, `user_channels/`). Single
+  `.py` files are not loaded. No `__init__.py` in these folders: the loader in
+  `core/modules.py` (copied from upstream) resolves `import modules.<name>` to the entry
+  file, so other files in the folder import relatively. Auto-discovery lists the folders;
+  no registration or imports elsewhere.
+- The folder name is the module's name (`core.modules.get_name`); config keys and CLI arg
+  groups derive from it. Only classes defined in the folder itself are discovered, so
+  `import modules.http` in another module doesn't load `Http` twice.
+- Assets a module needs (templates, Dockerfiles) live in its folder; build paths from
+  `os.path.dirname(__file__)`.
 - Class docstring is the description. `settings` defines the config schema:
   `type` (`select`, `text`, `long_text`, `boolean`, `number`, `object`, `list`),
   `options`, `min`/`max`/`step`, `depends`, `unsafe`. Full example:
   `openlumara_docs/dev_docs/core/module.md`.
 - `dependencies = ["pip-pkg>=1.x"]` is extracted via AST without importing the file;
-  install/uninstall runs on enable/disable. Missing deps skip the module with a warning.
-- Public methods are AI tools; `on_*` are event hooks, `_private` methods are hidden.
+  install/uninstall runs on enable/disable, and at startup for disabled ones. Uninstalling
+  also removes the packages they pulled in that no enabled module or `requirements.txt`
+  needs (upstream's loader). Missing deps skip the module with a warning.
+- AI tools are the methods marked `@core.module.tool` (copied from upstream); nothing else is
+  registered, so a new tool without the decorator silently isn't one (a module with public
+  methods and no marked ones logs a warning at startup). `@core.module.tool(bypass_timeout=True)`
+  skips `core.tool_timeout`. `on_*` are event hooks; a command is never a tool.
   Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
   `on_background()` is a persistent task only when its body is non-empty.
 - Slash commands use `@core.module.command("name", help=...)`.
@@ -95,7 +117,7 @@ Known gaps, highest priority first:
 
 ## WebUI
 
-- `channels/webui.py` is FastAPI + uvicorn + Jinja2 + WebSockets; its deps are
+- `channels/webui/channel.py` is FastAPI + uvicorn + Jinja2 + WebSockets; its deps are
   auto-installed with the channel. Frontend is Alpine.js + vanilla JS, no bundler.
 - `root()` auto-includes CSS, JS, utils, and stores from `channels/webui/assets/`;
   new stores must still be registered with `Alpine.store(...)` in `assets/js/init.js`.
@@ -105,6 +127,18 @@ Known gaps, highest priority first:
   refresh toast. Restart the server after asset edits; do not hand-bump versions.
 - Do not weaken `websocket_origin_allowed()`: WebSocket handshakes bypass CORS, so a
   foreign origin could otherwise drive the agent. Covered by `tests/test_ws_origin_guard.py`.
+- Modules extend the WebUI from `<module>/webui/` (upstream's extension system,
+  `channels/webui/ui_extensions.py` + `api.py`; details in UPSTREAM_PARITY.md step 3):
+  `templates/` mirrors core template paths and fills their `{{ extension_slot("name") }}`
+  regions with same-named macros, `templates/modals/*.html` and
+  `templates/sidebars/*.html` are discovered, `assets/css|js` load on the page from
+  `/ext-assets/<module>/`, and `@webui.route("path", method=..., admin_only=...)` on a
+  private method answers at `/api/ext/<module>/<path>` as the logged-in user. Keep
+  `extension_slot` calls at upstream's places when editing core templates. Module
+  routes that write need the CSRF token (`simpleApiPost` sends it). Tests:
+  `tests/test_webui_extensions.py`.
+- Tests that load `channels/webui/channel.py` from its file need the repo root on
+  `sys.path`: it imports `channels.webui.ui_extensions`, as upstream does.
 - `openlumara_docs/dev_docs/channels/webui_frontend.md` documents the old pre-rewrite
   frontend; trust the code.
 - Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
@@ -118,7 +152,7 @@ Known gaps, highest priority first:
 ## Scheduled jobs
 
 - The engine is core: `core/scheduler.py`, `manager.scheduler`, started after channels.
-  `modules/scheduler.py` is only the AI tools and settings. Jobs live in
+  `modules/scheduler/module.py` is only the AI tools and settings. Jobs live in
   `data/{owner}/scheduled_jobs.json` (owner None = global `data/`). Old `schedule.json`
   files from the previous scheduler are ignored.
 - Kinds: `reminder` (text delivered as is, no AI), `task` (an AI run), `handler` (a
@@ -132,26 +166,40 @@ Known gaps, highest priority first:
   the strip on a job's chat use `/api/schedule`.
 - Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
   (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
-  `modules/scheduler.py` `_welcome_text()` based on the enabled modules. State is
+  `modules/scheduler/module.py` `_welcome_text()` based on the enabled modules. State is
   `data/{owner}/checkins.json`; deleting the chat or the Settings > Schedule switch
   dismisses it for good (until switched back on). Categories only exist while they have
   chats, so a new repeating job brings Check-ins back without the welcome. Admins can
   turn it off for everyone with the scheduler module's `checkins_welcome` setting.
-- The sidebar pins General, then Check-ins, then Meetings (`Chat.get_categories`;
-  `core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in `js/stores/meets.js`).
-  Check-ins and Meetings have their own icons from the design canvas
-  (`templates/svg/checkins.svg`, `meetings.svg`) in the sidebar and move-to-category menu.
-  A divider in the sidebar separates them from the user's own categories.
+- The WebUI sidebar is upstream's shell (`templates/sidebar.html`: `.sidebar-shell`, a
+  `.sidebar-tabbar` of `.sidebar-tab`s with Settings at the bottom, and the active tab's
+  panel; see UPSTREAM_PARITY.md step 4). The tab is `ui.sidebarTab`: `''` is Chats (as
+  upstream), `'checkins'` and `'meetings'` are this fork's built-in tabs, and
+  `'<module>/<name>'` are module tabs (`<module>/webui/templates/sidebars/`). The three
+  built-in tabs share `#chat-list`. Check-ins and Meetings are still categories in storage
+  (`core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in `js/stores/meets.js`);
+  each lists its own (`SIDEBAR_PANEL_CATEGORIES` in `js/stores/chat.js`), and Chats lists
+  General and the user's categories, picked from the menu at its top. Tab and category
+  follow each other: `ui.setSidebarTab` calls `chat.showPanel` for a built-in tab, and a
+  category change calls `ui.followChatPanel`, so switching chats moves the sidebar to the
+  chat's tab (not while a module's tab is showing); reloading the open chat doesn't.
+  Check-ins shows while the scheduler is on or it has chats; Meetings while voice is on or
+  it has chats. Clicking the active tab folds the panel away on desktop
+  (`ui.sidebarCollapsed`, leaving the 38px tab bar); `ui.sidebarWidth` is the whole
+  sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab, collapse and
+  width are kept in localStorage. On phones the tab bar sits at the top of the slide-over
+  sidebar; `components/sidebar_swipe.js` (upstream's) opens and closes it with an edge
+  swipe, through `ui.openSidebar`/`closeSidebar` so the back gesture keeps working.
   Built-in categories take only their own kind of chat: Meetings takes `meeting_room` chats,
   Check-ins takes `scheduled_job` and `checkins_welcome` chats. Their names, in any
   capitalisation, can't be used for a user's category. `category_allowed()` in
-  `channels/webui.py` enforces this on create/move; `BUILT_IN_CATEGORIES` in
-  `js/stores/chat.js` mirrors it for the move menu and drag-and-drop. A chat can leave its
-  built-in category and come back: the move menu offers it even while it's empty and hidden.
+  `channels/webui/channel.py` enforces this on create/move; `BUILT_IN_CATEGORIES` in
+  `js/stores/chat.js` mirrors it for the move menu. A chat can leave its built-in category
+  and come back: the move menu offers it even while it's empty.
   Ending a meeting room makes it a plain chat that can't go back into Meetings.
-  Meetings has no welcome chat: it shows only while it has chats. A meeting that fails to
-  start deletes the empty chat it made (`meets.js` `_madeChatId`), and moving the last chat
-  out of the category you're viewing follows the chat to its new category.
+  Meetings has no welcome chat. A meeting that fails to start deletes the empty chat it
+  made (`meets.js` `_madeChatId`), and moving the last chat out of the category you're
+  viewing follows the chat to its new category.
 - Unattended task runs can't load the modules in the scheduler's `blocked_modules`
   (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry`).
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
@@ -174,7 +222,7 @@ Known gaps, highest priority first:
 
 ## Mail
 
-- `modules/mail.py`: Gmail and other mailboxes over IMAP; Outlook (`provider: outlook`,
+- `modules/mail/module.py`: Gmail and other mailboxes over IMAP; Outlook (`provider: outlook`,
   `auth: microsoft`) over Microsoft Graph only, with no password route. The admin's
   Entra app (client id, secret, optional tenant) is `data/mail_microsoft_client.json`,
   like the Google client; sign-in is auth code + PKCE via `/api/mail/microsoft/*`. It asks
@@ -191,6 +239,11 @@ Known gaps, highest priority first:
 - stdlib `unittest`; run each Python test file in its own process, e.g.
   `venv\Scripts\python tests\test_stt.py`. Do not use `unittest discover`: files inject
   fake `core` modules into `sys.modules` at import time and collide across files.
+- Tests load a module from its folder (`modules/<name>/module.py`). With a fake `core`, the
+  folder loader isn't installed, so `import modules.http` finds an empty namespace
+  package: load it with a helper like `_load_module()` in `tests/test_web_modules.py`.
+- `tests/test_execution_context.py` fails at setup: its fake `core` has no `scheduler`,
+  which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`.
 - `tests/test_diarization_host.py` is intended to boot `diarization_host/` in mock mode

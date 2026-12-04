@@ -1,5 +1,5 @@
 """
-Tests for WebUI slash commands (channels/webui.py execute_command):
+Tests for WebUI slash commands (channels/webui/channel.py execute_command):
 
   - commands are scoped by chat_id and receive commands_authorized
   - history-mutating commands cancel only the target chat's runs

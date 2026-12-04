@@ -2,7 +2,7 @@
 Self-contained unit test for `/identity set` and command argument parsing.
 
 Loads the real core/module.py (command decorator + registry), core/commands.py (parser + dispatcher)
-and modules/identity.py on top of a stand-in `core` package, then checks that:
+and modules/identity/module.py on top of a stand-in `core` package, then checks that:
 
   * `/identity set <text>` stores the text exactly as typed: newlines, quotes and apostrophes intact
   * `/identity` shows the stored text (not a python list repr)
@@ -54,7 +54,7 @@ def _load(name, path):
 module_mod = _load("core.module", ("core", "module.py"))
 _core.module = module_mod
 commands_mod = _load("core.commands", ("core", "commands.py"))
-identity_mod = _load("ol_identity_under_test", ("modules", "identity.py"))
+identity_mod = _load("ol_identity_under_test", ("modules", "identity", "module.py"))
 
 
 class _Echo(module_mod.Module):
@@ -114,10 +114,10 @@ class IdentityCommandTest(unittest.TestCase):
         self.assertEqual("\n".join(self.store).strip(), "")
 
     def test_ai_can_set_but_not_clear_the_identity(self):
-        # public methods become AI tools (tool_loader.register_module); the model used to wipe
-        # identities on its own with identity_clear, so clearing is /identity clear only
+        # @core.module.tool methods become AI tools (tool_loader.register_module); the model used to
+        # wipe identities on its own with identity_clear, so clearing is /identity clear only
         tools = {name for name, attr in vars(identity_mod.Identity).items()
-                 if callable(attr) and not name.startswith(("_", "on_")) and not getattr(attr, "_is_command", False)}
+                 if getattr(attr, "_is_tool", False) and not getattr(attr, "_is_command", False)}
         self.assertEqual(tools, {"set"})
         self.assertIn("explicitly asks", identity_mod.Identity.set.__doc__)
 

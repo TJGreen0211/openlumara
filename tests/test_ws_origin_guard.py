@@ -1,5 +1,5 @@
 """
-Self-contained unit test for the WebSocket cross-origin guard in channels/webui.py:
+Self-contained unit test for the WebSocket cross-origin guard in channels/webui/channel.py:
   - Webui.websocket_origin_allowed: missing origin (non-browser) allowed, same-origin
     allowed, cross-origin rejected, localhost origins allowed, X-Forwarded-Host and
     configured custom host allowed, malformed origin rejected.
@@ -20,6 +20,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # channel.py imports channels.webui.* (as upstream does)
 
 try:
     from fastapi.testclient import TestClient
@@ -54,7 +55,7 @@ _channel_mod.Channel = type("Channel", (), {})
 _core_mod.channel = _channel_mod
 
 _spec = importlib.util.spec_from_file_location(
-    "ol_webui_origin_under_test", os.path.join(ROOT, "channels", "webui.py"))
+    "ol_webui_origin_under_test", os.path.join(ROOT, "channels", "webui", "channel.py"))
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
 

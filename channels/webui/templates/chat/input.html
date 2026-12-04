@@ -11,12 +11,35 @@
 {% endmacro %}
 <!-- the composer: one rounded box holding attach, mic, the text field and send -->
 <div class="composer">
+<!-- slash command suggestions while one is typed (stores/commands.js) -->
+<div class="command-suggestions" role="listbox" aria-label="Commands" x-cloak
+     x-show="$store.commands.open"
+     x-effect="$store.commands.update($store.chat.user_input)">
+    <template x-for="(cmd, i) in $store.commands.matches" :key="cmd.usage">
+        <button type="button" role="option" class="command-suggestion" tabindex="-1"
+                :class="{ selected: i === $store.commands.selected }"
+                :aria-selected="i === $store.commands.selected"
+                @mousedown.prevent="$store.commands.choose(i, document.getElementById('user-input'))"
+                @mousemove="$store.commands.selected = i"
+                x-effect="if (i === $store.commands.selected) $el.scrollIntoView({ block: 'nearest' })">
+            <span class="command-usage" x-text="cmd.usage"></span>
+            <span class="command-description" x-text="cmd.description"></span>
+            <span class="command-group" x-show="cmd.group !== 'core'" x-text="formatLabel(cmd.group)"></span>
+        </button>
+    </template>
+</div>
 <button id="upload" @click="$refs['file-input'].click()" title="Attach files or paste images (Ctrl+V)" aria-label="Attach files or paste images (Ctrl+V)" :disabled="$store.runs.isBusy($store.chat.selectedChat)">
     {% include 'svg/paperclip.svg' %}
 </button>
 <input type="file" id="file-input" x-ref="file-input" @change="$store.upload.addFile($event)" x-show="false" x-cloak aria-hidden="true" multiple>
+{{ extension_slot("after_upload_btn") }}
 
 <div id="input-wrapper">
+{{ extension_slot("before_input") }}
+
+<!-- Enter: the first check skips sending when the command suggestions took the key
+     (either keydown listener may run first); keep `if` first, Alpine only runs a
+     handler as statements when it starts with one -->
 <textarea 
     id="user-input" 
     x-ref="user-input"
@@ -29,7 +52,9 @@
     x-autosize
     aria-label="Message input"
     @paste="$store.upload.pasteImage($event)"
+    @keydown="$store.commands.onKeydown($event, $el)"
     @keydown.enter="
+        if ($event.defaultPrevented || $store.commands.takesEnter($event)) { return; }
         if (!$event.shiftKey && !$event.isComposing && $event.keyCode !== 229 && !$store.ui.isMobile) {
             $event.preventDefault();
             if (!$store.chat.user_input?.trim() && !$store.upload.files.length) { return; }
@@ -39,7 +64,10 @@
         }
     "
     @focus="$autosize($el)"
+    @blur="$store.commands.close()"
 ></textarea>
+
+{{ extension_slot("after_input") }}
 </div>
 
 <button id="voice-record"

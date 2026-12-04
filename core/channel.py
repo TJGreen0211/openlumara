@@ -1130,3 +1130,11 @@ class Channel:
         if messages is None:
             messages = await self.context.chat.messages.get()
         return await self.turncollector.group_history(messages)
+
+    async def group_messages(self, messages):
+        """
+        group_history() for a chat's Messages object, cached on it until the history
+        changes (Messages.version). a chat is reread on every load and after every reply,
+        and long ones are thousands of messages. callers must not modify the result
+        """
+        return await self.turncollector.group_messages(messages)

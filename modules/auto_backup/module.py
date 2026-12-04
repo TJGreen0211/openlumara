@@ -1,0 +1,326 @@
+import os
+import zipfile
+import asyncio
+from datetime import datetime
+import core
+
+class AutoBackup(core.module.Module):
+    """
+    Automatically backs up the OpenLumara data folder at a set interval
+    """
+    category = "system"
+
+    # data-root-relative files never written to a backup zip. session_secret
+    # is the webui's 0600 cookie signing key: zips use default permissions,
+    # so anyone holding one could forge admin sessions. restoring a backup
+    # without it just regenerates the key (logs everyone out)
+    EXCLUDED_FILES = {"session_secret"}
+    # folders skipped in the data root and in each user's folder. coder holds the
+    # coder module's sandboxes (code, sites and their media), which can get big
+    EXCLUDED_DIRS = {"coder"}
+
+    # -------------------------
+    #   CONFIGURATION
+    # -------------------------
+
+    settings = {
+        "backup_interval_days": {
+            "description": "How often to perform a backup (in days). Set to 0 to disable automatic backups.",
+            "type": "number",
+            "default": 7
+        },
+        "backup_path": {
+            "description": "The path where backup zip files will be stored.",
+            "type": "string",
+            "default": "data_backups"
+        },
+        "keep_backups": {
+            "description": "How many backup zips to keep; older ones are deleted after each backup. 0 keeps all.",
+            "type": "number",
+            "default": 10
+        }
+    }
+
+    # -------------------------
+    #   EVENT HANDLERS
+    # -------------------------
+
+    async def on_ready(self):
+        """Initialize the module and set up the backup scheduler."""
+        self._backup_task = None
+        self._interval_seconds = None
+        self._last_backup = core.storage.StorageText("last_backup")
+        self.backup_path = core.get_path(os.path.expanduser(self.config.get("backup_path")))
+
+        await self._setup_backup()
+
+    def _log(self, category: str, message):
+        # self.channel is None until a channel activates (first message sent),
+        # but backups can run before that, so fall back to the manager's log
+        if self.channel:
+            self.channel.log(category, message)
+        else:
+            self.manager.log(category, message)
+
+    async def on_shutdown(self):
+        """Cancel the background backup task."""
+        if self._backup_task and not self._backup_task.done():
+            self._backup_task.cancel()
+            try:
+                await self._backup_task
+            except asyncio.CancelledError:
+                pass
+
+    async def on_background(self):
+        """Main backup loop - runs in the background at configured intervals."""
+        while True:
+            try:
+                interval = self.config.get("backup_interval_days")
+
+                # If interval is 0, skip waiting (module is disabled)
+                if not interval or interval <= 0:
+                    await asyncio.sleep(60)  # Check periodically in case settings change
+                    continue
+
+                interval_seconds = interval * 86400  # convert days to seconds
+                
+                # Calculate how long to wait based on last backup time
+                wait_time = await self._calculate_wait_time(interval_seconds)
+                wait_days = int(wait_time / 86400)
+
+                if wait_time > 0:
+                    self._log(self.name, f"Waiting {wait_days} day(s) until next backup")
+                    await asyncio.sleep(wait_time)
+
+                # Check again after sleep in case settings changed
+                interval = self.config.get("backup_interval_days")
+                if not interval or interval <= 0:
+                    continue
+
+                # Perform the backup
+                await self._perform_backup()
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                self._log(self.name, f"Error during backup cycle: {core.detail_error(e)}")
+                # Wait a bit before retrying on error
+                await asyncio.sleep(60)
+
+    async def _setup_backup(self):
+        """Set up the backup directory and log startup info."""
+        # Create backup directory if it doesn't exist
+        try:
+            if not os.path.exists(self.backup_path):
+                self._log(self.name, f"Backup directory created: {self.backup_path}")
+                os.makedirs(self.backup_path, exist_ok=True)
+        except Exception as e:
+            self._log(self.name, f"Warning: Could not create backup directory '{self.backup_path}': {e}")
+
+        interval = self.config.get("backup_interval_days", 7)
+        if interval and interval > 0:
+            self._log(self.name, f"Automatic backups enabled every {interval} day(s)")
+        else:
+            self._log(self.name, "Automatic backups are disabled (interval set to 0)")
+
+    async def _perform_backup(self):
+        """Perform a single backup operation.
+
+        backups are housekeeping: results go to the log only, never into a chat
+        """
+        username = core.current_user.get()
+        data_folder = core.get_data_path(user=username) if username else core.get_data_path()
+
+        if not data_folder or not os.path.exists(data_folder):
+            self._log(self.name, "Backup failed: Data folder not found.")
+            return
+
+        # Create the zip filename with timestamp
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        zip_filename = f"openlumara_backup_{timestamp}.zip"
+        os.makedirs(self.backup_path, exist_ok=True)
+        zip_path = os.path.join(self.backup_path, zip_filename)
+
+        # backups stored inside the data folder are skipped during the walk
+        # (recursive bloat), which means they are never themselves backed up
+        backup_real = os.path.realpath(self.backup_path)
+        data_real = os.path.realpath(data_folder)
+        if backup_real == data_real or backup_real.startswith(data_real + os.sep):
+            self._log(self.name, "Warning: backup_path is inside the data folder, "
+                                 "so backup zips are not included in future backups")
+
+        try:
+            # zip creation walks + compresses the whole data folder, which can
+            # take a while on big installs: run it in a worker thread so the
+            # event loop keeps serving chats
+            file_size = await asyncio.to_thread(self._create_zip, data_folder, zip_path, not username)
+
+            # rotation: drop the oldest backups beyond keep_backups
+            await asyncio.to_thread(self._prune_backups)
+
+            size_mb = file_size / (1024 * 1024)
+            self._log(self.name, f"Backup completed: {zip_filename} ({size_mb:.2f} MB)")
+
+            # Update last backup time in persistent storage
+            self._last_backup.set(str(datetime.now().isoformat()))
+            self._log(self.name, f"Last backup time saved: {self._last_backup}")
+
+        except Exception as e:
+            self._log(self.name, f"Backup failed with error: {e}")
+
+    def _create_zip(self, data_folder, zip_path, has_user_folders=True):
+        """build the backup zip (synchronous, runs in a worker thread).
+
+        writes to a .tmp sibling and renames at the end so a crash mid-zip
+        never leaves a partial archive for rotation or status to pick up.
+        skips backup_path when it lives inside data_folder to avoid
+        recursive bloat. EXCLUDED_DIRS are skipped at the top of data_folder,
+        and one level down too when it holds user folders (the global data
+        folder). returns the final zip size in bytes.
+        """
+        tmp_path = zip_path + ".tmp"
+        backup_real = os.path.realpath(self.backup_path)
+        try:
+            with zipfile.ZipFile(tmp_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                for root, dirs, files in os.walk(data_folder):
+                    real_root = os.path.realpath(root)
+                    if real_root == backup_real or real_root.startswith(backup_real + os.sep):
+                        continue
+                    # data/<dir>, and data/<username>/<dir> in the global data folder
+                    rel_root = os.path.relpath(root, data_folder)
+                    if rel_root == "." or (has_user_folders and os.sep not in rel_root):
+                        dirs[:] = [d for d in dirs if d not in self.EXCLUDED_DIRS]
+                    for file in files:
+                        file_path = os.path.join(root, file)
+                        arcname = os.path.relpath(file_path, data_folder)
+                        if arcname in self.EXCLUDED_FILES:
+                            continue
+                        zipf.write(file_path, arcname)
+            os.replace(tmp_path, zip_path)
+        except BaseException:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+        return os.path.getsize(zip_path)
+
+    def _prune_backups(self):
+        """delete the oldest backups beyond keep_backups (0 = keep all)"""
+        keep = self.config.get("keep_backups")
+        if not keep or keep <= 0:
+            return
+        try:
+            backups = [
+                os.path.join(self.backup_path, f) for f in os.listdir(self.backup_path)
+                if f.startswith("openlumara_backup_") and f.endswith(".zip")
+            ]
+        except OSError:
+            return
+        backups.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for old in backups[int(keep):]:
+            try:
+                os.remove(old)
+                self._log(self.name, f"Pruned old backup: {os.path.basename(old)}")
+            except OSError as e:
+                self._log(self.name, f"Could not prune {os.path.basename(old)}: {e}")
+
+    async def _calculate_wait_time(self, interval_seconds):
+        """
+        Calculate how long to wait before the next backup.
+        
+        Takes into account when the last backup was performed and only waits
+        for the remaining time needed to meet the configured interval.
+        
+        Args:
+            interval_seconds: The full interval in seconds
+            
+        Returns:
+            The number of seconds to wait (0 if backup is due immediately)
+        """
+        # Try to get the last backup timestamp
+        last_backup_str = str(self._last_backup)
+        
+        if not last_backup_str or last_backup_str == "None" or last_backup_str == "":
+            # No previous backup exists, wait for full interval
+            interval = self.config.get("backup_interval_days")
+            interval_seconds = interval * 86400  # convert days to seconds
+            return interval_seconds
+        
+        try:
+            last_backup_time = datetime.fromisoformat(last_backup_str)
+            elapsed = (datetime.now() - last_backup_time).total_seconds()
+            remaining = interval_seconds - elapsed
+            
+            if remaining <= 0:
+                self._log(self.name, "Backup interval has passed, backing up immediately")
+                return 0
+            
+            return remaining
+            
+        except (ValueError, TypeError) as e:
+            # Invalid timestamp format, wait for full interval
+            self._log(self.name, f"Invalid last backup timestamp: {e}, waiting full interval")
+            return interval_seconds
+
+    # -------------------------
+    #   AI TOOLS
+    # -------------------------
+
+    @core.module.tool
+    async def get_backup_status(self):
+        """
+        Get the current backup configuration and last backup status.
+
+        Returns current settings and when the last backup was performed.
+        """
+        interval = self.config.get("backup_interval_days")
+        username = core.current_user.get()
+        data_folder = core.get_data_path(user=username) if username else core.get_data_path()
+
+        # Get list of existing backups
+        try:
+            existing_backups = []
+            if os.path.exists(self.backup_path):
+                for f in os.listdir(self.backup_path):
+                    if f.endswith('.zip') and f.startswith('openlumara_backup_'):
+                        file_path = os.path.join(self.backup_path, f)
+                        size = os.path.getsize(file_path)
+                        size_mb = size / (1024 * 1024)
+                        mod_time = datetime.fromtimestamp(os.path.getmtime(file_path))
+                        existing_backups.append({
+                            "filename": f,
+                            "size_mb": round(size_mb, 2),
+                            "modified": mod_time.strftime("%Y-%m-%d %H:%M:%S")
+                        })
+            # Sort by modification time, newest first
+            existing_backups.sort(key=lambda x: x["modified"], reverse=True)
+        except Exception as e:
+            existing_backups = [{"error": str(e)}]
+
+        status = {
+            "backup_interval_days": interval,
+            "backup_path": self.backup_path,
+            "data_folder_path": data_folder or "default (auto-detected)",
+            "last_backup": datetime.fromisoformat(str(self._last_backup)).strftime("%Y-%m-%d %H:%M:%S") if str(self._last_backup) and str(self._last_backup) != "None" else "Never",
+            "existing_backups_count": len(existing_backups),
+            "existing_backups": existing_backups[:5]  # Show last 5 backups
+        }
+
+        return self.result(status, success=True)
+
+    # -------------------------
+    #   USER-FACING COMMANDS
+    # -------------------------
+
+    @core.module.command("backup", help={
+        "": "Shows the current backup status and configuration",
+        "trigger": "Manually trigger an immediate backup"
+    })
+    async def backup_command(self, args: list):
+        if not args or args[0] != "trigger":
+            status = await self.get_backup_status()
+            return status
+        else:
+            result = await self._perform_backup()
+            return self.result("Manual backup triggered successfully!", success=True)

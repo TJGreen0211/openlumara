@@ -53,6 +53,48 @@
         }
     }
 
+    /* --- Secret (masked) inputs, see utils/secret_fields.js --- */
+    .secret-input-wrap {
+        position: relative;
+        width: 100%;
+
+        &.has-toggle input {
+            padding-right: 42px;
+        }
+
+        .reveal-toggle {
+            position: absolute;
+            right: 6px;
+            top: 50%;
+            transform: translateY(-50%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: none;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--text-muted);
+            cursor: pointer;
+            transition: color 0.15s, background 0.15s;
+
+            span {
+                display: flex;
+            }
+
+            &:hover {
+                color: var(--text-primary);
+                background: var(--bg-tertiary);
+            }
+
+            &.revealed {
+                color: var(--accent);
+            }
+        }
+    }
+
     /* --- Textarea --- */
     textarea {
         width: 100%;
@@ -283,6 +325,26 @@
         flex-direction: column;
         gap: 8px;
         margin-bottom: 24px;
+    }
+
+    /* one category of modules (see settings store groupByCategory) */
+    .unified-group {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+
+        & + .unified-group {
+            margin-top: 16px;
+        }
+    }
+
+    .unified-group-label {
+        margin: 0 0 2px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-muted);
     }
 
     .unified-card {

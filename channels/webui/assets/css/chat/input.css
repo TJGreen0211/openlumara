@@ -16,6 +16,8 @@
         .composer {
             flex: 1;
             min-width: 0;
+            /* anchors the command suggestions above it */
+            position: relative;
             display: flex;
             align-items: flex-end;
             gap: 6px;
@@ -888,5 +890,64 @@ body.token-bar-hidden #chat-window #input {
 
     #chat-window .meet-attendees .meet-attendees-input {
         width: auto;
+    }
+}
+
+/* slash command suggestions, above the composer (stores/commands.js) */
+.command-suggestions {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 6px);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    max-height: min(320px, 45vh);
+    overflow-y: auto;
+    padding: 4px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35);
+
+    .command-suggestion {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border: none;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--text-primary);
+        font-family: var(--font-primary);
+        font-size: var(--text-sm);
+        text-align: left;
+        cursor: pointer;
+
+        &.selected {
+            background: var(--button-bg);
+        }
+    }
+
+    .command-usage {
+        flex-shrink: 0;
+        font-family: var(--font-mono, monospace);
+        white-space: nowrap;
+    }
+
+    .command-description {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text-muted);
+    }
+
+    .command-group {
+        flex-shrink: 0;
+        font-size: var(--text-xs);
+        color: var(--text-muted);
     }
 }

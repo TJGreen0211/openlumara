@@ -7,7 +7,6 @@ import modules
 import user_modules
 import channels
 import user_channels
-import pkgutil
 import hashlib
 import json
 import inspect
@@ -377,10 +376,9 @@ def _discover_available_names(package):
     """
     Discover module names from filesystem WITHOUT importing them.
     This allows the config to know what modules exist without loading them.
+    Folder-only layout: a folder counts only if it contains module.py or channel.py.
     """
-    if not hasattr(package, '__path__'):
-        return []
-    return [modname for _, modname, _ in pkgutil.iter_modules(package.__path__)]
+    return core.modules.discover_module_names(package)
 
 def _get_registry_data(enabled_channels=None, enabled_user_channels=None, enabled_modules=None, enabled_user_modules=None):
     """
@@ -554,6 +552,8 @@ def _get_module_schema_cache():
                     # Capture docstring and the unsafe class attribute
                     docstring = inspect.getdoc(cls) or ""
                     unsafe = getattr(cls, 'unsafe', False)
+                    # groups the module under a heading in the settings ("core", "life", ...)
+                    category = getattr(cls, 'category', '') or ''
 
                     module = inspect.getmodule(cls)
                     checksum = ""
@@ -566,7 +566,8 @@ def _get_module_schema_cache():
                         "checksum": checksum,
                         "metadata": {
                             "docstring": docstring,
-                            "unsafe": unsafe  # Added to cache
+                            "unsafe": unsafe,  # Added to cache
+                            "category": category
                         }
                     }
 
@@ -664,6 +665,7 @@ def get_module_structure():
             "metadata": {
                 "doc": "...",
                 "unsafe": True/False,
+                "category": "core" | "life" | ... | "",
                 "type": "module" | "channel" | "user_module"
             }
         }
@@ -691,6 +693,8 @@ def get_module_structure():
                 "metadata": {
                     "doc": metadata["docstring"],
                     "unsafe": metadata["unsafe"],
+                    # missing in caches written before categories existed
+                    "category": metadata.get("category", ""),
                     "type": type_str
                 }
             }

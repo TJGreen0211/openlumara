@@ -22,16 +22,22 @@
             </div>
         </template>
 
-        <!-- Text/URL -->
+        <!-- Text/URL (masked, with a reveal button, when the title names a secret) -->
         <template x-if="
             (setting.type === 'text' || setting.type === 'url')
             &&
             (activeCategory != 'model' && setting.title != 'Name')
         ">
-            <div class="row">
+            <div class="row" x-data="{ revealed: false }">
                 <label x-text="setting.title"></label>
-                <input type="text" :type="setting.type" :value="setting.value" 
-                       @input="updateSetting(setting, $event.target.value)">
+                <div class="secret-input-wrap" :class="{ 'has-toggle': isSecretField(setting) }">
+                    <input :type="isSecretField(setting) && !revealed ? 'password' : setting.type"
+                           :value="setting.value" :autocomplete="isSecretField(setting) ? 'new-password' : null"
+                           @input="updateSetting(setting, $event.target.value)">
+                    <template x-if="isSecretField(setting)">
+                        {% include 'modals/settings/reveal_toggle.html' %}
+                    </template>
+                </div>
                 <span class="description" x-show="setting.description" x-html="renderMarkdown(setting.description)"></span>
             </div>
         </template>
@@ -196,10 +202,13 @@
 
         <!-- API key field -->
         <template x-if="setting.type === 'api_key'">
-            <div class="row">
+            <div class="row" x-data="{ revealed: false }">
                 <label x-text="setting.title"></label>
-                <input type="text" :value="setting.value" 
-                       @blur="updateSetting(setting, $event.target.value); await $store.settings.saveSettings(); await $store.settings.checkApiConnection();">
+                <div class="secret-input-wrap has-toggle">
+                    <input :type="revealed ? 'text' : 'password'" :value="setting.value" autocomplete="new-password"
+                           @blur="updateSetting(setting, $event.target.value); await $store.settings.saveSettings(); await $store.settings.checkApiConnection();">
+                    {% include 'modals/settings/reveal_toggle.html' %}
+                </div>
                 <span class="description" x-show="setting.description" x-html="renderMarkdown(setting.description)"></span>
             </div>
         </template>
