@@ -17,13 +17,19 @@ import time
 import urllib.parse
 from email.message import EmailMessage
 
+import requests
+
 # providers a user can connect in the WebUI (settings > email). gmail is plain
 # IMAP plus google's extensions (X-GM-RAW search, X-GM-LABELS); "imap" is any
 # other mailbox. accounts log in with a password (for gmail: an app password), or
 # for gmail with "sign in with google" (auth: "google"), which logs in to the same
-# IMAP server with an oauth token (XOAUTH2) instead.
+# IMAP server with an oauth token (XOAUTH2) instead. outlook only connects with
+# "sign in with microsoft" (auth: "microsoft") and goes through microsoft graph, not
+# IMAP: microsoft turned off password logins for its mail, and work accounts often
+# have IMAP switched off
 PROVIDERS = {
     "gmail": {"title": "Gmail", "imap_host": "imap.gmail.com", "imap_port": 993},
+    "outlook": {"title": "Outlook", "imap_host": "", "imap_port": 993, "signin": "microsoft"},
     "imap": {"title": "Other (IMAP)", "imap_host": "", "imap_port": 993},
 }
 
@@ -53,12 +59,46 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_MAIL_SCOPE = "https://mail.google.com/"
 GOOGLE_SCOPES = (GOOGLE_MAIL_SCOPE, "openid", "email")
 GOOGLE_CALLBACK_PATH = "/api/mail/google/callback"
-# how long a started sign-in waits for google to send the user back
+# how long a started sign-in waits for google (or microsoft) to send the user back
 GOOGLE_SIGNIN_TTL = 600
+
+# sign in with microsoft (outlook and microsoft 365, work and personal). the admin
+# registers one app in microsoft entra (settings > email); every user then signs in with
+# their own account. the same sign-in reaches their outlook calendar when the calendar
+# module is on: modules/calendar.py puts reminders there through _microsoft_api()
+MICROSOFT_LOGIN_HOST = "login.microsoftonline.com"
+GRAPH_HOST = "graph.microsoft.com"
+GRAPH_URL = f"https://{GRAPH_HOST}/v1.0"
+MICROSOFT_CALLBACK_PATH = "/api/mail/microsoft/callback"
+# "common" lets work, school and personal accounts sign in. an app registered for one
+# organization only needs that organization's tenant id (or domain) instead
+MICROSOFT_DEFAULT_TENANT = "common"
+MICROSOFT_SCOPES = ("openid", "email", "profile", "offline_access", "User.Read", "Mail.ReadWrite")
+MICROSOFT_CALENDAR_SCOPE = "Calendars.ReadWrite"
+# ids that stay the same when a message moves to another folder
+GRAPH_PREFER = 'IdType="ImmutableId"'
+# what check_inbox asks outlook for
+GRAPH_LIST_FIELDS = ("id,subject,from,receivedDateTime,isRead,importance,inferenceClassification,flag,bodyPreview,"
+                     "categories")
+GRAPH_READ_FIELDS = ("id,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,isRead,importance,"
+                     "inferenceClassification,body,hasAttachments")
+# a search can't be filtered by graph, so this many of the newest matches are filtered here
+GRAPH_SEARCH_TOP = 50
+# the "folder" part of an outlook message id (graph ids aren't per folder)
+OUTLOOK_FOLDER = "outlook"
 
 
 class MailError(Exception):
     """an error whose message is safe and useful to show the user / AI"""
+
+
+class GraphError(MailError):
+    """microsoft graph refused a request. `status` is its HTTP status (404: not there)"""
+
+    def __init__(self, message: str, status: int = 0, code: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +395,8 @@ def split_id(message_id: str):
         folder, uid = rest.rsplit("|", 1)
     except ValueError:
         raise MailError("That isn't a valid email id. Use an id returned by mail_check_inbox.")
-    if not uid.isdigit():
+    # an IMAP uid is a number; an outlook id is graph's base64 id
+    if not (uid.isdigit() or (folder == OUTLOOK_FOLDER and re.fullmatch(r"[A-Za-z0-9+/=_-]+", uid))):
         raise MailError("That isn't a valid email id. Use an id returned by mail_check_inbox.")
     return account_id.strip().lower(), folder, uid
 
@@ -394,6 +435,173 @@ async def _google_post(url: str, data: dict) -> dict:
     if response.status_code >= 400 and "error" not in body:
         body["error"] = f"http {response.status_code}"
     return body
+
+
+# ---------------------------------------------------------------------------
+# microsoft sign-in and graph helpers
+# ---------------------------------------------------------------------------
+def _microsoft_url(url: str) -> bool:
+    """tokens only ever go to microsoft's sign-in and graph servers, over https"""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and (parts.hostname or "").lower() in (MICROSOFT_LOGIN_HOST, GRAPH_HOST)
+            and port in (None, 443))
+
+
+def _microsoft_send(method: str, url: str, headers: dict, body):
+    """one blocking HTTP request to microsoft -> (status, body bytes). tests replace it"""
+    reply = requests.request(method, url, headers=headers, data=body, timeout=30, allow_redirects=False)
+    return reply.status_code, reply.content
+
+
+async def _microsoft_http(method: str, url: str, headers: dict = None, body: bytes = None):
+    """-> (status, json reply as a dict, {} when there isn't one)"""
+    if not _microsoft_url(url):
+        raise MailError("A request to a server that isn't Microsoft's was stopped.")
+    try:
+        status, content = await asyncio.to_thread(_microsoft_send, method, url, dict(headers or {}), body)
+    except requests.RequestException:
+        raise MailError("Couldn't reach Microsoft. Try again in a moment.")
+    try:
+        reply = json.loads(content) if content else {}
+    except ValueError:
+        reply = {}
+    return status, reply if isinstance(reply, dict) else {}
+
+
+async def _microsoft_token(tenant: str, form: dict) -> dict:
+    """POSTs to microsoft's token endpoint. a reply without a token carries microsoft's
+    "error" and "error_description", never raises for one"""
+    status, reply = await _microsoft_http(
+        "POST", f"https://{MICROSOFT_LOGIN_HOST}/{tenant}/oauth2/v2.0/token",
+        {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        urllib.parse.urlencode(form).encode())
+    if status >= 400 and "error" not in reply:
+        reply["error"] = f"http {status}"
+    return reply
+
+
+def granted_scopes(scope_text: str) -> set:
+    """microsoft's scope list as lowercase short names ('https://graph.microsoft.com/Mail.ReadWrite'
+    and 'Mail.ReadWrite' are the same permission)"""
+    return {scope.rsplit("/", 1)[-1].lower() for scope in (scope_text or "").split()}
+
+
+def microsoft_signin_error(error: str, description: str = "") -> str:
+    """microsoft's sign-in error as something a user can act on"""
+    description = description or ""
+    if any(code in description for code in ("AADSTS90094", "AADSTS90095", "AADSTS65001")):
+        return ("Your organization has to approve this app before you can connect it. Ask your IT department to "
+                "grant admin consent for it (Microsoft Entra admin center > Enterprise applications).")
+    if "AADSTS50011" in description:
+        return ("Microsoft doesn't know this server's address. Ask your admin to add the redirect URI shown in "
+                "Settings > Email to the app in Microsoft Entra.")
+    if any(code in description for code in ("AADSTS50194", "AADSTS700016", "AADSTS50020")):
+        return ("This account can't use the app the way it's registered. Ask your admin to check the app's "
+                "supported account types, and the tenant set in Settings > Email.")
+    if any(code in description for code in ("AADSTS7000215", "AADSTS7000222")):
+        return ("This server's Microsoft client secret is wrong or has expired. Ask your admin to make a new one "
+                "and enter it in Settings > Email.")
+    if error == "access_denied":
+        return "Microsoft sign-in was cancelled, so no account was connected."
+    first_line = description.strip().splitlines()[0][:200] if description.strip() else ""
+    return f"Microsoft sign-in didn't finish ({first_line or error or 'no reason given'})."
+
+
+def graph_error(status: int, reply: dict) -> GraphError:
+    error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+    code = str(error.get("code") or "")
+    message = " ".join(str(error.get("message") or "").split())[:200]
+    if "MailboxNotEnabledForRESTAPI" in code or "MailboxNotEnabledForRESTAPI" in message:
+        text = ("This Microsoft account has no Outlook mailbox that can be reached online. It may be on the "
+                "organization's own Exchange server.")
+    elif status == 401:
+        text = "Microsoft didn't accept the sign-in. Sign in with Microsoft again in Settings > Email."
+    elif status == 403:
+        text = (f"Outlook didn't allow that ({message or code or 'access denied'}). The organization may "
+                "block this app.")
+    elif status == 404:
+        text = "Outlook couldn't find that. It may have been deleted; check again for fresh ids."
+    elif status == 429:
+        text = "Outlook is busy. Try again in a minute."
+    else:
+        text = f"Outlook answered {status}" + (f": {message}" if message else ".")
+    return GraphError(text, status, code)
+
+
+def graph_address(entry) -> str:
+    """graph's {"emailAddress": {"name", "address"}} as 'Name <address>'"""
+    found = (entry or {}).get("emailAddress") or {}
+    name, address = (found.get("name") or "").strip(), (found.get("address") or "").strip()
+    if not address:
+        return name
+    if not name or name.lower() == address.lower():
+        return address
+    return email.utils.formataddr((name, address))
+
+
+def graph_addresses(entries) -> str:
+    return ", ".join(filter(None, (graph_address(entry) for entry in entries or [])))
+
+
+def graph_recipients(text: str) -> list:
+    """'Sam <sam@x.com>, lee@y.com' -> graph's recipient list"""
+    recipients = []
+    for name, address in email.utils.getaddresses([text or ""]):
+        if not address:
+            continue
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+            raise MailError(f"'{address}' isn't a valid email address.")
+        recipient = {"address": address}
+        if name:
+            recipient["name"] = name
+        recipients.append({"emailAddress": recipient})
+    return recipients
+
+
+def graph_date(value: str) -> str:
+    """graph's UTC time ('2026-12-01T09:30:00Z') as local 'YYYY-MM-DD HH:MM'"""
+    try:
+        parsed = datetime.datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return value or ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def text_to_html(text: str) -> str:
+    return "<div>" + html.escape(text.replace("\r\n", "\n")).replace("\n", "<br>") + "</div>"
+
+
+def graph_entry(account: dict, message: dict, preview_chars: int) -> dict:
+    """one outlook message as check_inbox lists it (the same shape as IMAP's)"""
+    entry = {
+        "id": make_id(account["id"], OUTLOOK_FOLDER, message.get("id") or ""),
+        "from": graph_address(message.get("from")),
+        "subject": message.get("subject") or "(no subject)",
+        "date": graph_date(message.get("receivedDateTime")),
+        "unread": not message.get("isRead"),
+    }
+    if (message.get("flag") or {}).get("flagStatus") == "flagged":
+        entry["starred"] = True
+    entry["important"] = message.get("importance") == "high"
+    if message.get("inferenceClassification"):
+        entry["focused"] = message["inferenceClassification"] == "focused"
+    if message.get("categories"):
+        entry["labels"] = list(message["categories"])
+    if preview_chars > 0:
+        text = tidy_text(message.get("bodyPreview") or "")
+        entry["preview"] = text[:preview_chars].replace("\n", " ") + ("…" if len(text) > preview_chars else "")
+    return entry
+
+
+def graph_id(value: str) -> str:
+    """a graph id escaped for a URL path (ids can hold '/' and '=')"""
+    return urllib.parse.quote(str(value), safe="")
 
 
 def _imap_connect(host: str, port: int):
@@ -553,10 +761,10 @@ class ImapMailbox:
 # ---------------------------------------------------------------------------
 class Mail(core.module.Module):
     """Lets your AI read your email and write drafts. It can check your inbox and point out what's important, \
-read messages, suggest replies, and keep reusable email templates. Works with Gmail and with any other mailbox that \
-supports IMAP. It never sends or deletes email: replies are saved to your Drafts folder for you to review and send \
-yourself. Each user connects their own accounts under Settings > Email, with Sign in with Google (once an admin \
-has set it up there) or an app password."""
+read messages, suggest replies, and keep reusable email templates. Works with Gmail, Outlook (Microsoft 365, work \
+or personal) and any other mailbox that supports IMAP. It never sends or deletes email: replies are saved to your \
+Drafts folder for you to review and send yourself. Each user connects their own accounts under Settings > Email, \
+with Sign in with Google or Sign in with Microsoft (once an admin has set them up there) or an app password."""
 
     settings = {
         "insert_system_prompt": {
@@ -595,8 +803,10 @@ has set it up there) or an app password."""
         self._accounts_cache = {}
         self._templates_cache = {}
         self._google_client_store = None
-        # state -> sign in with google that's waiting for google to send the user back
+        self._microsoft_client_store = None
+        # state -> a sign-in that's waiting for google / microsoft to send the user back
         self._google_pending = {}
+        self._microsoft_pending = {}
         # registered with the base class so on_user_deleted() also drops a deleted user's data
         if not hasattr(self, "_user_storage_caches"):
             self._user_storage_caches = []
@@ -634,13 +844,37 @@ has set it up there) or an app password."""
         client = self._google_client
         return bool(client.get("client_id") and client.get("client_secret"))
 
-    async def _signed_in(self, account: dict) -> dict:
-        """a google sign-in account with a fresh access token (refreshed and saved when it's
-        about to run out). other accounts come back as they are"""
-        if account.get("auth") != "google":
-            return account
-        if account.get("access_token") and float(account.get("expires_at") or 0) - 120 > time.time():
-            return account
+    @property
+    def _microsoft_client(self):
+        """the admin's microsoft app (client id, secret, tenant), shared by every user:
+        data/mail_microsoft_client.json, like the google client"""
+        if self._microsoft_client_store is None:
+            self._microsoft_client_store = core.storage.StorageDict(
+                "mail_microsoft_client", "json", path=core.get_data_path(user=""))
+        return self._microsoft_client_store
+
+    def _microsoft_ready(self) -> bool:
+        client = self._microsoft_client
+        return bool(client.get("client_id") and client.get("client_secret"))
+
+    def _microsoft_tenant(self) -> str:
+        return self._microsoft_client.get("tenant") or MICROSOFT_DEFAULT_TENANT
+
+    def _calendar_on(self) -> bool:
+        """whether the calendar module is running: then outlook sign-ins also ask for the calendar"""
+        return "calendar" in (getattr(getattr(self, "manager", None), "modules", None) or {})
+
+    def _microsoft_scope(self, calendar: bool) -> str:
+        return " ".join(MICROSOFT_SCOPES + ((MICROSOFT_CALENDAR_SCOPE,) if calendar else ()))
+
+    def _mark_needs_signin(self, account: dict):
+        accounts = self._accounts
+        stored = accounts.get(account.get("id"))
+        if stored is not None:
+            stored["needs_signin"] = True
+            accounts.save()
+
+    async def _renew_google(self, account: dict) -> dict:
         if not self._google_ready():
             raise MailError(
                 f"Sign in with Google isn't set up on this server any more, so {account['email']} can't be used. "
@@ -652,28 +886,87 @@ has set it up there) or an app password."""
             "refresh_token": account.get("refresh_token") or "",
             "grant_type": "refresh_token",
         })
-        accounts = self._accounts
-        stored = accounts.get(account["id"])
         if not token.get("access_token"):
             if token.get("error") == "invalid_grant":
                 # revoked, password changed, or the oauth app is still in google's 7-day "testing" mode
-                if stored is not None:
-                    stored["needs_signin"] = True
-                    accounts.save()
+                self._mark_needs_signin(account)
                 raise MailError(
                     f"The Google sign-in for {account['email']} has expired or was removed. "
                     "Sign in with Google again in Settings > Email.")
             raise MailError(f"Couldn't renew the Google sign-in for {account['email']} ({token.get('error')}).")
+        return token
+
+    async def _renew_microsoft(self, account: dict) -> dict:
+        if not self._microsoft_ready():
+            raise MailError(
+                f"Sign in with Microsoft isn't set up on this server any more, so {account['email']} can't be used. "
+                "Ask your admin.")
+        client = self._microsoft_client
+        token = await _microsoft_token(self._microsoft_tenant(), {
+            "client_id": client["client_id"],
+            "client_secret": client["client_secret"],
+            "refresh_token": account.get("refresh_token") or "",
+            "grant_type": "refresh_token",
+            "scope": self._microsoft_scope("calendars.readwrite" in account.get("scopes", [])),
+        })
+        if not token.get("access_token"):
+            error = token.get("error")
+            if error in ("invalid_grant", "interaction_required"):
+                # revoked, password changed, unused for 90 days, or the organization wants a new sign-in
+                self._mark_needs_signin(account)
+                raise MailError(
+                    f"The Microsoft sign-in for {account['email']} has expired or was removed. "
+                    "Sign in with Microsoft again in Settings > Email.")
+            if error in ("invalid_client", "unauthorized_client"):
+                raise MailError(
+                    "This server's Microsoft sign-in setup has a problem (its client secret may have expired). "
+                    "Ask your admin to check it in Settings > Email.")
+            raise MailError(f"Couldn't renew the Microsoft sign-in for {account['email']} ({error}).")
+        return token
+
+    async def _signed_in(self, account: dict) -> dict:
+        """a google or microsoft sign-in account with a fresh access token (renewed and saved
+        when it's about to run out). password accounts come back as they are"""
+        auth = account.get("auth")
+        if auth not in ("google", "microsoft"):
+            return account
+        if account.get("access_token") and float(account.get("expires_at") or 0) - 120 > time.time():
+            return account
+        token = await (self._renew_google(account) if auth == "google" else self._renew_microsoft(account))
 
         fresh = {"access_token": token["access_token"],
                  "expires_at": time.time() + int(token.get("expires_in") or 3600)}
+        # microsoft hands out a new refresh token each time
         if token.get("refresh_token"):
             fresh["refresh_token"] = token["refresh_token"]
+        accounts = self._accounts
+        stored = accounts.get(account["id"])
         if stored is not None:
             stored.update(fresh)
             stored.pop("needs_signin", None)
             accounts.save()
         return {**account, **fresh}
+
+    async def _graph(self, account: dict, method: str, path: str, params: dict = None, body=None,
+                     retried: bool = False) -> dict:
+        """one microsoft graph call as an outlook account -> its json reply. raises GraphError"""
+        account = await self._signed_in(account)
+        url = GRAPH_URL + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params, safe="$:,'()", quote_via=urllib.parse.quote)
+        headers = {"Authorization": f"Bearer {account.get('access_token') or ''}", "Accept": "application/json",
+                   "Prefer": GRAPH_PREFER}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        status, reply = await _microsoft_http(method, url, headers, data)
+        if status == 401 and not retried and account.get("refresh_token"):
+            # the token stopped working early (eg. the organization revoked it): renew once
+            return await self._graph({**account, "expires_at": 0}, method, path, params, body, retried=True)
+        if status >= 400:
+            raise graph_error(status, reply)
+        return reply
 
     def _account(self, account: str = "") -> dict:
         accounts = self._accounts
@@ -775,6 +1068,134 @@ has set it up there) or an app password."""
             folder = box.append_draft(message)
         return {"account": account["email"], "to": to, "cc": cc, "subject": subject, "saved_to": folder}
 
+    # -- outlook, through microsoft graph (the same results as the IMAP versions above) --
+    async def _graph_check(self, account, query, unread_only, days, limit, preview_chars):
+        since = None
+        if days and days > 0:
+            since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(days))
+                     ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if query:
+            # every folder, newest first. graph can't combine a search with a filter, so
+            # unread and age are checked here, on the newest matches
+            phrase = '"' + query.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            reply = await self._graph(account, "GET", "/me/messages", {
+                "$search": phrase, "$top": str(GRAPH_SEARCH_TOP), "$select": GRAPH_LIST_FIELDS})
+            found = [m for m in reply.get("value") or []
+                     if not (unread_only and m.get("isRead"))
+                     and not (since and (m.get("receivedDateTime") or "") < since)]
+        else:
+            # graph wants the $orderby property to come first in $filter
+            conditions = [f"receivedDateTime ge {since or '1900-01-01T00:00:00Z'}"]
+            if unread_only:
+                conditions.append("isRead eq false")
+            reply = await self._graph(account, "GET", "/me/mailFolders/inbox/messages", {
+                "$filter": " and ".join(conditions), "$orderby": "receivedDateTime desc",
+                "$top": str(max(limit, 1)), "$select": GRAPH_LIST_FIELDS})
+            found = reply.get("value") or []
+        result = {
+            "account": account["email"],
+            "matches": len(found),
+            "emails": [graph_entry(account, m, preview_chars) for m in found[:limit]],
+        }
+        if reply.get("@odata.nextLink"):
+            result["more"] = True
+        return result
+
+    async def _graph_read(self, account, message_id, max_chars):
+        message = await self._graph(account, "GET", f"/me/messages/{graph_id(message_id)}",
+                                    {"$select": GRAPH_READ_FIELDS})
+        body = message.get("body") or {}
+        content = body.get("content") or ""
+        text = html_to_text(content) if (body.get("contentType") or "").lower() == "html" else tidy_text(content)
+        truncated = len(text) > max_chars
+        result = {
+            "id": make_id(account["id"], OUTLOOK_FOLDER, message.get("id") or message_id),
+            "account": account["email"],
+            "from": graph_address(message.get("from")),
+            "to": graph_addresses(message.get("toRecipients")),
+            "subject": message.get("subject") or "(no subject)",
+            "date": graph_date(message.get("receivedDateTime")),
+            "unread": not message.get("isRead"),
+        }
+        for key, field in (("cc", "ccRecipients"), ("reply_to", "replyTo")):
+            value = graph_addresses(message.get(field))
+            if value:
+                result[key] = value
+        result["important"] = message.get("importance") == "high"
+        if message.get("hasAttachments"):
+            attachments = await self._graph(account, "GET", f"/me/messages/{graph_id(message_id)}/attachments",
+                                            {"$select": "name"})
+            names = [a.get("name") for a in attachments.get("value") or [] if a.get("name")]
+            if names:
+                result["attachments"] = names
+        result["body"] = text[:max_chars] + ("\n[... cut off]" if truncated else "")
+        return result
+
+    async def _graph_draft(self, account, to, cc, subject, body, reply_id=None):
+        # checked before anything is made, so a bad address doesn't leave a stray draft
+        to_list, cc_list = graph_recipients(to), graph_recipients(cc)
+        if reply_id:
+            # outlook's own reply draft: in the conversation, addressed to the sender, with
+            # the original quoted. the text goes above the quote
+            draft = await self._graph(account, "POST", f"/me/messages/{graph_id(reply_id)}/createReply", body={})
+            content = (draft.get("body") or {}).get("content") or ""
+            match = re.search(r"<body[^>]*>", content, re.IGNORECASE)
+            mine = text_to_html(body)
+            merged = content[:match.end()] + mine + content[match.end():] if match else mine + content
+            changes = {"body": {"contentType": "HTML", "content": merged}}
+            if to_list:
+                changes["toRecipients"] = to_list
+            if cc_list:
+                changes["ccRecipients"] = cc_list
+            if subject:
+                changes["subject"] = subject
+            try:
+                draft = await self._graph(account, "PATCH", f"/me/messages/{graph_id(draft['id'])}", body=changes)
+            except MailError:
+                # don't leave an empty reply behind in their drafts
+                try:
+                    await self._graph(account, "DELETE", f"/me/messages/{graph_id(draft['id'])}")
+                except MailError:
+                    pass
+                raise
+        else:
+            if not to_list:
+                raise MailError("A new draft needs a recipient ('to').")
+            draft = await self._graph(account, "POST", "/me/messages", body={
+                "subject": subject,
+                "body": {"contentType": "Text", "content": body},
+                "toRecipients": to_list,
+                "ccRecipients": cc_list,
+            })
+        return {
+            "account": account["email"],
+            "to": graph_addresses(draft.get("toRecipients")) or to,
+            "cc": graph_addresses(draft.get("ccRecipients")) or cc,
+            "subject": draft.get("subject") or subject,
+            "saved_to": "Drafts",
+        }
+
+    async def _test_connection(self, account: dict):
+        """logs in (and for outlook, reaches the inbox) without changing anything"""
+        if account.get("provider") == "outlook":
+            await self._graph(account, "GET", "/me/mailFolders/inbox", {"$select": "id"})
+            return
+
+        def test_login():
+            with ImapMailbox(account) as box:
+                box.select("INBOX")
+
+        await asyncio.to_thread(test_login)
+
+    def _message_ref(self, message_id: str):
+        """-> (account, folder, uid) for an id from check_inbox"""
+        account_id, folder, uid = split_id(message_id)
+        account = self._account(account_id)
+        valid = folder == OUTLOOK_FOLDER if account.get("provider") == "outlook" else uid.isdigit()
+        if not valid:
+            raise MailError("That isn't a valid email id. Use an id returned by mail_check_inbox.")
+        return account, folder, uid
+
     # -- AI tools --
     async def list_accounts(self):
         """Lists the email accounts the user has connected."""
@@ -789,12 +1210,14 @@ has set it up there) or an app password."""
     async def check_inbox(self, query: str = "", unread_only: bool = True, days: int = 3, limit: int = 15,
                           account: str = ""):
         """Lists the user's recent emails, newest first: sender, subject, date, a short preview, whether it's unread, \
-and (for Gmail) whether Gmail marked it important. Use this to check email, find a message, or work out what needs \
-the user's attention. Reading never marks anything as read. Open one fully with mail_read_email.
+whether it's marked important (Gmail's Important; Outlook's high importance), and for Outlook whether it's in the \
+Focused inbox. Use this to check email, find a message, or work out what needs the user's attention. Reading never \
+marks anything as read. Open one fully with mail_read_email.
 
         Args:
             query: Extra search terms. Gmail accounts take Gmail search syntax, e.g. 'from:boss@x.com', \
-'is:important', 'category:primary', 'has:attachment', 'in:anywhere'. Other accounts search the email text.
+'is:important', 'category:primary', 'has:attachment', 'in:anywhere'. Outlook accounts search every folder and take \
+terms like 'from:boss@x.com', 'subject:invoice', 'hasattachments:true'. Other accounts search the email text.
             unread_only: Only unread emails.
             days: Only emails from the last this many days. 0 means any time.
             limit: The most emails to list per account.
@@ -814,6 +1237,9 @@ the user's attention. Reading never marks anything as read. Open one fully with 
         async def check(acct):
             try:
                 acct = await self._signed_in(acct)
+                if acct.get("provider") == "outlook":
+                    return await self._graph_check(
+                        acct, query or "", bool(unread_only), int(days or 0), limit, preview_chars)
                 return await asyncio.to_thread(
                     self._check_account, acct, query or "", bool(unread_only), int(days or 0), limit, preview_chars)
             except MailError as e:
@@ -834,10 +1260,13 @@ the user's attention. Reading never marks anything as read. Open one fully with 
             id: The email's id, from mail_check_inbox.
         """
         try:
-            account_id, folder, uid = split_id(id)
-            account = await self._signed_in(self._account(account_id))
-            result = await asyncio.to_thread(
-                self._read, account, folder, uid, max(500, self._int_setting("max_body_chars", 8000)))
+            account, folder, uid = self._message_ref(id)
+            account = await self._signed_in(account)
+            max_chars = max(500, self._int_setting("max_body_chars", 8000))
+            if account.get("provider") == "outlook":
+                result = await self._graph_read(account, uid, max_chars)
+            else:
+                result = await asyncio.to_thread(self._read, account, folder, uid, max_chars)
         except MailError as e:
             return self.result(str(e), success=False)
         except Exception as e:
@@ -864,15 +1293,20 @@ arrived in.
         try:
             reply_folder = reply_uid = None
             if reply_to_id:
-                account, reply_folder, reply_uid = split_id(reply_to_id)
+                acct, reply_folder, reply_uid = self._message_ref(reply_to_id)
             elif not account and len(self._accounts) > 1:
                 listed = ", ".join(a["email"] for a in self._accounts.values())
                 return self.result(
                     f"More than one email account is connected ({listed}). Say which one to save the draft in "
                     "with 'account', and ask the user if it isn't clear.", success=False)
-            acct = await self._signed_in(self._account(account))
-            result = await asyncio.to_thread(
-                self._draft, acct, to.strip(), cc.strip(), subject.strip(), body, reply_folder, reply_uid)
+            else:
+                acct = self._account(account)
+            acct = await self._signed_in(acct)
+            if acct.get("provider") == "outlook":
+                result = await self._graph_draft(acct, to.strip(), cc.strip(), subject.strip(), body, reply_uid)
+            else:
+                result = await asyncio.to_thread(
+                    self._draft, acct, to.strip(), cc.strip(), subject.strip(), body, reply_folder, reply_uid)
         except MailError as e:
             return self.result(str(e), success=False)
         except Exception as e:
@@ -958,6 +1392,8 @@ arrived in.
             "needs_signin": bool(account.get("needs_signin")),
             "imap_host": account.get("imap_host", ""),
             "imap_port": account.get("imap_port", 993),
+            # outlook: whether the sign-in also allowed the calendar (for reminders)
+            "calendar": "calendars.readwrite" in account.get("scopes", []),
             "added": account.get("added", ""),
         }
 
@@ -966,6 +1402,9 @@ arrived in.
             "accounts": [self._panel_account(a) for a in self._accounts.values()],
             "providers": [{"id": key, **value} for key, value in PROVIDERS.items()],
             "google_signin": self._google_ready(),
+            "microsoft_signin": self._microsoft_ready(),
+            # outlook accounts signed in without the calendar can sign in again to add it
+            "calendar_wanted": self._calendar_on(),
         }
 
     async def _panel_add_account(self, provider: str, address: str, password: str, imap_host: str = "",
@@ -973,6 +1412,8 @@ arrived in.
         """validates and logs in before saving, so a saved account is one that works"""
         if provider not in PROVIDERS:
             raise MailError("Unknown email provider.")
+        if PROVIDERS[provider].get("signin"):
+            raise MailError("Outlook connects with Sign in with Microsoft, not a password.")
         address = address.strip()
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
             raise MailError("Enter a valid email address.")
@@ -1026,14 +1467,32 @@ arrived in.
         return await self._panel_accounts()
 
     async def _panel_test_account(self, account_id: str) -> dict:
-        account = await self._signed_in(self._account(account_id))
-
-        def test_login():
-            with ImapMailbox(account) as box:
-                box.select("INBOX")
-
-        await asyncio.to_thread(test_login)
+        await self._test_connection(await self._signed_in(self._account(account_id)))
         return {"ok": True}
+
+    def _begin_signin(self, pending: dict, origin: str, callback_path: str, mode: str, who: str, **extra):
+        """records a sign-in that google / microsoft will send the user back from.
+        -> (state, pkce verifier, redirect uri). origin is the webui's address as the browser
+        sees it (the provider only returns to an address the admin registered, so a made-up
+        origin goes nowhere)"""
+        origin = (origin or "").strip().rstrip("/")
+        if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?", origin):
+            raise MailError(f"Couldn't work out this server's address for {who} to return to.")
+        now = time.time()
+        for state in [s for s, entry in pending.items() if now - entry["created"] >= GOOGLE_SIGNIN_TTL]:
+            del pending[state]
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(48)
+        redirect_uri = origin + callback_path
+        pending[state] = {
+            "user": core.current_user.get(),
+            "redirect_uri": redirect_uri,
+            "verifier": verifier,
+            "mode": "tab" if mode == "tab" else "popup",
+            "created": now,
+            **extra,
+        }
+        return state, verifier, redirect_uri
 
     # -- sign in with google --
     # admin only (the webui route checks): the oauth client every user signs in through
@@ -1070,23 +1529,8 @@ arrived in.
         admin registered, so a made-up origin goes nowhere)"""
         if not self._google_ready():
             raise MailError("Sign in with Google isn't set up on this server yet.")
-        origin = (origin or "").strip().rstrip("/")
-        if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?", origin):
-            raise MailError("Couldn't work out this server's address for Google to return to.")
-
-        now = time.time()
-        self._google_pending = {
-            state: entry for state, entry in self._google_pending.items() if now - entry["created"] < GOOGLE_SIGNIN_TTL}
-        state = secrets.token_urlsafe(24)
-        verifier = secrets.token_urlsafe(48)
-        redirect_uri = origin + GOOGLE_CALLBACK_PATH
-        self._google_pending[state] = {
-            "user": core.current_user.get(),
-            "redirect_uri": redirect_uri,
-            "verifier": verifier,
-            "mode": "tab" if mode == "tab" else "popup",
-            "created": now,
-        }
+        state, verifier, redirect_uri = self._begin_signin(
+            self._google_pending, origin, GOOGLE_CALLBACK_PATH, mode, "Google")
         params = {
             "client_id": self._google_client["client_id"],
             "redirect_uri": redirect_uri,
@@ -1184,3 +1628,147 @@ arrived in.
         accounts.save()
         self.log("mail", f"connected gmail with google sign-in for user {core.current_user.get() or '(global)'}")
         return address
+
+    # -- sign in with microsoft (outlook) --
+    # admin only (the webui route checks): the app every user signs in through
+    async def _panel_microsoft_client(self) -> dict:
+        # the secret never goes back to the browser
+        client = self._microsoft_client
+        return {"configured": self._microsoft_ready(), "client_id": client.get("client_id", ""),
+                "tenant": client.get("tenant", "")}
+
+    async def _panel_set_microsoft_client(self, client_id: str, client_secret: str, tenant: str = "") -> dict:
+        client_id, client_secret, tenant = client_id.strip(), client_secret.strip(), (tenant or "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", client_id):
+            raise MailError("That doesn't look like an Application (client) ID. It looks like "
+                            "1a2b3c4d-1234-5678-9abc-1a2b3c4d5e6f.")
+        if not client_secret or any(c.isspace() for c in client_secret):
+            raise MailError("Enter the client secret's Value from the same app.")
+        # blank: anyone's account (common); else one organization's tenant id or domain
+        if tenant and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", tenant):
+            raise MailError("The tenant is a Directory (tenant) ID or a domain like contoso.onmicrosoft.com.")
+        client = self._microsoft_client
+        client.clear()
+        client.update({"client_id": client_id, "client_secret": client_secret, "tenant": tenant,
+                       "updated": datetime.datetime.now().isoformat(timespec="seconds")})
+        client.save()
+        self.log("mail", "microsoft sign-in client saved")
+        return await self._panel_microsoft_client()
+
+    async def _panel_clear_microsoft_client(self) -> dict:
+        client = self._microsoft_client
+        client.clear()
+        client.save()
+        self._microsoft_pending.clear()
+        self.log("mail", "microsoft sign-in client removed")
+        return await self._panel_microsoft_client()
+
+    async def _panel_microsoft_start(self, origin: str, mode: str = "popup", login_hint: str = "") -> dict:
+        """the microsoft page to send the user to"""
+        if not self._microsoft_ready():
+            raise MailError("Sign in with Microsoft isn't set up on this server yet.")
+        scope = self._microsoft_scope(self._calendar_on())
+        state, verifier, redirect_uri = self._begin_signin(
+            self._microsoft_pending, origin, MICROSOFT_CALLBACK_PATH, mode, "Microsoft", scope=scope)
+        params = {
+            "client_id": self._microsoft_client["client_id"],
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "response_mode": "query",
+            "scope": scope,
+            "state": state,
+            "code_challenge": pkce_challenge(verifier),
+            "code_challenge_method": "S256",
+            # lets someone with a work and a personal account pick the right one
+            "prompt": "select_account",
+        }
+        login_hint = (login_hint or "").strip()
+        if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", login_hint):
+            params["login_hint"] = login_hint
+        url = f"https://{MICROSOFT_LOGIN_HOST}/{self._microsoft_tenant()}/oauth2/v2.0/authorize"
+        return {"url": url + "?" + urllib.parse.urlencode(params)}
+
+    def _microsoft_signin_mode(self, state: str) -> str:
+        entry = self._microsoft_pending.get(state or "")
+        return entry["mode"] if entry else "popup"
+
+    async def _panel_microsoft_finish(self, state: str, code: str = "", error: str = "",
+                                      error_description: str = "") -> str:
+        """microsoft sent the user back: swap the code for tokens, check the mailbox can be
+        reached, and save the account for the user who started the sign-in. returns the address"""
+        pending = self._microsoft_pending.pop(state or "", None)
+        if pending is None or time.time() - pending["created"] >= GOOGLE_SIGNIN_TTL:
+            raise MailError("This sign-in has expired. Start again from Settings > Email.")
+        if pending["user"] != core.current_user.get():
+            # the state is bound to whoever clicked the button
+            raise MailError("This sign-in was started by a different user. Start again from Settings > Email.")
+        if error:
+            raise MailError(microsoft_signin_error(error, error_description))
+        if not code:
+            raise MailError("Microsoft didn't send a sign-in code back. Try again.")
+        if not self._microsoft_ready():
+            raise MailError("Sign in with Microsoft isn't set up on this server any more.")
+
+        client = self._microsoft_client
+        token = await _microsoft_token(self._microsoft_tenant(), {
+            "client_id": client["client_id"],
+            "client_secret": client["client_secret"],
+            "code": code,
+            "code_verifier": pending["verifier"],
+            "redirect_uri": pending["redirect_uri"],
+            "grant_type": "authorization_code",
+            "scope": pending["scope"],
+        })
+        if not token.get("access_token"):
+            raise MailError(microsoft_signin_error(token.get("error") or "no token", token.get("error_description")))
+        scopes = granted_scopes(token.get("scope"))
+        if "mail.readwrite" not in scopes:
+            raise MailError("Outlook mail access wasn't allowed. Sign in again and accept the permissions.")
+        if not token.get("refresh_token"):
+            raise MailError("Microsoft didn't give a lasting sign-in. Ask your admin to check the app has the "
+                            "offline_access permission.")
+
+        account = {
+            "id": "",
+            "provider": "outlook",
+            "auth": "microsoft",
+            "refresh_token": token["refresh_token"],
+            "access_token": token["access_token"],
+            "expires_at": time.time() + int(token.get("expires_in") or 3600),
+            "scopes": sorted(scopes),
+        }
+        me = await self._graph(account, "GET", "/me", {"$select": "displayName,mail,userPrincipalName"})
+        address = str(me.get("mail") or me.get("userPrincipalName") or "").strip()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+            raise MailError("Microsoft didn't say which email address you signed in with. Try again.")
+        account_id = address.lower()
+        accounts = self._accounts
+        existing = accounts.get(account_id) or {}
+        account.update({
+            "id": account_id,
+            "email": address,
+            "name": str(me.get("displayName") or ""),
+            "added": existing.get("added") or datetime.datetime.now().isoformat(timespec="seconds"),
+        })
+        # the mailbox itself, not just the sign-in: catches accounts with no online mailbox
+        await self._test_connection(account)
+
+        accounts[account_id] = account
+        accounts.save()
+        self.log("mail", f"connected outlook with microsoft sign-in for user {core.current_user.get() or '(global)'}")
+        return address
+
+    # -- for the calendar module: reminders in the user's outlook calendar --
+    def _microsoft_accounts(self) -> list:
+        """the user's outlook accounts, and whether each one's sign-in allowed the calendar"""
+        return [{"id": a["id"], "email": a["email"], "calendar": "calendars.readwrite" in a.get("scopes", []),
+                 "needs_signin": bool(a.get("needs_signin"))}
+                for a in self._accounts.values() if a.get("auth") == "microsoft"]
+
+    async def _microsoft_api(self, account_id: str, method: str, path: str, params: dict = None, body=None) -> dict:
+        """a graph call as one of the user's outlook accounts. raises GraphError (its .status
+        is graph's) or MailError"""
+        account = self._accounts.get((account_id or "").strip().lower())
+        if not account or account.get("auth") != "microsoft":
+            raise MailError("That Outlook account isn't connected any more. Connect it again in Settings > Email.")
+        return await self._graph(dict(account), method, path, params=params, body=body)

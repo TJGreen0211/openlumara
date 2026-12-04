@@ -47,7 +47,7 @@ modules/channels are enabled, are admin-only, and more settings should move behi
 over time. Don't add new per-user settings unless they are personal preferences.
 
 Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
-notes, calendar, connected iCloud calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
+notes, calendar, connected iCloud or Outlook calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
 timezone, coder sandboxes (`per_user_sandboxes`, default on), and config in
 `PER_USER_KEYS` / `PER_USER_CORE_KEYS` (`core/config.py`).
 
@@ -160,6 +160,22 @@ Known gaps, highest priority first:
   alerts. Edit/delete change the iCloud copy too. Without a connected calendar the tool
   tells the AI to use a scheduled reminder. `CalDavClient` uses `requests` (no new
   dependency) and only ever sends credentials to `https://*.icloud.com`.
+- Outlook calendar: the alternative to iCloud (one connected calendar at a time; connecting
+  one deletes the other's entry). It uses an Outlook account from Settings > Email: the
+  calendar module calls `mail._microsoft_api()` / `_microsoft_accounts()` and never holds
+  tokens. Graph can't alert partway through an all-day event, so a dayless reminder is a
+  9:00 event shown as free. Remote events carry `remote.provider` (missing = iCloud).
+
+## Mail
+
+- `modules/mail.py`: Gmail and other mailboxes over IMAP; Outlook (`provider: outlook`,
+  `auth: microsoft`) over Microsoft Graph only, with no password route. The admin's
+  Entra app (client id, secret, optional tenant) is `data/mail_microsoft_client.json`,
+  like the Google client; sign-in is auth code + PKCE via `/api/mail/microsoft/*`. It asks
+  for `Calendars.ReadWrite` too when the calendar module is on; accounts keep their
+  granted `scopes`. Outlook message ids are `{account}|outlook|{graph immutable id}`.
+  Tokens only go to `login.microsoftonline.com` and `graph.microsoft.com`
+  (`_microsoft_url`); tests replace `mail._microsoft_send`.
 - A task's `last_status` is `error: ...` when the AI run fails (WebUI: the run entry's
   `error`; other channels: `send()` replies flagged `_error`).
 - Stored times are always UTC (`_parse_time`): jobs are ordered by their `next_run` text.

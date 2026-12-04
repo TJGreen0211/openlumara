@@ -2222,8 +2222,14 @@ async def create_fastapi(channel):
 
     @app.get("/api/calendar/account")
     async def calendar_account(request: fastapi.Request):
-        """The current user's connected iCloud calendar, if any"""
+        """The current user's connected calendar (iCloud or Outlook), if any, and their Outlook accounts"""
         return await _calendar_call(request, "_panel_account")
+
+    @app.post("/api/calendar/account/outlook")
+    async def calendar_connect_outlook(request: fastapi.Request):
+        """Puts reminders in the calendar of an Outlook account connected in Settings > Email"""
+        body = await request.json()
+        return await _calendar_call(request, "_panel_connect_outlook", str(body.get("account_id") or ""))
 
     @app.post("/api/calendar/account")
     async def calendar_connect(request: fastapi.Request):
@@ -2236,16 +2242,16 @@ async def create_fastapi(channel):
     async def calendar_choose(request: fastapi.Request):
         """Picks which of the account's calendars reminders go in"""
         body = await request.json()
-        return await _calendar_call(request, "_panel_choose_calendar", str(body.get("url") or ""))
+        return await _calendar_call(request, "_panel_choose_calendar", str(body.get("id") or body.get("url") or ""))
 
     @app.post("/api/calendar/account/test")
     async def calendar_test(request: fastapi.Request):
-        """Signs in again and refreshes the list of calendars"""
+        """Reaches the connected calendar again and refreshes its list of calendars"""
         return await _calendar_call(request, "_panel_test")
 
     @app.delete("/api/calendar/account")
     async def calendar_disconnect(request: fastapi.Request):
-        """Disconnects iCloud and forgets the password"""
+        """Disconnects the calendar (an iCloud password is forgotten; an Outlook account stays in Email)"""
         return await _calendar_call(request, "_panel_disconnect")
 
     # ----------------------------
@@ -2392,10 +2398,63 @@ async def create_fastapi(channel):
                 ok, message = False, str(e)
         return _mail_signin_page(ok, message, mode)
 
+    # sign in with microsoft (outlook): the same shape as google's
+    @app.get("/api/mail/microsoft/client")
+    async def mail_microsoft_client(request: fastapi.Request):
+        """The Microsoft sign-in app's id and tenant, and whether it's set up (admin only, never the secret)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can see this.", success=False)
+        return await _mail_call(request, "_panel_microsoft_client")
+
+    @app.post("/api/mail/microsoft/client")
+    async def mail_set_microsoft_client(request: fastapi.Request):
+        """Saves the Microsoft sign-in app (admin only)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can set up Microsoft sign-in.", success=False)
+        body = await request.json()
+        return await _mail_call(
+            request, "_panel_set_microsoft_client",
+            str(body.get("client_id") or ""), str(body.get("client_secret") or ""), str(body.get("tenant") or ""))
+
+    @app.delete("/api/mail/microsoft/client")
+    async def mail_clear_microsoft_client(request: fastapi.Request):
+        """Removes the Microsoft sign-in app (admin only)"""
+        if not _system_authorize(request):
+            return api_result("Only an admin can remove Microsoft sign-in.", success=False)
+        return await _mail_call(request, "_panel_clear_microsoft_client")
+
+    @app.post("/api/mail/microsoft/start")
+    async def mail_microsoft_start(request: fastapi.Request):
+        """The Microsoft page that starts sign in with Microsoft for the current user"""
+        body = await request.json()
+        return await _mail_call(
+            request, "_panel_microsoft_start",
+            str(body.get("origin") or ""), mode=str(body.get("mode") or "popup"),
+            login_hint=str(body.get("login_hint") or ""))
+
+    @app.get("/api/mail/microsoft/callback")
+    async def mail_microsoft_callback(request: fastapi.Request, state: str = "", code: str = "", error: str = "",
+                                      error_description: str = ""):
+        """Where Microsoft sends the user back. The state (bound to the user who started it,
+        and single use) stands in for the CSRF token on this GET"""
+        mail = channel.manager.modules.get("mail")
+        mode = "popup"
+        if not mail:
+            ok, message = False, "The email module isn't running."
+        else:
+            mode = mail._microsoft_signin_mode(state)
+            try:
+                address = await mail._panel_microsoft_finish(
+                    state, code=code, error=error, error_description=error_description)
+                ok, message = True, f"Connected {address}."
+            except Exception as e:
+                ok, message = False, str(e)
+        return _mail_signin_page(ok, message, mode)
+
     def _mail_signin_page(ok: bool, message: str, mode: str):
         """tells the settings tab how the sign-in went, then closes the popup (or goes back
         to the app when the sign-in ran in this tab)"""
-        payload = json.dumps({"type": "mail-google-signin", "ok": ok, "message": message}).replace("<", "\\u003c")
+        payload = json.dumps({"type": "mail-signin", "ok": ok, "message": message}).replace("<", "\\u003c")
         title = "Email connected" if ok else "Couldn't connect your email"
         text = html.escape(message)
         page = f"""<!doctype html>

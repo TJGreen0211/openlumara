@@ -1,10 +1,15 @@
 /*
- * the settings modal's calendar tab: the logged-in user's connected iCloud
- * calendar (modules/calendar.py). reminders the assistant makes go in the
- * calendar picked here, with an alert. the password never comes back from the server
+ * the settings modal's calendar tab: the logged-in user's connected calendar
+ * (modules/calendar.py), iCloud or Outlook. reminders the assistant makes go in
+ * the calendar picked here, with an alert. outlook uses an account connected in
+ * the email tab (sign in with microsoft). the iCloud password never comes back
+ * from the server
  */
 const CALENDAR_STORE = {
     account: null,
+    // outlook accounts from the email tab: [{id, email, calendar, needs_signin}]
+    outlook: { signin: false, accounts: [] },
+    loaded: false,
     loading: false,
     error: null,
     notice: null,
@@ -17,6 +22,15 @@ const CALENDAR_STORE = {
 
     get canConnect() {
         return !this.connecting && this.form.username.trim() && this.form.password.trim();
+    },
+
+    get isOutlook() {
+        return this.account?.provider === 'outlook';
+    },
+
+    // show the outlook choice when it's set up, or the user already has an outlook account
+    get outlookShown() {
+        return this.outlook.signin || this.outlook.accounts.length > 0;
     },
 
     async _send(method, url, body = null) {
@@ -35,13 +49,19 @@ const CALENDAR_STORE = {
         return data.data;
     },
 
+    _apply(view) {
+        this.account = view.account;
+        this.outlook = view.outlook || { signin: false, accounts: [] };
+    },
+
     async load() {
-        this.loading = this.account === null;
+        this.loading = !this.loaded;
         this.error = null;
         this.notice = null;
         this.testState = null;
         try {
-            this.account = (await simpleApiFetch('/api/calendar/account')).account;
+            this._apply(await simpleApiFetch('/api/calendar/account'));
+            this.loaded = true;
         } catch (err) {
             this.error = err.message || String(err);
         }
@@ -55,7 +75,7 @@ const CALENDAR_STORE = {
         this.notice = null;
         try {
             // the server signs in and lists the calendars before saving: a few seconds
-            this.account = (await this._send('POST', '/api/calendar/account', this.form)).account;
+            this._apply(await this._send('POST', '/api/calendar/account', this.form));
             this.notice = `Connected. Reminders go in "${this.account.calendar_name}".`;
             this.form = { username: '', password: '' };
         } catch (err) {
@@ -64,13 +84,26 @@ const CALENDAR_STORE = {
         this.connecting = false;
     },
 
-    async choose(url) {
-        if (!this.account || url === this.account.calendar_url) return;
+    async connectOutlook(outlookAccount) {
+        this.connecting = true;
+        this.error = null;
+        this.notice = null;
+        try {
+            this._apply(await this._send('POST', '/api/calendar/account/outlook', { account_id: outlookAccount.id }));
+            this.notice = `Connected. Reminders go in "${this.account.calendar_name}".`;
+        } catch (err) {
+            this.error = err.message || String(err);
+        }
+        this.connecting = false;
+    },
+
+    async choose(id) {
+        if (!this.account || id === this.account.calendar_id) return;
         this.choosing = true;
         this.error = null;
         this.notice = null;
         try {
-            this.account = (await this._send('POST', '/api/calendar/account/calendar', { url })).account;
+            this._apply(await this._send('POST', '/api/calendar/account/calendar', { id }));
             this.notice = `Reminders now go in "${this.account.calendar_name}".`;
         } catch (err) {
             this.error = err.message || String(err);
@@ -83,22 +116,25 @@ const CALENDAR_STORE = {
         this.error = null;
         this.notice = null;
         try {
-            this.account = (await this._send('POST', '/api/calendar/account/test')).account;
+            this._apply(await this._send('POST', '/api/calendar/account/test'));
             this.testState = 'ok';
         } catch (err) {
             this.testState = err.message || String(err);
             // a refreshed calendar list was still saved
-            try { this.account = (await simpleApiFetch('/api/calendar/account')).account; } catch (e) { /* keep */ }
+            try { this._apply(await simpleApiFetch('/api/calendar/account')); } catch (e) { /* keep */ }
         }
     },
 
     async disconnect() {
-        if (!confirm('Disconnect iCloud? Its saved password is deleted. Reminders already in your calendar stay there.')) return;
+        const message = this.isOutlook
+            ? 'Stop putting reminders in Outlook? Your Outlook account stays connected in Email. Reminders already in your calendar stay there.'
+            : 'Disconnect iCloud? Its saved password is deleted. Reminders already in your calendar stay there.';
+        if (!confirm(message)) return;
         this.error = null;
         this.notice = null;
         this.testState = null;
         try {
-            this.account = (await this._send('DELETE', '/api/calendar/account')).account;
+            this._apply(await this._send('DELETE', '/api/calendar/account'));
         } catch (err) {
             this.error = err.message || String(err);
         }

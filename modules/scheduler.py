@@ -90,13 +90,14 @@ your own timezone. You can see, pause and delete your jobs in Settings > Schedul
                           f"{window} minutes before."]
             connected = getattr(modules["calendar"], "_connected", lambda: None)()
             if connected:
-                lines += ["", "**Reminders on your phone.** Your iCloud calendar is connected, so \"remind me "
-                              "to...\" goes straight into it: an all-day event with a 9 AM alert, or an alert at "
-                              "the time if you give one."]
+                name = "Outlook" if connected.get("provider") == "outlook" else "iCloud"
+                lines += ["", f"**Reminders in your calendar.** Your {name} calendar is connected, so \"remind me "
+                              "to...\" goes straight into it, with an alert at 9 AM that day, or at the time if you "
+                              "give one."]
             else:
-                lines += ["", "**Get reminders on your iPhone.** Connect your iCloud calendar in Settings > "
-                              "Calendar and \"remind me to...\" goes straight into it: an all-day event with a "
-                              "9 AM alert, or an alert at the time if you give one."]
+                lines += ["", "**Get reminders on your phone or in Outlook.** Connect your iCloud or Outlook "
+                              "calendar in Settings > Calendar and \"remind me to...\" goes straight into it, with "
+                              "an alert at 9 AM that day, or at the time if you give one."]
         lines += [
             "",
             "**Where things show up.** One-off reminders and tasks come back to the chat you asked in. "

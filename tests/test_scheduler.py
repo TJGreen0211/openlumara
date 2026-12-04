@@ -16,11 +16,13 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import types
 import unittest
+import urllib.parse
 import zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -559,7 +561,7 @@ class ModuleTests(unittest.TestCase):
         text = self.module._welcome_text()
         self.assertIn("Every weekday at 7:30, check my email", text)
         self.assertIn("remind you 15 minutes before", text)
-        self.assertIn("Connect your iCloud calendar in Settings > Calendar", text)
+        self.assertIn("Connect your iCloud or Outlook calendar in Settings > Calendar", text)
 
         # once the user has connected iCloud, it says so instead of telling them how
         calendar = type("Calendar", (), {"_connected": lambda self: {"calendar_url": "x"}})()
@@ -814,7 +816,7 @@ class CalendarICloudTests(unittest.TestCase):
         view = self._connect()["account"]
         self.assertEqual([c["name"] for c in view["calendars"]], ["Home", "Work"])  # not the tasks-only one
         self.assertEqual(view["calendar_name"], "Home")
-        self.assertEqual(view["calendar_url"], FakeICloud.SHARD + ":443/1234/calendars/home/")
+        self.assertEqual(view["calendar_id"], FakeICloud.SHARD + ":443/1234/calendars/home/")
         self.assertNotIn("password", json.dumps(view))
         with open(os.path.join(DATA_DIR["path"], "alice", "calendar_accounts.json"), encoding="utf-8") as f:
             stored = json.load(f)["icloud"]
@@ -923,6 +925,192 @@ class CalendarICloudTests(unittest.TestCase):
             self.assertLessEqual(len(line.encode("utf-8")), 75)
         unfolded = ics.replace("\r\n ", "")
         self.assertIn("é" * 60, unfolded)
+
+
+# ---- reminders in the user's Outlook calendar -----------------------------------
+class GraphError(Exception):
+    """stands in for modules/mail.py's GraphError"""
+
+    def __init__(self, message, status=0):
+        super().__init__(message)
+        self.status = status
+
+
+class FakeOutlookMail:
+    """the mail module's side of an Outlook calendar: the user's Outlook sign-ins and the
+    Graph calls made with them"""
+
+    def __init__(self):
+        self.accounts = [{"id": "alice@contoso.com", "email": "Alice@Contoso.com", "calendar": True,
+                          "needs_signin": False}]
+        self.calendars = [
+            {"id": "cal-work", "name": "Work", "canEdit": True, "isDefaultCalendar": False},
+            {"id": "AAMk/cal=", "name": "Calendar", "canEdit": True, "isDefaultCalendar": True},
+            {"id": "cal-holidays", "name": "Holidays", "canEdit": False, "isDefaultCalendar": False},
+        ]
+        self.calls = []     # (account id, method, path, body)
+        self.events = {}    # graph event id -> body (+ its calendar)
+
+    def _microsoft_ready(self):
+        return True
+
+    def _microsoft_accounts(self):
+        return [dict(a) for a in self.accounts]
+
+    async def _microsoft_api(self, account_id, method, path, params=None, body=None):
+        self.calls.append((account_id, method, path, body))
+        if path == "/me/calendars":
+            return {"value": self.calendars}
+        match = re.fullmatch(r"/me/calendars/([^/]+)/events", path)
+        if match and method == "POST":
+            event_id = f"AAMk/ev{len(self.events) + 1}="
+            self.events[event_id] = dict(body, calendar=urllib.parse.unquote(match[1]))
+            return {"id": event_id, **body}
+        match = re.fullmatch(r"/me/events/([^/]+)", path)
+        event_id = urllib.parse.unquote(match[1]) if match else None
+        if event_id not in self.events:
+            raise GraphError("Outlook couldn't find that.", 404)
+        if method == "PATCH":
+            self.events[event_id].update(body)
+            return dict(self.events[event_id], id=event_id)
+        if method == "DELETE":
+            del self.events[event_id]
+            return {}
+        raise GraphError("unexpected call", 400)
+
+
+class CalendarOutlookTests(unittest.TestCase):
+    """the same reminders in an Outlook calendar, through an Outlook account connected in
+    Settings > Email"""
+
+    def setUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_outlook_cal_test_")
+        CONFIG.clear()
+        CONFIG["modules"] = {"settings": {"time": {"timezone": "America/New_York"}}}
+        self.clock = Clock(at("2026-12-03T13:00:00"))  # 08:00 in new york
+        self._utcnow = sched.utcnow
+        sched.utcnow = self.clock
+        self.webui = FakeChannel("webui")
+        self.mail = FakeOutlookMail()
+        self.manager = types.SimpleNamespace(channels={"webui": self.webui}, modules={"mail": self.mail})
+        self.manager.scheduler = sched.Scheduler(self.manager, clock=self.clock)
+        core.current_user.set("alice")
+        self.icloud = FakeICloud()
+        self.calendar = calendar_module.Calendar()
+        self.calendar.manager = self.manager
+        self.calendar.channel = self.webui
+        self.calendar._settings = {"notifications": True, "notification_window": 30, "notification_channel": "webui"}
+        run(self.calendar.on_ready())
+        self.calendar._caldav_send = self.icloud
+
+    def tearDown(self):
+        sched.utcnow = self._utcnow
+        core.current_user.set(None)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    def _ok(self, reply):
+        self.assertEqual(reply["status"], "success", reply["content"])
+        return reply["content"]
+
+    def _connect(self):
+        return run(self.calendar._panel_connect_outlook("Alice@Contoso.com"))["account"]
+
+    def _posted(self):
+        posts = [c for c in self.mail.calls if c[1] == "POST"]
+        self.assertEqual(len(posts), 1)
+        return posts[0]
+
+    def test_connecting_outlook_offers_its_editable_calendars_and_replaces_icloud(self):
+        run(self.calendar._panel_connect("alice@icloud.com", "abcd-efgh-ijkl-mnop"))
+        view = run(self.calendar._panel_account())
+        self.assertEqual(view["outlook"]["accounts"][0]["email"], "Alice@Contoso.com")
+
+        account = self._connect()
+        self.assertEqual(account["provider"], "outlook")
+        self.assertEqual([c["name"] for c in account["calendars"]], ["Calendar", "Work"])  # main one first
+        self.assertEqual((account["calendar_id"], account["username"]), ("AAMk/cal=", "Alice@Contoso.com"))
+        with open(os.path.join(DATA_DIR["path"], "alice", "calendar_accounts.json"), encoding="utf-8") as f:
+            stored = json.load(f)
+        # one calendar at a time: the iCloud password is gone
+        self.assertEqual(list(stored), ["outlook"])
+
+        self.assertEqual(run(self.calendar._panel_choose_calendar("cal-work"))["account"]["calendar_name"], "Work")
+        with self.assertRaises(calendar_module.CalendarError):
+            run(self.calendar._panel_choose_calendar("cal-holidays"))
+        self.assertEqual(run(self.calendar._panel_test())["account"]["calendar_name"], "Work")
+        self.assertIsNone(run(self.calendar._panel_disconnect())["account"])
+
+    def test_an_account_without_calendar_access_is_refused(self):
+        self.mail.accounts[0]["calendar"] = False
+        with self.assertRaises(calendar_module.CalendarError) as caught:
+            self._connect()
+        self.assertIn("Sign in with Microsoft again", str(caught.exception))
+        with self.assertRaises(calendar_module.CalendarError):
+            run(self.calendar._panel_connect_outlook("someone@else.com"))
+        self.assertEqual(self.mail.calls, [])
+
+    def test_a_reminder_for_a_day_is_a_free_9am_event_alerting_then(self):
+        self._connect()
+        reply = self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        self.assertIn("Outlook calendar", reply)
+        account_id, _, path, body = self._posted()
+        self.assertEqual((account_id, path), ("alice@contoso.com", "/me/calendars/AAMk%2Fcal%3D/events"))
+        # 9:00 in new york
+        self.assertEqual(body["start"], {"dateTime": "2026-12-05T14:00:00", "timeZone": "UTC"})
+        self.assertEqual(body["end"], {"dateTime": "2026-12-05T14:30:00", "timeZone": "UTC"})
+        self.assertEqual((body["subject"], body["isReminderOn"], body["reminderMinutesBeforeStart"], body["showAs"]),
+                         ("Renew passport", True, 0, "free"))
+        event = self.calendar.events[0]
+        self.assertEqual((event["all_day"], event["notify"]), (True, False))
+        self.assertEqual(event["remote"], {"provider": "outlook", "account": "alice@contoso.com",
+                                           "id": "AAMk/ev1=", "calendar": "Calendar"})
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+        self.assertIn("2026-12-05 (all day): Renew passport [in their Outlook calendar]",
+                      run(self.calendar.on_system_prompt()))
+        self.assertIn("Outlook calendar \"Calendar\"", run(self.calendar.on_system_prompt()))
+
+    def test_a_reminder_with_a_time_alerts_at_that_time(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Call mom", date="2026-12-03", time="15:00")))
+        body = self._posted()[3]
+        self.assertEqual(body["start"]["dateTime"], "2026-12-03T20:00:00")
+        self.assertFalse(self.calendar.events[0]["all_day"])
+
+    def test_editing_and_deleting_change_the_outlook_event(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        event_id = self.calendar.events[0]["id"]
+        self._ok(run(self.calendar.edit_event(event_id, day=6, hour=10, minute=30)))
+        patch = [c for c in self.mail.calls if c[1] == "PATCH"][0]
+        self.assertEqual(patch[2], "/me/events/AAMk%2Fev1%3D")
+        self.assertEqual(self.mail.events["AAMk/ev1="]["start"]["dateTime"], "2026-12-06T15:30:00")
+        self.assertFalse(self.calendar.events[0]["all_day"])
+
+        self._ok(run(self.calendar.delete_event(event_id)))
+        self.assertEqual((self.mail.events, list(self.calendar.events)), ({}, []))
+
+        # already deleted in Outlook: still deleted here
+        self._ok(run(self.calendar.add_reminder("Pay rent", date="2026-12-05")))
+        self.mail.events.clear()
+        self._ok(run(self.calendar.delete_event(self.calendar.events[0]["id"])))
+        self.assertEqual(list(self.calendar.events), [])
+
+    def test_when_the_outlook_account_or_mail_module_is_gone(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        event_id = self.calendar.events[0]["id"]
+
+        # the account was disconnected in Settings > Email: the event is left in Outlook
+        self.mail.accounts.clear()
+        content = self._ok(run(self.calendar.delete_event(event_id)))
+        self.assertIn("isn't connected any more", content)
+        self.assertNotIn(("alice@contoso.com", "DELETE"), [(c[0], c[1]) for c in self.mail.calls])
+
+        # the mail module is off
+        del self.manager.modules["mail"]
+        reply = run(self.calendar.add_reminder("Pay rent", date="2026-12-05"))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("email module is off", reply["content"])
 
 
 if __name__ == "__main__":

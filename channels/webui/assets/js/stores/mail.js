@@ -1,8 +1,9 @@
 /*
  * the settings modal's email tab: the logged-in user's connected email
  * accounts (modules/mail.py). gmail connects with "sign in with google" (once
- * an admin has set up the google client here) or an app password; passwords,
- * tokens and the client secret never come back from the server
+ * an admin has set up the google client here) or an app password; outlook only
+ * with "sign in with microsoft" (once an admin has set up the microsoft app).
+ * passwords, tokens and client secrets never come back from the server
  */
 const MAIL_STORE = {
     accounts: [],
@@ -17,8 +18,10 @@ const MAIL_STORE = {
     // account id -> 'testing' | 'ok' | error message
     testState: {},
 
-    // sign in with google
+    // sign in with google / microsoft
     googleSignin: false,      // the admin has set up the google client
+    microsoftSignin: false,   // the admin has set up the microsoft app
+    calendarWanted: false,    // the calendar module is on: outlook sign-ins can include the calendar
     signingIn: false,
     useAppPassword: false,    // gmail: show the app password steps instead of the google button
     _listening: false,
@@ -30,8 +33,20 @@ const MAIL_STORE = {
     googleError: null,
     showGoogleSetup: false,
 
+    // admin: the microsoft app every user signs in through
+    microsoftClient: { configured: false, client_id: '', tenant: '' },
+    microsoftForm: { client_id: '', client_secret: '', tenant: '' },
+    microsoftSaving: false,
+    microsoftError: null,
+    showMicrosoftSetup: false,
+
     get isGmail() {
         return this.form.provider === 'gmail';
+    },
+
+    // outlook has no password form: sign in with microsoft only
+    get isOutlook() {
+        return this.form.provider === 'outlook';
     },
 
     get isAdmin() {
@@ -45,12 +60,26 @@ const MAIL_STORE = {
 
     get canConnect() {
         const f = this.form;
-        return !this.connecting && f.email.trim() && f.password.trim() && (this.isGmail || f.imap_host.trim());
+        return !this.connecting && !this.isOutlook && f.email.trim() && f.password.trim()
+            && (this.isGmail || f.imap_host.trim());
     },
 
     // the address google sends users back to; the admin registers it in google cloud
     get redirectUri() {
         return `${window.location.origin}/api/mail/google/callback`;
+    },
+
+    // the same for microsoft; the admin registers it in microsoft entra
+    get microsoftRedirectUri() {
+        return `${window.location.origin}/api/mail/microsoft/callback`;
+    },
+
+    // microsoft only returns users to https addresses (or localhost)
+    get microsoftRedirectProblem() {
+        const { protocol, hostname } = window.location;
+        const local = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+        if (local || protocol === 'https:') return null;
+        return 'Microsoft only accepts https addresses (or localhost). Open the app over https to set this up.';
     },
 
     // google only returns users to https addresses with a domain name (or localhost)
@@ -87,6 +116,8 @@ const MAIL_STORE = {
         this.accounts = data.accounts;
         this.providers = data.providers;
         this.googleSignin = !!data.google_signin;
+        this.microsoftSignin = !!data.microsoft_signin;
+        this.calendarWanted = !!data.calendar_wanted;
     },
 
     async load() {
@@ -98,6 +129,9 @@ const MAIL_STORE = {
             if (this.isAdmin) {
                 this.googleClient = await simpleApiFetch('/api/mail/google/client');
                 this.googleForm.client_id = this.googleClient.client_id || '';
+                this.microsoftClient = await simpleApiFetch('/api/mail/microsoft/client');
+                this.microsoftForm.client_id = this.microsoftClient.client_id || '';
+                this.microsoftForm.tenant = this.microsoftClient.tenant || '';
             }
         } catch (err) {
             this.error = err.message || String(err);
@@ -135,12 +169,14 @@ const MAIL_STORE = {
             state = err.message || String(err);
         }
         this.testState = { ...this.testState, [account.id]: state };
-        // a failed google renewal marks the account as needing a new sign-in
-        if (state !== 'ok' && account.auth === 'google') this.load();
+        // a failed google / microsoft renewal marks the account as needing a new sign-in
+        if (state !== 'ok' && (account.auth === 'google' || account.auth === 'microsoft')) this.load();
     },
 
     async remove(account) {
-        const what = account.auth === 'google' ? 'Its Google sign-in is deleted' : 'Its saved password is deleted';
+        const what = account.auth === 'google' ? 'Its Google sign-in is deleted'
+            : account.auth === 'microsoft' ? 'Its Microsoft sign-in is deleted'
+            : 'Its saved password is deleted';
         if (!confirm(`Disconnect ${account.email}? ${what}. Your email itself isn't touched.`)) return;
         this.error = null;
         this.notice = null;
@@ -151,14 +187,14 @@ const MAIL_STORE = {
         }
     },
 
-    // -- sign in with google --
-    // the page google returns to reports back over a BroadcastChannel (google's pages can
+    // -- sign in with google / microsoft --
+    // the page google or microsoft returns to reports back over a BroadcastChannel (google's pages can
     // cut the popup's link to this window, so window.opener isn't reliable) and postMessage
     _listen() {
         if (this._listening) return;
         this._listening = true;
         const onResult = async (data) => {
-            if (!data || data.type !== 'mail-google-signin') return;
+            if (!data || data.type !== 'mail-signin') return;
             this.signingIn = false;
             // reload first: load() clears the message
             await this.load();
@@ -182,17 +218,30 @@ const MAIL_STORE = {
         });
     },
 
-    async signInWithGoogle(loginHint = '') {
+    signInWithGoogle(loginHint = '') {
+        return this._signIn('google', loginHint);
+    },
+
+    signInWithMicrosoft(loginHint = '') {
+        return this._signIn('microsoft', loginHint);
+    },
+
+    // an account whose sign-in expired: sign in again the same way
+    signInAgain(account) {
+        return this._signIn(account.auth, account.email);
+    },
+
+    async _signIn(provider, loginHint = '') {
         this.error = null;
         this.notice = null;
         // an installed app (PWA) signs in in its own window: a popup there opens a separate
         // browser that doesn't have this login session
         const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
         // open the popup straight away, inside the click, or the browser blocks it
-        const popup = standalone ? null : window.open('', 'ol-google-signin', 'popup,width=520,height=700');
+        const popup = standalone ? null : window.open('', `ol-${provider}-signin`, 'popup,width=520,height=700');
         this.signingIn = true;
         try {
-            const { url } = await this._send('POST', '/api/mail/google/start', {
+            const { url } = await this._send('POST', `/api/mail/${provider}/start`, {
                 origin: window.location.origin,
                 mode: popup ? 'popup' : 'tab',
                 login_hint: loginHint
@@ -236,8 +285,35 @@ const MAIL_STORE = {
         }
     },
 
-    copyRedirectUri() {
-        navigator.clipboard?.writeText(this.redirectUri);
+    // -- admin: microsoft app --
+    async saveMicrosoftClient() {
+        this.microsoftSaving = true;
+        this.microsoftError = null;
+        try {
+            this.microsoftClient = await this._send('POST', '/api/mail/microsoft/client', this.microsoftForm);
+            this.microsoftForm.client_secret = '';
+            this.showMicrosoftSetup = false;
+            await this.load();
+        } catch (err) {
+            this.microsoftError = err.message || String(err);
+        }
+        this.microsoftSaving = false;
+    },
+
+    async removeMicrosoftClient() {
+        if (!confirm('Turn off Sign in with Microsoft? Outlook accounts stop working until it is set up again.')) return;
+        this.microsoftError = null;
+        try {
+            this.microsoftClient = await this._send('DELETE', '/api/mail/microsoft/client');
+            this.microsoftForm = { client_id: '', client_secret: '', tenant: '' };
+            await this.load();
+        } catch (err) {
+            this.microsoftError = err.message || String(err);
+        }
+    },
+
+    copyRedirectUri(uri = null) {
+        navigator.clipboard?.writeText(uri || this.redirectUri);
         this.notice = 'Copied the redirect address.';
     }
 };

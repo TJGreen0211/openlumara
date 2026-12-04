@@ -28,8 +28,39 @@ DAV_NS = "DAV:"
 CALDAV_NS = "urn:ietf:params:xml:ns:caldav"
 
 
+# an Outlook calendar is reached through an Outlook account the user connected in
+# Settings > Email (modules/mail.py signs in with Microsoft and makes the Graph calls)
+OUTLOOK = "outlook"
+PROVIDER_NAMES = {"icloud": "iCloud", OUTLOOK: "Outlook"}
+
+
 class CalendarError(Exception):
-    """a problem to show the user (or tell the AI) as is"""
+    """a problem to show the user (or tell the AI) as is. `status` is the calendar
+    server's HTTP status when there is one (404: already gone)"""
+
+    def __init__(self, message: str = "", status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+def provider_name(provider) -> str:
+    return PROVIDER_NAMES.get(provider or "icloud", "iCloud")
+
+
+def outlook_event(title: str, starts: datetime.datetime, minutes: int) -> dict:
+    """an Outlook (Graph) event from `starts` (aware) that alerts as it starts. shown as
+    free time: it's a reminder, it shouldn't block the user's day for colleagues"""
+    utc = datetime.timezone.utc
+    begin = starts.astimezone(utc)
+    end = begin + datetime.timedelta(minutes=minutes)
+    return {
+        "subject": title,
+        "start": {"dateTime": begin.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"},
+        "end": {"dateTime": end.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"},
+        "isReminderOn": True,
+        "reminderMinutesBeforeStart": 0,
+        "showAs": "free",
+    }
 
 
 def _icloud_url(url: str) -> bool:
@@ -200,9 +231,9 @@ class CalDavClient:
 
 
 class Calendar(core.module.Module):
-    """Lets your AI manage a calendar for you. Each user can also connect their own iCloud calendar in \
+    """Lets your AI manage a calendar for you. Each user can also connect their own iCloud or Outlook calendar in \
 Settings > Calendar: then when they ask to be reminded of something, the AI puts it in their calendar with an \
-alert, so their phone reminds them."""
+alert, so their phone or Outlook reminds them."""
 
     settings = {
         "insert_system_prompt": {
@@ -277,7 +308,7 @@ alert, so their phone reminds them."""
         self._events.pop(username, None)
         self._accounts_cache.pop(username, None)
 
-    # -- the user's connected calendar (iCloud) --
+    # -- the user's connected calendar (iCloud, or Outlook through the mail module) --
     @property
     def _account_store(self):
         """this user's connected calendar: data/{user}/calendar_accounts.json. built by hand,
@@ -290,7 +321,15 @@ alert, so their phone reminds them."""
         return self._accounts_cache[user]
 
     def _connected(self):
-        """the user's iCloud account with a calendar picked, or None"""
+        """the user's connected calendar with a calendar picked (iCloud or Outlook), or None.
+        there's only ever one: connecting one replaces the other"""
+        store = self._account_store
+        outlook = store.get(OUTLOOK)
+        if outlook and outlook.get("calendar_id"):
+            return outlook
+        return self._icloud_account()
+
+    def _icloud_account(self):
         account = self._account_store.get("icloud")
         if account and account.get("calendar_url"):
             return account
@@ -298,6 +337,51 @@ alert, so their phone reminds them."""
 
     def _client(self, account) -> CalDavClient:
         return CalDavClient(account["username"], account["password"], send=self._caldav_send)
+
+    def _mail(self):
+        """the mail module, which holds the user's Outlook sign-ins"""
+        mail = (getattr(self.manager, "modules", None) or {}).get("mail")
+        return mail if hasattr(mail, "_microsoft_api") else None
+
+    def _outlook_accounts(self) -> list:
+        mail = self._mail()
+        return mail._microsoft_accounts() if mail else []
+
+    async def _outlook(self, account_id: str, method: str, path: str, params: dict = None, body=None) -> dict:
+        """a Graph call as one of the user's Outlook accounts (made by the mail module)"""
+        mail = self._mail()
+        if mail is None:
+            raise CalendarError("The email module is off, so the Outlook calendar can't be reached.")
+        try:
+            return await mail._microsoft_api(account_id, method, path, params=params, body=body)
+        except Exception as e:
+            # the mail module's errors are written for people; anything else is a bug
+            if type(e).__name__ not in ("MailError", "GraphError"):
+                self.log("calendar", f"outlook call failed: {type(e).__name__}: {e}")
+            raise CalendarError(str(e) or type(e).__name__, getattr(e, "status", 0))
+
+    async def _outlook_calendars(self, account_id: str) -> list:
+        """[{id, name}]: the calendars the account can add events to, its main one first"""
+        reply = await self._outlook(account_id, "GET", "/me/calendars",
+                                    {"$select": "id,name,canEdit,isDefaultCalendar", "$top": "100"})
+        found = [c for c in reply.get("value") or [] if c.get("id") and c.get("canEdit", True)]
+        found.sort(key=lambda c: not c.get("isDefaultCalendar"))
+        return [{"id": c["id"], "name": c.get("name") or "Calendar"} for c in found]
+
+    def _outlook_body(self, event, owner) -> dict:
+        """the Outlook copy of one of our reminder events. Outlook can't alert partway through
+        an all-day event, so a reminder for a day is a short event at REMINDER_HOUR instead"""
+        tz = core.scheduler.user_timezone(owner)
+        when = datetime.datetime.fromisoformat(event["date"])
+        if event.get("all_day"):
+            starts = datetime.datetime.combine(when.date(), datetime.time(REMINDER_HOUR), tzinfo=tz)
+        else:
+            starts = when.replace(tzinfo=tz)
+        return outlook_event(event["title"], starts, TIMED_REMINDER_MINUTES)
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        return urllib.parse.quote(str(value), safe="")
 
     @property
     def events(self):
@@ -460,7 +544,8 @@ alert, so their phone reminds them."""
             when = f"{event['date'][:10]} (all day)"
         else:
             when = event["date"]
-        where = " [in their iCloud calendar]" if event.get("remote") else ""
+        remote = event.get("remote")
+        where = f" [in their {provider_name(remote.get('provider'))} calendar]" if remote else ""
         return f"{event.get('id')}: on {when}: {event['title']}{where}"
 
     async def on_system_prompt(self):
@@ -468,10 +553,10 @@ alert, so their phone reminds them."""
         account = self._connected()
         if account:
             parts.append(
-                f"The user has connected their iCloud calendar \"{account.get('calendar_name')}\". When they ask to "
-                "be reminded of something, or tell you about something they need to do, use calendar_add_reminder: "
-                "it goes in that calendar with an alert, and their phone reminds them. Don't also schedule a "
-                "reminder for it.")
+                f"The user has connected their {provider_name(account.get('provider'))} calendar "
+                f"\"{account.get('calendar_name')}\". When they ask to be reminded of something, or tell you about "
+                "something they need to do, use calendar_add_reminder: it goes in that calendar with an alert, so "
+                "they get reminded there. Don't also schedule a reminder for it.")
 
         output = [self._event_line(event) for event in await self._get_events_in_range()]
         if output:
@@ -509,9 +594,10 @@ alert, so their phone reminds them."""
                             now=core.scheduler.utcnow())
 
     async def add_reminder(self, title: str, date: str = "", time: str = ""):
-        """Puts a reminder in the user's own calendar (iCloud), where their phone alerts them. Use it when the \
-user asks to be reminded of something, or tells you about something they need to do. Without a time it's an \
-all-day event on that day with an alert at 9 AM; with a time it's an event at that time with an alert as it starts.
+        """Puts a reminder in the user's own calendar (iCloud or Outlook), which alerts them. Use it when the \
+user asks to be reminded of something, or tells you about something they need to do. Without a time it alerts at \
+9 AM on that day (in iCloud an all-day event; in Outlook a 9:00 event); with a time it's an event at that time with \
+an alert as it starts.
 
         Args:
             title: What to remind them of, short, eg. 'Renew passport'.
@@ -540,14 +626,6 @@ all-day reminder.
         if (starts and starts <= now) or (not starts and day < now.date()):
             return self.result("That time has already passed. Check the date with the user.", success=False)
 
-        uid = str(uuid.uuid4()).upper()
-        ics = reminder_ics(uid, title, day, starts, now=now)
-        try:
-            url = await asyncio.to_thread(
-                self._client(account).put_event, event_url(account["calendar_url"], uid), ics)
-        except CalendarError as e:
-            return self.result(f"Couldn't add it to the user's iCloud calendar: {e}", success=False)
-
         event = {
             "id": str(ulid.ULID()),
             "user": owner,
@@ -556,17 +634,38 @@ all-day reminder.
             "all_day": at is None,
             # the alert is in their calendar; the server doesn't remind them as well
             "notify": False,
-            "remote": {"uid": uid, "url": url, "calendar": account.get("calendar_name")},
         }
+        provider = account.get("provider") or "icloud"
+        name = provider_name(provider)
+        try:
+            if provider == OUTLOOK:
+                created = await self._outlook(
+                    account["account"], "POST", f"/me/calendars/{self._quote(account['calendar_id'])}/events",
+                    body=self._outlook_body(event, owner))
+                if not created.get("id"):
+                    raise CalendarError("Outlook didn't say what it saved.")
+                event["remote"] = {"provider": OUTLOOK, "account": account["account"], "id": created["id"],
+                                   "calendar": account.get("calendar_name")}
+            else:
+                uid = str(uuid.uuid4()).upper()
+                url = await asyncio.to_thread(
+                    self._client(account).put_event, event_url(account["calendar_url"], uid),
+                    reminder_ics(uid, title, day, starts, now=now))
+                event["remote"] = {"provider": "icloud", "uid": uid, "url": url,
+                                   "calendar": account.get("calendar_name")}
+        except CalendarError as e:
+            return self.result(f"Couldn't add it to the user's {name} calendar: {e}", success=False)
         self.events.append(event)
         self.events.save()
 
-        if at is None:
+        if at is None and provider == OUTLOOK:
+            when = f"on {day.isoformat()} as a {REMINDER_HOUR}:00 event (shown as free) with an alert then"
+        elif at is None:
             when = f"all day on {day.isoformat()}, with an alert at {REMINDER_HOUR}:00 that morning"
         else:
             when = f"on {day.isoformat()} at {at:%H:%M}, with an alert then"
         return self.result(
-            f"Added \"{title}\" to the user's iCloud calendar \"{account.get('calendar_name')}\" {when}. "
+            f"Added \"{title}\" to the user's {name} calendar \"{account.get('calendar_name')}\" {when}. "
             f"Event id {event['id']}.")
 
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
@@ -618,23 +717,32 @@ all-day reminder.
         )
 
         owner = core.current_user.get()
-        if event.get("remote"):
-            # a reminder in the user's iCloud calendar: change it there first. a time makes an
+        remote = event.get("remote")
+        if remote:
+            # a reminder in the user's own calendar: change it there first. a time makes an
             # all-day reminder a timed one; its alert stays in their calendar
-            account = self._connected()
-            if not account:
-                return self.result("The user's iCloud calendar isn't connected any more, so this reminder "
-                                   "can't be changed. They can reconnect it in Settings > Calendar.", success=False)
+            provider = remote.get("provider") or "icloud"
+            name = provider_name(provider)
             changed = dict(event, title=title or event["title"], date=new_date_iso,
                            all_day=bool(event.get("all_day")) and hour is None and minute is None)
             try:
-                await asyncio.to_thread(self._client(account).put_event, event["remote"]["url"],
-                                        self._remote_ics(changed, owner))
+                if provider == OUTLOOK:
+                    # the outlook account it was made in, even if reminders now go elsewhere
+                    await self._outlook(remote["account"], "PATCH", f"/me/events/{self._quote(remote['id'])}",
+                                        body=self._outlook_body(changed, owner))
+                else:
+                    account = self._icloud_account()
+                    if not account:
+                        return self.result("The user's iCloud calendar isn't connected any more, so this reminder "
+                                           "can't be changed. They can reconnect it in Settings > Calendar.",
+                                           success=False)
+                    await asyncio.to_thread(self._client(account).put_event, remote["url"],
+                                            self._remote_ics(changed, owner))
             except CalendarError as e:
-                return self.result(f"Couldn't change it in the user's iCloud calendar: {e}", success=False)
+                return self.result(f"Couldn't change it in the user's {name} calendar: {e}", success=False)
             event.update(changed)
             self.events.save()
-            return self.result(f"event {event['id']} edited in the user's iCloud calendar")
+            return self.result(f"event {event['id']} edited in the user's {name} calendar")
 
         event["title"] = title or event['title']
         event["date"] = new_date_iso
@@ -665,15 +773,27 @@ all-day reminder.
         note = ""
         remote = self.events[index].get("remote")
         if remote:
-            account = self._connected()
-            if account:
-                try:
-                    await asyncio.to_thread(self._client(account).delete_event, remote["url"])
-                except CalendarError as e:
-                    return self.result(f"Couldn't delete it from the user's iCloud calendar: {e}", success=False)
+            provider = remote.get("provider") or "icloud"
+            name = provider_name(provider)
+            if provider == OUTLOOK:
+                reachable = any(a["id"] == remote.get("account") for a in self._outlook_accounts())
             else:
-                note = (" Their iCloud calendar isn't connected any more, so it's still there: they can delete "
-                        "it on their phone.")
+                account = self._icloud_account()
+                reachable = account is not None
+            if reachable:
+                try:
+                    if provider == OUTLOOK:
+                        await self._outlook(remote["account"], "DELETE", f"/me/events/{self._quote(remote['id'])}")
+                    else:
+                        await asyncio.to_thread(self._client(account).delete_event, remote["url"])
+                except CalendarError as e:
+                    # 404: they already deleted it themselves
+                    if e.status != 404:
+                        return self.result(f"Couldn't delete it from the user's {name} calendar: {e}",
+                                           success=False)
+            else:
+                note = (f" Their {name} calendar isn't connected any more, so it's still there: they can delete "
+                        "it themselves.")
 
         event = self.events.pop(index)
         self._disarm_reminder(event, core.current_user.get())
@@ -746,25 +866,40 @@ all-day reminder.
         return self.result("\n".join(self._event_line(event) for event in matches))
 
     # -- WebUI panel (settings > calendar); always the logged-in user's own account --
+    def _panel_entry(self):
+        """(key, stored entry) of the user's connected calendar, or (None, None)"""
+        store = self._account_store
+        for key in (OUTLOOK, "icloud"):
+            if store.get(key):
+                return key, store[key]
+        return None, None
+
     def _panel_view(self) -> dict:
-        # never hand the password back to the browser
-        account = self._account_store.get("icloud")
-        if not account:
-            return {"account": None}
-        return {"account": {
-            "provider": "icloud",
-            "username": account.get("username", ""),
-            "calendar_url": account.get("calendar_url", ""),
-            "calendar_name": account.get("calendar_name", ""),
-            "calendars": account.get("calendars", []),
-            "added": account.get("added", ""),
+        # never hand the password back to the browser. calendars are {id, name} for both
+        # kinds (an iCloud calendar's id is its address)
+        mail = self._mail()
+        view = {"account": None, "outlook": {
+            "signin": bool(mail and mail._microsoft_ready()),
+            "accounts": self._outlook_accounts(),
         }}
+        key, account = self._panel_entry()
+        if account:
+            view["account"] = {
+                "provider": key,
+                "username": account.get("username", ""),
+                "calendar_id": account.get("calendar_id") or account.get("calendar_url", ""),
+                "calendar_name": account.get("calendar_name", ""),
+                "calendars": [{"id": c.get("id") or c.get("url"), "name": c.get("name", "")}
+                              for c in account.get("calendars", [])],
+                "added": account.get("added", ""),
+            }
+        return view
 
     async def _panel_account(self) -> dict:
         return self._panel_view()
 
     async def _panel_connect(self, username: str, password: str) -> dict:
-        """lists the account's calendars before saving, so a saved account is one that works"""
+        """iCloud. lists the account's calendars before saving, so a saved account is one that works"""
         username = (username or "").strip()
         # app-specific passwords are shown as abcd-efgh-ijkl-mnop; pasted spaces don't belong
         password = re.sub(r"\s+", "", password or "")
@@ -780,6 +915,8 @@ all-day reminder.
         store = self._account_store
         previous = store.get("icloud") or {}
         chosen = next((c for c in calendars if c["url"] == previous.get("calendar_url")), calendars[0])
+        # one connected calendar at a time
+        store.pop(OUTLOOK, None)
         store["icloud"] = {
             "provider": "icloud",
             "username": username,
@@ -793,39 +930,82 @@ all-day reminder.
         self.log("calendar", f"connected iCloud for user {core.current_user.get() or '(global)'}")
         return self._panel_view()
 
-    async def _panel_choose_calendar(self, url: str) -> dict:
+    async def _panel_connect_outlook(self, account_id: str) -> dict:
+        """puts reminders in the calendar of an Outlook account from Settings > Email"""
+        account_id = (account_id or "").strip().lower()
+        outlook = next((a for a in self._outlook_accounts() if a["id"] == account_id), None)
+        if outlook is None:
+            raise CalendarError("That Outlook account isn't connected. Connect it in Settings > Email first.")
+        if not outlook["calendar"]:
+            raise CalendarError("That Outlook account was connected without calendar access. Sign in with "
+                                "Microsoft again for it in Settings > Email, then try again.")
+        calendars = await self._outlook_calendars(account_id)
+        if not calendars:
+            raise CalendarError("No calendars you can add events to were found in this Outlook account.")
+
         store = self._account_store
-        account = store.get("icloud")
-        if not account:
-            raise CalendarError("No iCloud calendar is connected.")
-        chosen = next((c for c in account.get("calendars", []) if c["url"] == url), None)
-        if chosen is None:
-            raise CalendarError("That calendar isn't in this iCloud account.")
-        account["calendar_url"] = chosen["url"]
-        account["calendar_name"] = chosen["name"]
+        previous = store.get(OUTLOOK) or {}
+        chosen = calendars[0]
+        if previous.get("account") == account_id:
+            chosen = next((c for c in calendars if c["id"] == previous.get("calendar_id")), chosen)
+        # one connected calendar at a time: this replaces iCloud (and forgets its password)
+        store.pop("icloud", None)
+        store[OUTLOOK] = {
+            "provider": OUTLOOK,
+            "account": account_id,
+            "username": outlook["email"],
+            "calendars": calendars,
+            "calendar_id": chosen["id"],
+            "calendar_name": chosen["name"],
+            "added": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
         store.save()
+        self.log("calendar", f"connected Outlook calendar for user {core.current_user.get() or '(global)'}")
+        return self._panel_view()
+
+    async def _panel_choose_calendar(self, calendar_id: str) -> dict:
+        key, account = self._panel_entry()
+        if not account:
+            raise CalendarError("No calendar is connected.")
+        chosen = next((c for c in account.get("calendars", []) if (c.get("id") or c.get("url")) == calendar_id), None)
+        if chosen is None:
+            raise CalendarError(f"That calendar isn't in this {provider_name(key)} account.")
+        if key == OUTLOOK:
+            account["calendar_id"] = chosen["id"]
+        else:
+            account["calendar_url"] = chosen["url"]
+        account["calendar_name"] = chosen["name"]
+        self._account_store.save()
         return self._panel_view()
 
     async def _panel_test(self) -> dict:
-        """signs in again and refreshes the list of calendars"""
-        store = self._account_store
-        account = store.get("icloud")
+        """reaches the calendar again and refreshes the list of calendars"""
+        key, account = self._panel_entry()
         if not account:
-            raise CalendarError("No iCloud calendar is connected.")
-        calendars = await asyncio.to_thread(self._client(account).calendars)
+            raise CalendarError("No calendar is connected.")
+        if key == OUTLOOK:
+            calendars = await self._outlook_calendars(account["account"])
+            chosen = next((c for c in calendars if c["id"] == account.get("calendar_id")), None)
+        else:
+            calendars = await asyncio.to_thread(self._client(account).calendars)
+            chosen = next((c for c in calendars if c["url"] == account.get("calendar_url")), None)
         account["calendars"] = calendars
-        chosen = next((c for c in calendars if c["url"] == account.get("calendar_url")), None)
         if chosen is not None:
             account["calendar_name"] = chosen["name"]
-        store.save()
+        self._account_store.save()
         if chosen is None:
-            raise CalendarError(f"The calendar \"{account.get('calendar_name')}\" isn't in this iCloud account any "
-                                "more. Pick another one.")
+            raise CalendarError(f"The calendar \"{account.get('calendar_name')}\" isn't in this "
+                                f"{provider_name(key)} account any more. Pick another one.")
         return self._panel_view()
 
     async def _panel_disconnect(self) -> dict:
+        """forgets the connected calendar (an iCloud password; an Outlook account stays in Email)"""
         store = self._account_store
-        if "icloud" in store:
-            del store["icloud"]
+        changed = False
+        for key in (OUTLOOK, "icloud"):
+            if key in store:
+                del store[key]
+                changed = True
+        if changed:
             store.save()
         return self._panel_view()

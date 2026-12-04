@@ -15,6 +15,7 @@ import datetime
 import importlib.util
 import imaplib
 import json
+import re
 import os
 import shutil
 import sys
@@ -816,6 +817,353 @@ class GoogleSigninTests(unittest.TestCase):
             run(self.module._panel_google_finish(query["state"], code="the-code"))
         self.assertIn("Sign in with Google again", str(caught.exception))
         self.assertEqual(run(self.module._panel_accounts())["accounts"], [])
+
+
+# ---- outlook: sign in with microsoft and microsoft graph --------------------------
+GRAPH_SCOPES = ("https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/User.Read "
+                "openid profile email offline_access")
+
+
+def graph_message(id, subject, sender=("Sam Lee", "sam@contoso.com"), read=False, received="2026-12-03T09:30:00Z",
+                  **extra):
+    message = {"id": id, "subject": subject, "from": {"emailAddress": {"name": sender[0], "address": sender[1]}},
+               "receivedDateTime": received, "isRead": read, "importance": "normal",
+               "inferenceClassification": "focused", "flag": {"flagStatus": "notFlagged"},
+               "bodyPreview": f"About {subject}", "categories": []}
+    message.update(extra)
+    return message
+
+
+class FakeMicrosoft:
+    """microsoft's token endpoint and the graph calls the mail module makes, as
+    mail._microsoft_send: answers queued token replies, keeps drafts, records requests"""
+
+    def __init__(self):
+        self.requests = []          # (method, url, headers, body)
+        self.token_replies = []
+        self.valid_tokens = {"at-1"}
+        self.me = {"displayName": "Alice Smith", "mail": "Alice@Contoso.com", "userPrincipalName": "alice@contoso.com"}
+        self.messages = []
+        self.drafts = {}
+        self.no_mailbox = False
+
+    @staticmethod
+    def _json(status, data):
+        return status, json.dumps(data).encode()
+
+    def calls(self, method, path_part=""):
+        return [r for r in self.requests if r[0] == method and path_part in r[1]]
+
+    def query(self, request):
+        return dict(mail.urllib.parse.parse_qsl(mail.urllib.parse.urlsplit(request[1]).query))
+
+    def __call__(self, method, url, headers, body):
+        self.requests.append((method, url, dict(headers), body))
+        parts = mail.urllib.parse.urlsplit(url)
+        if parts.hostname == "login.microsoftonline.com":
+            reply = self.token_replies.pop(0)
+            return self._json(400 if "error" in reply else 200, reply)
+
+        if headers.get("Authorization", "")[len("Bearer "):] not in self.valid_tokens:
+            return self._json(401, {"error": {"code": "InvalidAuthenticationToken", "message": "expired"}})
+        path = parts.path[len("/v1.0"):]
+        if path == "/me":
+            return self._json(200, self.me)
+        if path == "/me/mailFolders/inbox":
+            if self.no_mailbox:
+                return self._json(404, {"error": {"code": "MailboxNotEnabledForRESTAPI", "message": "no mailbox"}})
+            return self._json(200, {"id": "inbox"})
+        if path in ("/me/mailFolders/inbox/messages", "/me/messages") and method == "GET":
+            return self._json(200, {"value": self.messages})
+        if path == "/me/messages" and method == "POST":
+            draft = dict(json.loads(body), id=f"draft{len(self.drafts) + 1}")
+            self.drafts[draft["id"]] = draft
+            return self._json(201, draft)
+
+        match = re.fullmatch(r"/me/messages/([^/]+)(/[A-Za-z]+)?", path)
+        if not match:
+            return self._json(404, {"error": {"code": "ErrorItemNotFound"}})
+        item_id, rest = mail.urllib.parse.unquote(match[1]), match[2]
+        original = next((m for m in self.messages if m["id"] == item_id), None)
+        if rest == "/createReply" and original:
+            draft = {"id": f"draft{len(self.drafts) + 1}", "subject": "RE: " + original["subject"],
+                     "toRecipients": [original["from"]], "ccRecipients": [],
+                     "body": {"contentType": "html",
+                              "content": '<html><head></head><body dir="ltr"><div>Quoted original</div></body></html>'}}
+            self.drafts[draft["id"]] = draft
+            return self._json(201, draft)
+        if rest == "/attachments" and original:
+            return self._json(200, {"value": [{"name": "report.pdf"}]})
+        if rest is None and method == "GET" and original:
+            return self._json(200, original)
+        if rest is None and method == "PATCH" and item_id in self.drafts:
+            self.drafts[item_id].update(json.loads(body))
+            return self._json(200, self.drafts[item_id])
+        if rest is None and method == "DELETE" and item_id in self.drafts:
+            del self.drafts[item_id]
+            return 204, b""
+        return self._json(404, {"error": {"code": "ErrorItemNotFound"}})
+
+
+class OutlookTests(unittest.TestCase):
+    ORIGIN = "https://assistant.example.com"
+    CLIENT_ID = "1a2b3c4d-1234-5678-9abc-1a2b3c4d5e6f"
+
+    def setUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_mail_test_")
+        self.ms = FakeMicrosoft()
+        self._orig = mail._microsoft_send
+        mail._microsoft_send = self.ms
+        self.module = mail.Mail()
+        self.module.manager = types.SimpleNamespace(modules={})
+        run(self.module.on_ready())
+        core.current_user.set(None)
+        run(self.module._panel_set_microsoft_client(self.CLIENT_ID, "s3cret~value", ""))
+
+    def tearDown(self):
+        mail._microsoft_send = self._orig
+        core.current_user.set(None)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    def _token(self, access="at-1", refresh="rt-1", scope=GRAPH_SCOPES):
+        reply = {"access_token": access, "expires_in": 3600, "scope": scope, "token_type": "Bearer"}
+        if refresh:
+            reply["refresh_token"] = refresh
+        return reply
+
+    def _start(self, user="alice"):
+        core.current_user.set(user)
+        url = run(self.module._panel_microsoft_start(self.ORIGIN, login_hint="alice@contoso.com"))["url"]
+        return url, dict(mail.urllib.parse.parse_qsl(mail.urllib.parse.urlsplit(url).query))
+
+    def _sign_in(self, user="alice", **token):
+        _, query = self._start(user)
+        self.ms.token_replies.append(self._token(**token))
+        return run(self.module._panel_microsoft_finish(query["state"], code="the-code"))
+
+    def _ok(self, reply):
+        self.assertEqual(reply["status"], "success", reply["content"])
+        return reply["content"]
+
+    def test_admin_setup_validation_and_the_secret_is_never_returned(self):
+        for args in (("not-a-guid", "secret", ""), (self.CLIENT_ID, "", ""), (self.CLIENT_ID, "s", "bad tenant/x")):
+            with self.assertRaises(mail.MailError):
+                run(self.module._panel_set_microsoft_client(*args))
+        client = run(self.module._panel_microsoft_client())
+        self.assertEqual(client, {"configured": True, "client_id": self.CLIENT_ID, "tenant": ""})
+        core.current_user.set("alice")
+        panel = run(self.module._panel_accounts())
+        self.assertTrue(panel["microsoft_signin"])
+        self.assertIn("outlook", [p["id"] for p in panel["providers"]])
+        self.assertNotIn("s3cret", json.dumps(panel))
+        self.assertTrue(os.path.exists(os.path.join(DATA_DIR["path"], "mail_microsoft_client.json")))
+        # outlook has no password route
+        with self.assertRaises(mail.MailError):
+            run(self.module._panel_add_account("outlook", "alice@contoso.com", "password"))
+
+    def test_start_url_asks_for_mail_and_a_lasting_sign_in_with_pkce(self):
+        url, query = self._start()
+        self.assertTrue(url.startswith("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?"))
+        self.assertEqual(query["client_id"], self.CLIENT_ID)
+        self.assertEqual(query["redirect_uri"], self.ORIGIN + "/api/mail/microsoft/callback")
+        scopes = query["scope"].split()
+        self.assertIn("Mail.ReadWrite", scopes)
+        self.assertIn("offline_access", scopes)
+        self.assertNotIn("Calendars.ReadWrite", scopes)
+        self.assertEqual(query["code_challenge_method"], "S256")
+        self.assertEqual(query["login_hint"], "alice@contoso.com")
+        pending = self.module._microsoft_pending[query["state"]]
+        self.assertEqual(query["code_challenge"], mail.pkce_challenge(pending["verifier"]))
+        self.assertNotIn("s3cret", url)
+
+        # with the calendar module on, the same sign-in asks for the calendar; an app for
+        # one organization signs in through its tenant
+        self.module.manager.modules["calendar"] = object()
+        core.current_user.set(None)
+        run(self.module._panel_set_microsoft_client(self.CLIENT_ID, "s3cret~value", "contoso.onmicrosoft.com"))
+        url, query = self._start()
+        self.assertIn("Calendars.ReadWrite", query["scope"].split())
+        self.assertTrue(url.startswith("https://login.microsoftonline.com/contoso.onmicrosoft.com/"))
+
+    def test_sign_in_connects_outlook_and_keeps_tokens_out_of_the_panel(self):
+        self.assertEqual(self._sign_in(), "Alice@Contoso.com")
+        (_, url, headers, body), = self.ms.calls("POST", "login.microsoftonline.com")
+        self.assertEqual(url, "https://login.microsoftonline.com/common/oauth2/v2.0/token")
+        form = dict(mail.urllib.parse.parse_qsl(body.decode()))
+        self.assertEqual((form["grant_type"], form["code"]), ("authorization_code", "the-code"))
+        self.assertEqual(form["redirect_uri"], self.ORIGIN + "/api/mail/microsoft/callback")
+        self.assertTrue(form["code_verifier"])
+        self.assertEqual(form["client_secret"], "s3cret~value")
+        # the mailbox was reached before saving
+        self.assertTrue(self.ms.calls("GET", "/me/mailFolders/inbox"))
+
+        panel = run(self.module._panel_accounts())
+        (account,) = panel["accounts"]
+        self.assertEqual((account["id"], account["provider"], account["auth"], account["calendar"]),
+                         ("alice@contoso.com", "outlook", "microsoft", False))
+        self.assertNotIn("at-1", json.dumps(panel))
+        self.assertNotIn("rt-1", json.dumps(panel))
+        with open(os.path.join(DATA_DIR["path"], "alice", "mail_accounts.json"), encoding="utf-8") as f:
+            stored = json.load(f)["alice@contoso.com"]
+        self.assertEqual((stored["refresh_token"], stored["name"]), ("rt-1", "Alice Smith"))
+        self.assertIn("Outlook", run(self.module.on_system_prompt()))
+        # per user
+        core.current_user.set("bob")
+        self.assertEqual(run(self.module._panel_accounts())["accounts"], [])
+
+    def test_sign_in_errors_say_what_to_do(self):
+        _, query = self._start()
+        with self.assertRaises(mail.MailError) as caught:
+            run(self.module._panel_microsoft_finish(
+                query["state"], error="access_denied",
+                error_description="AADSTS90094: The grant requires admin permission."))
+        self.assertIn("IT department", str(caught.exception))
+
+        _, query = self._start()
+        with self.assertRaises(mail.MailError) as caught:
+            run(self.module._panel_microsoft_finish(query["state"], error="access_denied"))
+        self.assertIn("cancelled", str(caught.exception))
+
+        # started by alice, finished as bob
+        _, query = self._start("alice")
+        core.current_user.set("bob")
+        with self.assertRaises(mail.MailError):
+            run(self.module._panel_microsoft_finish(query["state"], code="the-code"))
+
+        # mail access not granted
+        _, query = self._start()
+        self.ms.token_replies.append(self._token(scope="openid User.Read offline_access"))
+        with self.assertRaises(mail.MailError):
+            run(self.module._panel_microsoft_finish(query["state"], code="the-code"))
+
+        # no online mailbox: nothing saved
+        self.ms.no_mailbox = True
+        with self.assertRaises(mail.MailError) as caught:
+            self._sign_in()
+        self.assertIn("no Outlook mailbox", str(caught.exception))
+        self.assertEqual(run(self.module._panel_accounts())["accounts"], [])
+
+    def test_check_inbox_filters_the_inbox_and_lists_outlook_mail(self):
+        self._sign_in()
+        self.ms.messages = [
+            graph_message("AAMk/one=", "Budget review", importance="high", flag={"flagStatus": "flagged"},
+                          categories=["Finance"]),
+            graph_message("AAMk/two=", "Lunch?", sender=("x@y.com", "x@y.com"), inferenceClassification="other"),
+        ]
+        content = self._ok(run(self.module.check_inbox(days=3)))
+        request = self.ms.calls("GET", "/me/mailFolders/inbox/messages")[-1]
+        query = self.ms.query(request)
+        # graph wants the sorted-on property first in the filter
+        self.assertTrue(query["$filter"].startswith("receivedDateTime ge 20"))
+        self.assertIn("isRead eq false", query["$filter"])
+        self.assertEqual(query["$orderby"], "receivedDateTime desc")
+        self.assertIn('IdType="ImmutableId"', request[2]["Prefer"])
+
+        first, second = content["accounts"][0]["emails"]
+        self.assertEqual(first["id"], "alice@contoso.com|outlook|AAMk/one=")
+        self.assertEqual(first["from"], "Sam Lee <sam@contoso.com>")
+        self.assertEqual((first["important"], first["focused"], first["starred"], first["labels"]),
+                         (True, True, True, ["Finance"]))
+        self.assertEqual(first["preview"], "About Budget review")
+        self.assertEqual((second["from"], second["focused"], second["important"]), ("x@y.com", False, False))
+        self.assertIn("notice", content)
+
+    def test_a_search_looks_everywhere_and_filters_here(self):
+        self._sign_in()
+        self.ms.messages = [graph_message("a", "Invoice 1", read=True), graph_message("b", "Invoice 2")]
+        content = self._ok(run(self.module.check_inbox(query='from:sam "Q4"', unread_only=True, days=0)))
+        query = self.ms.query(self.ms.calls("GET", "/me/messages?")[-1])
+        self.assertEqual(query["$search"], '"from:sam \\"Q4\\""')
+        self.assertNotIn("$filter", query)
+        self.assertEqual([e["subject"] for e in content["accounts"][0]["emails"]], ["Invoice 2"])
+
+    def test_read_email_gives_text_and_attachment_names(self):
+        self._sign_in()
+        self.ms.messages = [graph_message(
+            "AAMk/one=", "Budget", hasAttachments=True,
+            body={"contentType": "html", "content": "<p>Hello</p><p>Numbers attached.</p><script>x()</script>"},
+            toRecipients=[{"emailAddress": {"name": "Alice", "address": "alice@contoso.com"}}],
+            ccRecipients=[{"emailAddress": {"address": "lee@contoso.com"}}])]
+        email = self._ok(run(self.module.read_email("alice@contoso.com|outlook|AAMk/one=")))["email"]
+        self.assertEqual(email["body"], "Hello\n\nNumbers attached.")
+        self.assertEqual((email["attachments"], email["cc"]), (["report.pdf"], "lee@contoso.com"))
+        # the id went into the address escaped
+        self.assertIn("/me/messages/AAMk%2Fone%3D?", self.ms.calls("GET", "/me/messages/")[0][1])
+        # an IMAP-style id for an outlook account is refused
+        self.assertEqual(run(self.module.read_email("alice@contoso.com|INBOX|12"))["status"], "error")
+
+    def test_a_reply_draft_is_outlooks_own_reply_with_the_text_above_the_quote(self):
+        self._sign_in()
+        self.ms.messages = [graph_message("m1", "Budget")]
+        result = self._ok(run(self.module.create_draft("Thanks <Sam>,\nlooks good.",
+                                                       reply_to_id="alice@contoso.com|outlook|m1")))
+        self.assertEqual((result["saved_to"], result["to"], result["subject"]),
+                         ("Drafts", "Sam Lee <sam@contoso.com>", "RE: Budget"))
+        self.assertTrue(self.ms.calls("POST", "/me/messages/m1/createReply"))
+        (draft,) = self.ms.drafts.values()
+        self.assertEqual(draft["body"]["contentType"], "HTML")
+        self.assertIn('<body dir="ltr"><div>Thanks &lt;Sam&gt;,<br>looks good.</div><div>Quoted original</div>',
+                      draft["body"]["content"])
+
+    def test_a_new_draft_and_bad_addresses(self):
+        self._sign_in()
+        result = self._ok(run(self.module.create_draft("Hi", to="Lee <lee@contoso.com>, kim@x.org", subject="Hello",
+                                                       cc="pat@x.org")))
+        (draft,) = self.ms.drafts.values()
+        self.assertEqual([r["emailAddress"]["address"] for r in draft["toRecipients"]],
+                         ["lee@contoso.com", "kim@x.org"])
+        self.assertEqual(draft["body"], {"contentType": "Text", "content": "Hi"})
+        self.assertEqual(result["cc"], "pat@x.org")
+        # nothing is made for a bad address, or without a recipient
+        self.ms.drafts.clear()
+        self.assertEqual(run(self.module.create_draft("Hi", to="not an address"))["status"], "error")
+        self.assertEqual(run(self.module.create_draft("Hi"))["status"], "error")
+        self.assertEqual(self.ms.drafts, {})
+
+    def test_an_expired_token_is_renewed_and_the_new_refresh_token_kept(self):
+        self._sign_in()
+        accounts = self.module._accounts
+        accounts["alice@contoso.com"]["expires_at"] = 0
+        accounts.save()
+        self.ms.valid_tokens = {"at-2"}
+        self.ms.token_replies.append(self._token(access="at-2", refresh="rt-2"))
+        self._ok(run(self.module.check_inbox()))
+        form = dict(mail.urllib.parse.parse_qsl(self.ms.calls("POST", "login.microsoftonline.com")[-1][3].decode()))
+        self.assertEqual((form["grant_type"], form["refresh_token"]), ("refresh_token", "rt-1"))
+        self.assertIn("Mail.ReadWrite", form["scope"].split())
+        self.assertEqual(self.module._accounts["alice@contoso.com"]["refresh_token"], "rt-2")
+
+        # revoked: the account is marked for a new sign-in
+        accounts["alice@contoso.com"]["expires_at"] = 0
+        self.ms.token_replies.append({"error": "invalid_grant", "error_description": "AADSTS70008: expired"})
+        content = run(self.module.check_inbox())
+        self.assertEqual(content["status"], "error")
+        self.assertIn("Sign in with Microsoft again", json.dumps(content["content"]))
+        self.assertTrue(run(self.module._panel_accounts())["accounts"][0]["needs_signin"])
+
+    def test_tokens_only_go_to_microsoft(self):
+        for url in ("https://graph.microsoft.com/v1.0/me", "https://login.microsoftonline.com/common/x"):
+            self.assertTrue(mail._microsoft_url(url))
+        for url in ("http://graph.microsoft.com/v1.0/me", "https://graph.microsoft.com.evil.example/",
+                    "https://graph.microsoft.com:8443/v1.0/me", "https://evil.example/"):
+            self.assertFalse(mail._microsoft_url(url))
+        with self.assertRaises(mail.MailError):
+            run(mail._microsoft_http("GET", "https://evil.example/"))
+        self.assertEqual(self.ms.requests, [])
+
+    def test_the_calendar_module_can_use_an_outlook_sign_in(self):
+        self.module.manager.modules["calendar"] = object()
+        self._sign_in(scope=GRAPH_SCOPES + " https://graph.microsoft.com/Calendars.ReadWrite")
+        self.assertEqual(self.module._microsoft_accounts(),
+                         [{"id": "alice@contoso.com", "email": "Alice@Contoso.com", "calendar": True,
+                           "needs_signin": False}])
+        me = run(self.module._microsoft_api("alice@contoso.com", "GET", "/me"))
+        self.assertEqual(me["mail"], "Alice@Contoso.com")
+        with self.assertRaises(mail.GraphError) as caught:
+            run(self.module._microsoft_api("alice@contoso.com", "GET", "/me/events/gone"))
+        self.assertEqual(caught.exception.status, 404)
+        with self.assertRaises(mail.MailError):
+            run(self.module._microsoft_api("someone@else.com", "GET", "/me"))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
     <div class="fullwidth mail-panel" x-init="$store.mail.load()">
         <h3 class="section-title">Email</h3>
         <p class="section-desc">
-            Connect your email so the assistant can check your inbox, point out what's important, and save draft
-            replies for you. It can't send or delete email. Only you can use the accounts you connect here.
+            Connect your email (Gmail, Outlook or any IMAP mailbox) so the assistant can check your inbox, point out
+            what's important, and save draft replies for you. It can't send or delete email. Only you can use the
+            accounts you connect here.
         </p>
 
         <div x-show="$store.mail.loading" class="mail-empty">Loading…</div>
@@ -18,20 +19,27 @@
                             <div class="mail-account-info">
                                 <span class="mail-account-email" x-text="account.email"></span>
                                 <span class="mail-account-meta"
-                                      x-text="account.provider !== 'gmail' ? account.imap_host
+                                      x-text="account.provider === 'outlook' ? 'Outlook · signed in with Microsoft'
+                                              : account.provider !== 'gmail' ? account.imap_host
                                               : account.auth === 'google' ? 'Gmail · signed in with Google'
                                               : 'Gmail · app password'"></span>
                                 <span class="mail-test-result failed" x-show="account.needs_signin">
-                                    The Google sign-in expired or was removed. Sign in again to keep using it.
+                                    The sign-in expired or was removed. Sign in again to keep using it.
+                                </span>
+                                <!-- signed in before the calendar module was on: no calendar access yet -->
+                                <span class="mail-account-meta"
+                                      x-show="account.auth === 'microsoft' && $store.mail.calendarWanted && !account.calendar && !account.needs_signin">
+                                    No calendar access yet. Sign in again to let reminders go in this Outlook calendar.
                                 </span>
                                 <span class="mail-test-result"
                                       x-show="$store.mail.testState[account.id] && $store.mail.testState[account.id] !== 'testing' && !account.needs_signin"
                                       :class="{ failed: $store.mail.testState[account.id] !== 'ok' }"
                                       x-text="$store.mail.testState[account.id] === 'ok' ? 'Connection works' : $store.mail.testState[account.id]"></span>
                             </div>
-                            <template x-if="account.needs_signin && $store.mail.googleSignin">
+                            <template x-if="(account.needs_signin || (account.auth === 'microsoft' && $store.mail.calendarWanted && !account.calendar))
+                                            && (account.auth === 'google' ? $store.mail.googleSignin : account.auth === 'microsoft' && $store.mail.microsoftSignin)">
                                 <button type="button" class="btn-small" :disabled="$store.mail.signingIn"
-                                        @click="$store.mail.signInWithGoogle(account.email)">Sign in again</button>
+                                        @click="$store.mail.signInAgain(account)">Sign in again</button>
                             </template>
                             <template x-if="!account.needs_signin">
                                 <button type="button" class="btn-small btn-secondary" @click="$store.mail.test(account)"
@@ -85,8 +93,44 @@
                         </div>
                     </template>
 
+                    <!-- outlook: sign in with microsoft (there's no password route) -->
+                    <template x-if="$store.mail.isOutlook">
+                        <div class="mail-google">
+                            <template x-if="$store.mail.microsoftSignin">
+                                <div>
+                                    <button type="button" class="mail-google-button" :disabled="$store.mail.signingIn"
+                                            @click="$store.mail.signInWithMicrosoft()">
+                                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 21 21">
+                                            <rect x="1" y="1" width="9" height="9" fill="#f25022"/>
+                                            <rect x="11" y="1" width="9" height="9" fill="#7fba00"/>
+                                            <rect x="1" y="11" width="9" height="9" fill="#00a4ef"/>
+                                            <rect x="11" y="11" width="9" height="9" fill="#ffb900"/>
+                                        </svg>
+                                        <span x-text="$store.mail.signingIn ? 'Waiting for Microsoft…' : 'Sign in with Microsoft'"></span>
+                                    </button>
+                                    <p class="mail-help">
+                                        Works with work, school and personal Microsoft accounts. Microsoft will ask to
+                                        let the app read and write your email<span x-show="$store.mail.calendarWanted">
+                                        and calendar</span>. The assistant only reads email and saves drafts<span
+                                        x-show="$store.mail.calendarWanted">, and adds the reminders you ask for to
+                                        your calendar</span>.
+                                    </p>
+                                    <p class="mail-help">
+                                        Work accounts: if Microsoft says you need an <strong>admin's approval</strong>,
+                                        your organization has to approve the app first. Ask your IT department.
+                                    </p>
+                                </div>
+                            </template>
+                            <p class="mail-help" x-show="!$store.mail.microsoftSignin">
+                                Outlook connects with Sign in with Microsoft, which isn't set up on this server yet.
+                                <span x-show="$store.mail.isAdmin">Set it up below.</span>
+                                <span x-show="!$store.mail.isAdmin">Ask your admin to set it up.</span>
+                            </p>
+                        </div>
+                    </template>
+
                     <!-- password connect: gmail app password (guided) or any IMAP mailbox -->
-                    <template x-if="!$store.mail.showGoogleButton">
+                    <template x-if="!$store.mail.showGoogleButton && !$store.mail.isOutlook">
                         <form @submit.prevent="$store.mail.connect()" autocomplete="off">
                             <template x-if="$store.mail.isGmail">
                                 <div class="mail-steps">
@@ -248,6 +292,93 @@
                                     <template x-if="$store.mail.googleClient.configured">
                                         <button type="button" class="btn-small btn-secondary mail-remove"
                                                 @click="$store.mail.removeGoogleClient()">Turn off</button>
+                                    </template>
+                                </div>
+                            </form>
+                        </template>
+                    </section>
+                </template>
+
+                <!-- admin: the microsoft app every user signs in through (outlook) -->
+                <template x-if="$store.mail.isAdmin">
+                    <section class="mail-admin">
+                        <div class="mail-admin-head">
+                            <div>
+                                <h4>Sign in with Microsoft <span class="mail-badge">Admin</span></h4>
+                                <p class="mail-help" x-show="$store.mail.microsoftClient.configured">
+                                    Set up. Everyone on this server can connect Outlook by signing in with Microsoft.
+                                </p>
+                                <p class="mail-help" x-show="!$store.mail.microsoftClient.configured">
+                                    Not set up. Users can't connect Outlook until you do.
+                                </p>
+                            </div>
+                            <button type="button" class="btn-small btn-secondary"
+                                    @click="$store.mail.showMicrosoftSetup = !$store.mail.showMicrosoftSetup"
+                                    x-text="$store.mail.showMicrosoftSetup ? 'Close' : ($store.mail.microsoftClient.configured ? 'Change' : 'Set up')"></button>
+                        </div>
+
+                        <template x-if="$store.mail.showMicrosoftSetup">
+                            <form class="mail-admin-setup" @submit.prevent="$store.mail.saveMicrosoftClient()" autocomplete="off">
+                                <p class="mail-error-box" x-show="$store.mail.microsoftRedirectProblem"
+                                   x-text="$store.mail.microsoftRedirectProblem"></p>
+                                <ol>
+                                    <li>In the <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+                                           target="_blank" rel="noopener noreferrer">Microsoft Entra admin center</a>,
+                                        open <strong>App registrations</strong> and click <strong>New registration</strong>.</li>
+                                    <li>Under <strong>Supported account types</strong>, choose
+                                        <strong>Accounts in any organizational directory and personal Microsoft
+                                        accounts</strong>. If only one organization will use it, you can choose that
+                                        organization only, and enter its tenant ID below.</li>
+                                    <li>Under <strong>Redirect URI</strong>, choose <strong>Web</strong> and enter:
+                                        <div class="mail-copy">
+                                            <code x-text="$store.mail.microsoftRedirectUri"></code>
+                                            <button type="button" class="btn-small btn-secondary"
+                                                    @click="$store.mail.copyRedirectUri($store.mail.microsoftRedirectUri)">Copy</button>
+                                        </div>
+                                    </li>
+                                    <li>Under <strong>API permissions</strong>, add the Microsoft Graph delegated
+                                        permissions <code>Mail.ReadWrite</code>, <code>Calendars.ReadWrite</code>,
+                                        <code>User.Read</code> and <code>offline_access</code>.</li>
+                                    <li>Under <strong>Certificates &amp; secrets</strong>, make a new client secret and
+                                        copy its <strong>Value</strong> (not the Secret ID). Secrets expire: note the
+                                        date, and make a new one before then.</li>
+                                    <li>Paste the <strong>Application (client) ID</strong> from the app's Overview and the
+                                        secret here.</li>
+                                </ol>
+                                <p class="mail-help">
+                                    Work accounts: many organizations only let users approve apps their IT has
+                                    approved. An admin of that organization can grant consent for everyone in
+                                    <strong>Enterprise applications</strong>.
+                                </p>
+
+                                <div class="item">
+                                    <label for="mail-microsoft-id">Application (client) ID</label>
+                                    <input id="mail-microsoft-id" type="text" autocomplete="off"
+                                           placeholder="1a2b3c4d-1234-5678-9abc-1a2b3c4d5e6f"
+                                           x-model="$store.mail.microsoftForm.client_id">
+                                </div>
+                                <div class="item">
+                                    <label for="mail-microsoft-secret">Client secret value</label>
+                                    <input id="mail-microsoft-secret" type="password" autocomplete="new-password"
+                                           :placeholder="$store.mail.microsoftClient.configured ? 'Enter it again to change the app' : ''"
+                                           x-model="$store.mail.microsoftForm.client_secret">
+                                </div>
+                                <div class="item">
+                                    <label for="mail-microsoft-tenant">Directory (tenant) ID, for one organization only</label>
+                                    <input id="mail-microsoft-tenant" type="text" autocomplete="off"
+                                           placeholder="Leave empty for any account"
+                                           x-model="$store.mail.microsoftForm.tenant">
+                                </div>
+                                <p class="mail-help">Stored on this server and never sent back to any browser.</p>
+
+                                <div class="error-msg" x-show="$store.mail.microsoftError" x-text="$store.mail.microsoftError"></div>
+                                <div class="mail-admin-actions">
+                                    <button type="submit" class="btn-small"
+                                            :disabled="$store.mail.microsoftSaving || !$store.mail.microsoftForm.client_id.trim() || !$store.mail.microsoftForm.client_secret.trim()"
+                                            x-text="$store.mail.microsoftSaving ? 'Saving…' : 'Save'"></button>
+                                    <template x-if="$store.mail.microsoftClient.configured">
+                                        <button type="button" class="btn-small btn-secondary mail-remove"
+                                                @click="$store.mail.removeMicrosoftClient()">Turn off</button>
                                     </template>
                                 </div>
                             </form>
