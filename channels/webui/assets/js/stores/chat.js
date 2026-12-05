@@ -188,6 +188,10 @@ CHAT_STORE = {
     _switching: false,
     _loadSeq: 0,
     _chatsSeq: 0,
+    // the sidebar and its scroll loader must never request the same page twice:
+    // overlapping requests append the same chats and the list visibly repeats
+    _chatsLoading: false,
+    _loadingMoreChats: false,
     _sendAckTimers: {},
 
     async load() {
@@ -531,12 +535,18 @@ CHAT_STORE = {
         // every sidebar item rebuild), and keep as many chats as were showing
         // so a sidebar scrolled down doesn't jump back to the top
         const seq = ++this._chatsSeq;
-        const result = await this._fetchChatsPage(0, Math.max(this.chatLimit, this.chatOffset));
-        if (!result || seq !== this._chatsSeq) { return; }
+        this._chatsLoading = true;
+        try {
+            const result = await this._fetchChatsPage(0, Math.max(this.chatLimit, this.chatOffset));
+            if (!result || seq !== this._chatsSeq) { return; }
 
-        this.visibleChats = result.messages;
-        this.chatOffset = result.messages.length;
-        this.hasMoreChats = result.has_more;
+            this.visibleChats = result.messages;
+            this.chatOffset = result.messages.length;
+            this.hasMoreChats = result.has_more;
+        } finally {
+            // an older reload must not clear the flag for a newer one
+            if (seq === this._chatsSeq) { this._chatsLoading = false; }
+        }
 
         // ensure there are always more chats loaded than what fits in the current viewport
         await this.ensureMoreChats();
@@ -553,7 +563,7 @@ CHAT_STORE = {
     },
 
     async loadMoreChats() {
-        if (!this.hasMoreChats) { return; }
+        if (!this.hasMoreChats || this._chatsLoading || this._loadingMoreChats) { return; }
         await this._fetchChats();
     },
 
@@ -575,13 +585,19 @@ CHAT_STORE = {
 
     async _fetchChats() {
         const seq = this._chatsSeq;
-        const result = await this._fetchChatsPage(this.chatOffset, this.chatLimit);
-        // a reload replaced the list meanwhile; this page would duplicate or misplace chats
-        if (!result || seq !== this._chatsSeq) { return; }
+        const offset = this.chatOffset;
+        this._loadingMoreChats = true;
+        try {
+            const result = await this._fetchChatsPage(offset, this.chatLimit);
+            // a reload replaced the list meanwhile; this page would duplicate or misplace chats
+            if (!result || seq !== this._chatsSeq || offset !== this.chatOffset) { return; }
 
-        this.visibleChats.push(...result.messages);
-        this.chatOffset += result.messages.length;
-        this.hasMoreChats = result.has_more;
+            this.visibleChats.push(...result.messages);
+            this.chatOffset += result.messages.length;
+            this.hasMoreChats = result.has_more;
+        } finally {
+            this._loadingMoreChats = false;
+        }
     },
 
     async _fetchChatsPage(offset, limit) {

@@ -29,7 +29,7 @@ function fakeTabButtons(tabs = TAB_ORDER) {
     return tabs.map(tab => ({ dataset: { tab } }));
 }
 
-function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER } = {}) {
+function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = null } = {}) {
     const fetched = [];
     const posted = [];
     const styleValues = {};
@@ -71,7 +71,7 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER } = {}) {
         },
         CLIENT_ID: 'client-test',
         requestAnimationFrame: cb => setTimeout(cb, 0),
-        simpleApiFetch: async (url) => {
+        simpleApiFetch: fetchImpl || (async (url) => {
             fetched.push(url);
             if (url.startsWith('/api/chats?')) { return { messages: [], has_more: false }; }
             if (url === '/api/chats/categories') {
@@ -86,7 +86,7 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER } = {}) {
             if (url.startsWith('/api/chat/current')) { return { ...chats[current] }; }
             const match = url.match(/^\/api\/chat\/(?:load\/)?([^?/]+)/);
             return match ? { ...chats[decodeURIComponent(match[1])] } : null;
-        },
+        }),
         simpleApiPost: async (url, body) => {
             posted.push([url, body]);
             if (url === '/api/chat/new') {
@@ -373,6 +373,46 @@ await check('choosing a tab unfolds a collapsed sidebar', async () => {
     assert.equal(ui.sidebarTab, '');
     ui.setSidebarTab(CHECKINS_TAB);
     assert.equal(ui.sidebarCollapsed, false);
+});
+
+await check('sidebar paging never appends the same page twice', async () => {
+    const requests = [];
+    const { chat } = makeEnv({
+        fetchImpl: (url) => {
+            const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+            let respond;
+            const promise = new Promise(resolve => { respond = resolve; });
+            requests.push({ offset, respond });
+            return promise;
+        },
+    });
+
+    const reload = chat.reloadChats();
+    await tick();
+    assert.deepEqual(requests.map(r => r.offset), [0]);
+
+    // x-intersect can fire while the first page is still in flight
+    const extra = chat.loadMoreChats();
+    await tick();
+    const reloadRequests = requests.length;
+    for (const request of requests) {
+        request.respond({ messages: [{ id: 'a' }, { id: 'b' }], has_more: true });
+    }
+    await Promise.all([reload, extra]);
+    assert.equal(reloadRequests, 1, 'the scroll loader must not refetch page 0 during a reload');
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b']);
+
+    // and two scroll events must not append the same next page twice either
+    const first = chat.loadMoreChats();
+    const second = chat.loadMoreChats();
+    await tick();
+    const moreRequests = requests.length;
+    for (const request of requests.slice(1)) {
+        request.respond({ messages: [{ id: 'c' }], has_more: false });
+    }
+    await Promise.all([first, second]);
+    assert.deepEqual(moreRequests, 2, 'concurrent scroll events must share one page request');
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b', 'c']);
 });
 
 if (failures.length) {
