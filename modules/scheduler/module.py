@@ -1,17 +1,18 @@
 import core
+import channels.webui.api as webui
 
 
 class Scheduler(core.module.Module):
     """Lets your AI remind you of things and do tasks for you at set times, once or on repeat. One-off reminders \
 and tasks come back to the chat you asked in; repeating ones get a chat of their own under Check-ins. Times are in \
-your own timezone. You can see, pause and delete your jobs in Settings > Schedule."""
+your own timezone. You can see, add, change, pause and delete your jobs in the sidebar's Jobs tab."""
     category = "core"
 
     settings = {
         "checkins_welcome": {
             "default": True,
             "description": "Give each user a chat in Check-ins that walks them through what the assistant can do "
-                           "on its own. Users can delete it or turn it off in Settings > Schedule."
+                           "on its own. Users can delete it or turn it off in the sidebar's Jobs tab."
         },
         "insert_system_prompt": {
             "default": True,
@@ -97,20 +98,20 @@ your own timezone. You can see, pause and delete your jobs in Settings > Schedul
                               "give one."]
             else:
                 lines += ["", "**Get reminders on your phone or in Outlook.** Connect your iCloud or Outlook "
-                              "calendar in Settings > Calendar and \"remind me to...\" goes straight into it, with "
-                              "an alert at 9 AM that day, or at the time if you give one."]
+                              "calendar in the sidebar's Calendar tab and \"remind me to...\" goes straight into "
+                              "it, with an alert at 9 AM that day, or at the time if you give one."]
         lines += [
             "",
             "**Where things show up.** One-off reminders and tasks come back to the chat you asked in. "
             + ("Each repeating job gets a chat of its own here in Check-ins. " if repeating else "")
             + "A dot in the sidebar marks anything new.",
             "",
-            "**Changing them.** Settings > Schedule lists everything, with Pause, Run now and Delete. Or just ask "
-            'me: "what have I got scheduled?", "stop the inbox check".',
+            "**Changing them.** The sidebar's Jobs tab lists everything: add, edit, pause, run now or delete. "
+            'Or just ask me: "what have I got scheduled?", "stop the inbox check".',
             "",
             "Want to try? Reply here with something you'd like me to do for you.",
             "",
-            "_Don't need this? Delete this chat, or turn it off in Settings > Schedule. Anything you schedule "
+            "_Don't need this? Delete this chat, or turn it off in the Jobs tab. Anything you schedule "
             "later still shows up in Check-ins._",
         ]
         return "\n".join(lines)
@@ -148,7 +149,7 @@ shows at_time.
         channel_name, chat_id = core.scheduler.asked_from(self.channel)
         try:
             when = core.scheduler.build_when(
-                core.scheduler.utcnow(), core.scheduler.user_timezone(owner),
+                self._engine.now(), core.scheduler.user_timezone(owner),
                 in_duration=in_duration, at_time=at_time, on_date=on_date, days=days, repeat=repeat)
             job = self._engine.add(
                 owner, kind, action, when, title=title, channel=channel_name,
@@ -218,3 +219,184 @@ shows at_time.
 
     async def on_user_deleted(self, username):
         self._engine.forget_owner(username)
+
+    # -- the sidebar's Jobs tab (webui/), at /api/ext/scheduler/<path> --
+    # fork: upstream's route names (list, create, update, delete) and panel. Upstream's
+    # routes edit one global job list and are admin-only; these go through the fork's
+    # engine for the logged-in user, so every user manages their own jobs and
+    # max_jobs_per_user, allow_recurring_jobs and the owner's timezone apply as they do
+    # for the AI's tools. pause and run are the fork's (what Settings > Schedule had).
+    def _ui_form(self, job, tz) -> dict:
+        """the job's schedule as the panel's form fields, in the owner's timezone"""
+        when = job["when"]
+        form = {"mode": "clock", "recurring": when.get("type") != "once", "duration": "", "time": "", "date": "",
+                "days": ""}
+        if when.get("type") == "every":
+            form.update(mode="relative", duration=_duration_text(int(when["seconds"])))
+        elif when.get("type") == "daily":
+            form.update(time=when["time"], days=_days_text(when.get("days")))
+        else:
+            # a one-off edits as a date and time, however it was set
+            local = core.scheduler._parse_time(when["at"]).astimezone(tz)
+            form.update(time=local.strftime("%H:%M"), date=local.date().isoformat())
+        return form
+
+    def _ui_job(self, job, tz) -> dict:
+        view = core.scheduler.job_view(job, tz)
+        # a module's own job (a calendar reminder) changes with what it belongs to
+        view["editable"] = job["kind"] != "handler"
+        view["form"] = self._ui_form(job, tz)
+        return view
+
+    def _ui_when(self, body, tz) -> dict:
+        """the form's fields as a schedule (raises ScheduleError, worded for the user)"""
+        mode = body.get("mode") or "relative"
+        recurring = bool(body.get("recurring"))
+        now = self._engine.now()
+        if mode == "relative":
+            duration = str(body.get("duration") or "").strip()
+            if not duration:
+                raise core.scheduler.ScheduleError("Say how long to wait, eg. '45m' or '2h 30m'.")
+            return core.scheduler.build_when(now, tz, in_duration=duration, repeat=recurring)
+        if mode != "clock":
+            raise core.scheduler.ScheduleError("Choose when it runs: in a while, or at a time of day.")
+        time_text = str(body.get("time") or "").strip()
+        core.scheduler.parse_clock(time_text)
+        if recurring:
+            return core.scheduler.build_when(now, tz, at_time=time_text, days=str(body.get("days") or ""),
+                                             repeat=True)
+        return core.scheduler.build_when(now, tz, at_time=time_text, on_date=str(body.get("date") or "").strip())
+
+    def _ui_same_schedule(self, job, body, tz) -> bool:
+        """whether the form still shows the job's schedule (so saving keeps its timing: an
+        'every hour' job made again would start its hour over)"""
+        old = self._ui_form(job, tz)
+        if (body.get("mode") or "relative") != old["mode"] or bool(body.get("recurring")) != old["recurring"]:
+            return False
+        try:
+            if old["mode"] == "relative":
+                return (core.scheduler.parse_duration(str(body.get("duration") or ""))
+                        == core.scheduler.parse_duration(old["duration"]))
+            if core.scheduler.parse_clock(str(body.get("time") or "")) != core.scheduler.parse_clock(old["time"]):
+                return False
+            if old["recurring"]:
+                return (core.scheduler.parse_days(str(body.get("days") or ""))
+                        == core.scheduler.parse_days(old["days"]))
+            return str(body.get("date") or "").strip() == old["date"]
+        except core.scheduler.ScheduleError:
+            return False
+
+    def _ui_text(self, body):
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise core.scheduler.ScheduleError("Say what the reminder or task is.")
+        return text
+
+    def _ui_refuse_repeating(self, body):
+        if body.get("recurring") and not self.config.get("allow_recurring_jobs", True):
+            raise core.scheduler.ScheduleError("Repeating jobs are turned off on this server.")
+
+    @webui.route("list")
+    async def _route_list(self, body=None, query=None):
+        """the user's jobs, soonest first (paused ones last)"""
+        owner = self._owner()
+        tz = core.scheduler.user_timezone(owner)
+        return [self._ui_job(job, tz) for job in self._engine.jobs(owner)]
+
+    @webui.route("create", method="POST")
+    async def _route_create(self, body=None, query=None):
+        body = body or {}
+        owner = self._owner()
+        tz = core.scheduler.user_timezone(owner)
+        kind = str(body.get("kind") or "reminder").strip().lower()
+        try:
+            if kind not in ("reminder", "task"):
+                raise core.scheduler.ScheduleError("Choose a reminder or a task.")
+            text = self._ui_text(body)
+            self._ui_refuse_repeating(body)
+            job = self._engine.add(
+                owner, kind, text, self._ui_when(body, tz), title=str(body.get("title") or ""), channel="webui",
+                # not asked for in a chat: the job gets its own chat in Check-ins
+                chat_id=None, max_jobs=int(self.config.get("max_jobs_per_user", 50) or 50))
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self._ui_job(job, tz)
+
+    @webui.route("update", method="POST")
+    async def _route_update(self, body=None, query=None):
+        """changes a job's title, text and schedule. A job keeps its kind; one that starts
+        repeating leaves the chat it was asked in for a chat of its own in Check-ins"""
+        body = body or {}
+        owner = self._owner()
+        tz = core.scheduler.user_timezone(owner)
+        job = self._engine.get(owner, str(body.get("id") or ""))
+        try:
+            if job is None:
+                raise core.scheduler.ScheduleError("That job doesn't exist any more.")
+            if job["kind"] == "handler":
+                name = (job.get("handler") or "its module").capitalize()
+                raise core.scheduler.ScheduleError(f"This job belongs to {name}: change it there (a calendar "
+                                                   "reminder moves with its event in the Calendar tab).")
+            text = self._ui_text(body)
+            fields = {"text": text,
+                      "title": str(body.get("title") or "").strip() or core.scheduler._default_title(job["kind"], text)}
+            if not self._ui_same_schedule(job, body, tz):
+                repeated = job["when"].get("type") != "once"
+                if not repeated:
+                    self._ui_refuse_repeating(body)
+                fields["when"] = self._ui_when(body, tz)
+                if not repeated and fields["when"].get("type") != "once":
+                    fields["chat_id"] = None
+            job = self._engine.update(owner, job["id"], **fields)
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self._ui_job(job, tz)
+
+    @webui.route("delete", method="POST")
+    async def _route_delete(self, body=None, query=None):
+        """deletes a job (its chat stays)"""
+        if not self._engine.remove(self._owner(), str((body or {}).get("id") or "")):
+            return self.result("That job doesn't exist any more.", success=False)
+        return self.result("Deleted.")
+
+    @webui.route("pause", method="POST")
+    async def _route_pause(self, body=None, query=None):
+        """pauses or resumes a job ({"id", "paused": true/false})"""
+        body = body or {}
+        owner = self._owner()
+        try:
+            job = self._engine.pause(owner, str(body.get("id") or ""), bool(body.get("paused", True)))
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self._ui_job(job, core.scheduler.user_timezone(owner))
+
+    @webui.route("run", method="POST")
+    async def _route_run(self, body=None, query=None):
+        """runs a job now, without changing when it next runs"""
+        try:
+            self._engine.run_now(self._owner(), str((body or {}).get("id") or ""))
+        except core.scheduler.ScheduleError as e:
+            return self.result(str(e), success=False)
+        return self.result("Started.")
+
+
+def _duration_text(seconds: int) -> str:
+    """9000 -> '2h 30m' (what parse_duration reads back)"""
+    parts = []
+    for unit, size in (("w", 604800), ("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        if seconds >= size:
+            parts.append(f"{seconds // size}{unit}")
+            seconds %= size
+    return " ".join(parts)
+
+
+def _days_text(days) -> str:
+    """[0..4] -> 'weekdays', [0, 3] -> 'mon,thu' (what parse_days reads back; '' is every day)"""
+    days = sorted(days or core.scheduler.EVERY_DAY)
+    if days == core.scheduler.EVERY_DAY:
+        return ""
+    if days == core.scheduler.WEEKDAYS:
+        return "weekdays"
+    if days == [5, 6]:
+        return "weekends"
+    return ",".join(core.scheduler.DAY_NAMES[d] for d in days)

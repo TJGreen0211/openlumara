@@ -339,6 +339,10 @@ class Scheduler:
             except Exception as e:
                 core.log("scheduler", f"listener failed: {core.detail_error(e)}")
 
+    def now(self) -> datetime.datetime:
+        """the engine's clock (tests replace it), for building a schedule it will check"""
+        return self._clock()
+
     # -- jobs --
     def jobs(self, owner) -> list:
         """the owner's jobs, soonest first (paused ones last)"""

@@ -528,9 +528,10 @@
                 <span>New chat</span>
             </button>
         </template>
-        <template x-if="$store.chat.panel === 'checkins'">
-            <button class="new-chat-btn" type="button" title="See and change scheduled jobs"
-                    @click="await $store.ui.openSettings('schedule')">
+        {# the scheduler module's Jobs tab #}
+        <template x-if="$store.chat.panel === 'checkins' && {{ scheduler_enabled | tojson | forceescape }}">
+            <button class="new-chat-btn" type="button" title="See, add and change scheduled jobs"
+                    @click="$store.ui.setSidebarTab('scheduler/jobs')">
                 {% include 'svg/clock.svg' %}
                 <span>Manage schedule</span>
             </button>

@@ -27,6 +27,7 @@ import zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # modules import channels.webui.api for their WebUI routes
 UTC = datetime.timezone.utc
 
 DATA_DIR = {"path": None}
@@ -570,20 +571,236 @@ class ModuleTests(unittest.TestCase):
         text = self.module._welcome_text()
         self.assertIn("Every weekday at 7:30, check my email", text)
         self.assertIn("remind you 15 minutes before", text)
-        self.assertIn("Connect your iCloud or Outlook calendar in Settings > Calendar", text)
+        self.assertIn("Connect your iCloud or Outlook calendar in the sidebar's Calendar tab", text)
 
         # once the user has connected iCloud, it says so instead of telling them how
         calendar = type("Calendar", (), {"_connected": lambda self: {"calendar_url": "x"}})()
         self.manager.modules["calendar"] = calendar
         text = self.module._welcome_text()
         self.assertIn("Your iCloud calendar is connected", text)
-        self.assertNotIn("Settings > Calendar", text)
+        self.assertNotIn("Calendar tab", text)
 
         # with repeating jobs off, it only offers one-offs
         self.module._settings["allow_recurring_jobs"] = False
         text = self.module._welcome_text()
         self.assertIn("Tomorrow at 7:30, check my email", text)
         self.assertNotIn("Every", text)
+
+
+# ---- the sidebar's Jobs tab (/api/ext/scheduler/<path>) ---------------------------
+class SchedulerPanelTests(unittest.TestCase):
+    """the panel's routes go through the fork's engine for the logged-in user. An AI run is
+    open in chat c1, to show the panel never sends a job's results to an open chat"""
+
+    def setUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_sched_test_")
+        CONFIG.clear()
+        CONFIG["modules"] = {"settings": {"time": {"timezone": "Europe/London"}}}
+        self.clock = Clock(at("2026-12-03T14:00:00"))  # a Thursday
+        self.webui = FakeChannel("webui")
+        self.manager = types.SimpleNamespace(channels={"webui": self.webui})
+        self.engine = self.manager.scheduler = sched.Scheduler(self.manager, clock=self.clock)
+        self.module = sched_module.Scheduler()
+        self.module.manager = self.manager
+        self.module.channel = self.webui
+        core.current_user.set("alice")
+        execution = types.SimpleNamespace(active=True, channel=self.webui, chat_id="c1")
+        self._exec = core.current_execution.set(execution)
+
+    def tearDown(self):
+        core.current_execution.reset(self._exec)
+        core.current_user.set(None)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    def _create(self, **body):
+        return run(self.module._route_create(body=body))
+
+    def _update(self, job, **changes):
+        body = dict(job["form"], id=job["id"], title=job["title"], text=job["text"])
+        body.update(changes)
+        return run(self.module._route_update(body=body))
+
+    def test_one_off_at_a_date_and_time_gets_its_own_check_ins_chat(self):
+        view = self._create(kind="reminder", text=" Call the dentist ", mode="clock", date="2026-12-04",
+                            time="09:30")
+        self.assertEqual((view["kind"], view["title"], view["text"]),
+                         ("reminder", "Call the dentist", "Call the dentist"))
+        self.assertEqual(view["form"], {"mode": "clock", "recurring": False, "duration": "", "time": "09:30",
+                                        "date": "2026-12-04", "days": ""})
+        self.assertTrue(view["editable"])
+        (job,) = self.engine.jobs("alice")
+        self.assertIsNone(job["chat_id"])  # not c1
+        self.assertEqual(job["channel"], "webui")
+        self.assertEqual(job["next_run"], at("2026-12-04T09:30:00").isoformat())
+
+    def test_one_off_at_a_time_without_a_date_is_the_next_time_the_clock_shows_it(self):
+        view = self._create(kind="reminder", text="Stretch", mode="clock", time="09:00")
+        self.assertEqual(view["next_run"], at("2026-12-04T09:00:00").isoformat())
+        self.assertEqual(view["form"]["date"], "2026-12-04")
+
+    def test_one_off_in_a_while(self):
+        view = self._create(kind="task", text="Summarise the news", mode="relative", duration="1h 30m")
+        self.assertEqual(view["next_run"], at("2026-12-03T15:30:00").isoformat())
+        # a one-off edits as a date and time (the duration is gone once it's set)
+        self.assertEqual(view["form"], {"mode": "clock", "recurring": False, "duration": "", "time": "15:30",
+                                        "date": "2026-12-03", "days": ""})
+
+    def test_repeating_jobs(self):
+        daily = self._create(kind="task", title="Inbox", text="Check my inbox", mode="clock", time="07:30",
+                             days="weekdays", recurring=True)
+        self.assertEqual((daily["title"], daily["schedule"]), ("Inbox", "weekdays at 07:30"))
+        self.assertEqual(daily["form"], {"mode": "clock", "recurring": True, "duration": "", "time": "07:30",
+                                         "date": "", "days": "weekdays"})
+        some = self._create(kind="reminder", text="Bins", mode="clock", time="19:00", days="mon,thu",
+                            recurring=True)
+        self.assertEqual(some["form"]["days"], "mon,thu")
+        every = self._create(kind="reminder", text="Drink water", mode="relative", duration="2h 30m",
+                             recurring=True)
+        self.assertEqual((every["schedule"], every["form"]["duration"]), ("every 150 minutes", "2h 30m"))
+        self.assertEqual(every["form"]["mode"], "relative")
+        self.assertTrue(all(job["chat_id"] is None for job in self.engine.jobs("alice")))
+
+    def test_create_explains_what_is_wrong(self):
+        bad = [
+            {"kind": "reminder", "text": "  ", "mode": "relative", "duration": "1h"},
+            {"kind": "email", "text": "x", "mode": "relative", "duration": "1h"},
+            {"kind": "reminder", "text": "x", "mode": "relative", "duration": ""},
+            {"kind": "reminder", "text": "x", "mode": "clock", "time": ""},
+            {"kind": "reminder", "text": "x", "mode": "clock", "time": "25:00"},
+            {"kind": "reminder", "text": "x", "mode": "clock", "time": "09:00", "date": "2026-12-01"},
+            {"kind": "reminder", "text": "x", "mode": "clock", "time": "09:00", "date": "soon"},
+            {"kind": "reminder", "text": "x", "mode": "clock", "time": "09:00", "days": "someday",
+             "recurring": True},
+            {"kind": "reminder", "text": "x", "mode": "sometime"},
+        ]
+        for body in bad:
+            reply = self._create(**body)
+            self.assertTrue(_failed(reply), body)
+            self.assertIsInstance(reply["content"], str)
+        self.assertEqual(self.engine.jobs("alice"), [])
+
+    def test_create_respects_the_admin_settings(self):
+        self.module._settings["allow_recurring_jobs"] = False
+        reply = self._create(kind="reminder", text="x", mode="relative", duration="1h", recurring=True)
+        self.assertIn("turned off", reply["content"])
+        self.module._settings["max_jobs_per_user"] = 1
+        self.assertFalse(_failed(self._create(kind="reminder", text="x", mode="relative", duration="1h")))
+        self.assertIn("most allowed", self._create(kind="reminder", text="y", mode="relative",
+                                                   duration="1h")["content"])
+
+    def test_list_is_the_users_own_jobs_with_calendar_reminders_not_editable(self):
+        self._create(kind="reminder", text="Mine", mode="relative", duration="1h")
+        self.engine.add("alice", "handler", "", {"type": "once", "at": at("2026-12-05T10:00:00").isoformat()},
+                        title="Calendar: Dentist", handler="calendar")
+        listed = run(self.module._route_list())
+        self.assertEqual([(j["title"], j["editable"]) for j in listed], [("Mine", True), ("Calendar: Dentist",
+                                                                                          False)])
+        core.current_user.set("bob")
+        self.assertEqual(run(self.module._route_list()), [])
+
+    def test_editing_the_text_keeps_the_schedule(self):
+        every = self._create(kind="reminder", text="Drink water", mode="relative", duration="1h", recurring=True)
+        before = self.engine.get("alice", every["id"])
+        self.clock.advance(minutes=20)
+        view = self._update(every, text="Drink a glass of water", title="Water")
+        after = self.engine.get("alice", every["id"])
+        self.assertEqual((view["text"], view["title"]), ("Drink a glass of water", "Water"))
+        # an "every hour" job made again from the form would restart its hour from now
+        self.assertEqual((after["when"], after["next_run"]), (before["when"], before["next_run"]))
+
+    def test_an_empty_title_falls_back_to_the_text(self):
+        job = self._create(kind="reminder", text="Call Sam", mode="relative", duration="1h")
+        self.assertEqual(self._update(job, title=" ", text="Call Sam back")["title"], "Call Sam back")
+
+    def test_editing_the_time(self):
+        job = self._create(kind="reminder", text="Call Sam", mode="clock", date="2026-12-04", time="09:30")
+        view = self._update(job, time="11:00", date="2026-12-05")
+        self.assertEqual(view["next_run"], at("2026-12-05T11:00:00").isoformat())
+        daily = self._create(kind="task", text="News", mode="clock", time="07:30", recurring=True)
+        view = self._update(daily, days="weekends")
+        self.assertEqual(view["schedule"], "weekends at 07:30")
+        self.assertEqual(view["next_run"], at("2026-12-05T07:30:00").isoformat())
+
+    def test_a_one_off_made_repeating_moves_to_its_own_check_ins_chat(self):
+        # asked for in chat c1 through the AI's tool: the one-off answers there
+        run(self.module.add_job("Water the plants", kind="reminder", at_time="18:00"))
+        (job,) = run(self.module._route_list())
+        self.assertEqual(job["chat_id"], "c1")
+        view = self._update(job, recurring=True, days="")
+        self.assertEqual(view["schedule"], "every day at 18:00")
+        self.assertIsNone(view["chat_id"])
+
+        # and back: the repeating job's own chat stays its chat
+        self.engine.set_chat("alice", job["id"], "checkins-chat")
+        (job,) = run(self.module._route_list())
+        view = self._update(job, recurring=False, date="2026-12-04")
+        self.assertEqual(view["chat_id"], "checkins-chat")
+
+    def test_repeating_is_refused_when_turned_off_unless_the_job_already_repeats(self):
+        once = self._create(kind="reminder", text="Once", mode="relative", duration="1h")
+        again = self._create(kind="reminder", text="Again", mode="relative", duration="1h", recurring=True)
+        self.module._settings["allow_recurring_jobs"] = False
+        self.assertIn("turned off", self._update(once, recurring=True, mode="clock", time="09:00")["content"])
+        self.assertFalse(_failed(self._update(again, text="Again and again")))
+
+    def test_an_unchanged_one_off_whose_time_passed_while_paused_can_still_be_renamed(self):
+        job = self._create(kind="reminder", text="Call Sam", mode="clock", date="2026-12-03", time="15:00")
+        run(self.module._route_pause(body={"id": job["id"], "paused": True}))
+        self.clock.advance(hours=3)
+        self.assertFalse(_failed(self._update(job, title="Sam")))
+
+    def test_update_refuses_calendar_reminders_and_other_peoples_jobs(self):
+        handler = self.engine.add("alice", "handler", "", {"type": "once",
+                                                           "at": at("2026-12-05T10:00:00").isoformat()},
+                                  title="Calendar: Dentist", handler="calendar")
+        (view,) = run(self.module._route_list())
+        reply = self._update(view, text="changed", mode="clock", time="10:00", date="2026-12-05")
+        self.assertIn("Calendar", reply["content"])
+        self.assertEqual(self.engine.get("alice", handler["id"])["text"], "")
+
+        mine = self._create(kind="reminder", text="Mine", mode="relative", duration="1h")
+        core.current_user.set("bob")
+        self.assertTrue(_failed(self._update(mine, text="Bob's now")))
+        self.assertTrue(_failed(run(self.module._route_update(body={"text": "x"}))))
+        core.current_user.set("alice")
+        self.assertEqual(self.engine.get("alice", mine["id"])["text"], "Mine")
+
+    def test_pause_resume_run_and_delete(self):
+        async def go():
+            job = await self.module._route_create(body={"kind": "reminder", "text": "Stretch", "mode": "relative",
+                                                        "duration": "1h", "recurring": True})
+            paused = await self.module._route_pause(body={"id": job["id"], "paused": True})
+            self.assertTrue(paused["paused"])
+            self.assertFalse((await self.module._route_pause(body={"id": job["id"], "paused": False}))["paused"])
+            self.assertFalse(_failed(await self.module._route_run(body={"id": job["id"]})))
+            while self.engine._tasks:
+                await asyncio.gather(*list(self.engine._tasks))
+            self.assertEqual(self.webui.messages, [("alice", "Stretch", "Reminder: Stretch")])
+
+            core.current_user.set("bob")
+            for route in (self.module._route_pause, self.module._route_run, self.module._route_delete):
+                self.assertTrue(_failed(await route(body={"id": job["id"]})), route.__name__)
+            core.current_user.set("alice")
+            self.assertFalse(_failed(await self.module._route_delete(body={"id": job["id"]})))
+            self.assertEqual(self.engine.jobs("alice"), [])
+            self.assertTrue(_failed(await self.module._route_delete(body={"id": job["id"]})))
+        run(go())
+
+    def test_calendar_reminders_can_be_paused_and_deleted(self):
+        handler = self.engine.add("alice", "handler", "", {"type": "once",
+                                                           "at": at("2026-12-05T10:00:00").isoformat()},
+                                  title="Calendar: Dentist", handler="calendar")
+        self.assertTrue(run(self.module._route_pause(body={"id": handler["id"], "paused": True}))["paused"])
+        self.assertFalse(_failed(run(self.module._route_delete(body={"id": handler["id"]}))))
+
+    def test_routes_are_open_to_every_user_and_not_tools(self):
+        expected = {"_route_list": ("list", "GET"), "_route_create": ("create", "POST"),
+                    "_route_update": ("update", "POST"), "_route_delete": ("delete", "POST"),
+                    "_route_pause": ("pause", "POST"), "_route_run": ("run", "POST")}
+        for name, (path, method) in expected.items():
+            fn = getattr(sched_module.Scheduler, name)
+            self.assertEqual(fn._ui_route, {"path": path, "method": method, "admin_only": False})
+            self.assertFalse(getattr(fn, "_is_tool", False))
 
 
 # ---- calendar reminders ---------------------------------------------------------
@@ -902,7 +1119,7 @@ class CalendarICloudTests(unittest.TestCase):
     def test_without_a_connected_calendar_the_ai_is_told_to_use_a_scheduled_reminder(self):
         reply = run(self.calendar.add_reminder("Renew passport", date="2026-12-05"))
         self.assertEqual(reply["status"], "error")
-        self.assertIn("Settings > Calendar", reply["content"])
+        self.assertIn("Calendar tab", reply["content"])
         self.assertIn("scheduled reminder", reply["content"])
         self.assertEqual(self.icloud.requests, [])
         self.assertIsNone(run(self.calendar.on_system_prompt()))
@@ -1131,7 +1348,7 @@ class CalendarOutlookTests(unittest.TestCase):
         self.assertIn("calendar_add_reminder", run(self.calendar.on_system_prompt()) or "")
 
         # removed in Settings > Email (or the mail module is off): the AI isn't sent to it,
-        # and Settings > Calendar says why
+        # and the Calendar tab says why
         self.mail.accounts.clear()
         self.assertIsNone(self.calendar._connected())
         self.assertNotIn("calendar_add_reminder", run(self.calendar.on_system_prompt()) or "")
@@ -1166,6 +1383,167 @@ class CalendarOutlookTests(unittest.TestCase):
         self._ok(run(self.calendar.add_reminder("Call Sam", date="2026-12-03", time="15:00")))
         self._ok(run(self.calendar.add_reminder("Call Sam")))
         self.assertEqual(self.calendar.events[-1]["date"], "2026-12-04T00:00:00")
+
+
+def _failed(reply):
+    return isinstance(reply, dict) and reply.get("status") == "error"
+
+
+class CalendarPanelLocalTests(unittest.TestCase):
+    """the sidebar Calendar tab's routes (/api/ext/calendar/<path>) without a connected
+    calendar: local events whose reminder is a one-off job. The fixture has an AI run open in
+    chat c1, so the tests also show the panel never sends a reminder to an open chat"""
+    setUp = CalendarReminderTests.setUp
+    tearDown = CalendarReminderTests.tearDown
+    _calendar = CalendarReminderTests._calendar
+    _jobs = CalendarReminderTests._jobs
+
+    def test_create_makes_a_local_event_reminding_in_its_own_check_ins_chat(self):
+        view = run(self.calendar._route_create(body={"title": " Dentist ", "date": "2026-12-03", "time": "15:00"}))
+        self.assertEqual({k: view[k] for k in ("title", "date", "all_day", "notify", "provider")},
+                         {"title": "Dentist", "date": "2026-12-03T15:00:00", "all_day": False, "notify": True,
+                          "provider": None})
+        (job,) = self._jobs()
+        self.assertIsNone(job["chat_id"])  # not c1: the job makes its own Check-ins chat when it runs
+        self.assertEqual(job["next_run"], at("2026-12-03T19:30:00").isoformat())  # the owner's timezone
+
+        view = run(self.calendar._route_create(body={"title": "Quiet", "date": "2026-12-04", "time": "10:00",
+                                                     "notify": False}))
+        self.assertFalse(view["notify"])
+        self.assertEqual(len(self._jobs()), 1)
+
+    def test_create_needs_a_title_a_date_and_without_a_calendar_a_time(self):
+        for body in ({"date": "2026-12-03", "time": "15:00"}, {"title": "x", "time": "15:00"},
+                     {"title": "x", "date": "2026-12-03"}, {"title": "x", "date": "03/12/2026", "time": "15:00"},
+                     {"title": "x", "date": "2026-12-03", "time": "25:00"}):
+            self.assertTrue(_failed(run(self.calendar._route_create(body=body))), body)
+        self.assertEqual(self.calendar.events, [])
+
+    def test_upcoming_is_today_and_the_days_ahead_in_the_users_timezone(self):
+        for title, date in (("later", "2026-12-16T09:00:00"), ("too far", "2026-12-20T09:00:00"),
+                            ("yesterday", "2026-12-02T09:00:00"), ("this morning", "2026-12-03T07:00:00")):
+            self.calendar.events.append({"id": title, "title": title, "date": date})
+        # 03:00 utc on the 4th is still the 3rd (22:00) in new york
+        self.clock.now = at("2026-12-04T03:00:00")
+        found = run(self.calendar._route_upcoming(query={"days": "14"}))
+        self.assertEqual([e["title"] for e in found], ["this morning", "later"])
+
+    def test_update_moves_the_reminder_and_can_turn_it_off(self):
+        view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
+        up = run(self.calendar._route_update(body={"id": view["id"], "title": "Dentist (moved)", "date": "2026-12-04",
+                                                   "time": "00:00", "notify": True}))
+        self.assertEqual((up["title"], up["date"], up["notify"]), ("Dentist (moved)", "2026-12-04T00:00:00", True))
+        (job,) = self._jobs()  # moved, not added
+        self.assertEqual(job["next_run"], at("2026-12-04T04:30:00").isoformat())
+        self.assertIsNone(job["chat_id"])
+
+        off = run(self.calendar._route_update(body={"id": view["id"], "date": "2026-12-04", "time": "09:00",
+                                                    "notify": False}))
+        self.assertFalse(off["notify"])
+        self.assertEqual(self._jobs(), [])
+        self.assertEqual(off["title"], "Dentist (moved)")  # an empty title keeps the old one
+
+    def test_update_keeps_the_chat_an_ai_made_reminder_goes_to(self):
+        run(self.calendar.add_event("Dentist", 2026, 12, 3, 15, 0))
+        event_id = self.calendar.events[0]["id"]
+        run(self.calendar._route_update(body={"id": event_id, "date": "2026-12-03", "time": "16:00"}))
+        (job,) = self._jobs()
+        self.assertEqual(job["chat_id"], "c1")
+
+    def test_update_needs_a_time_and_an_existing_event(self):
+        view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
+        self.assertTrue(_failed(run(self.calendar._route_update(body={"id": view["id"], "date": "2026-12-04"}))))
+        self.assertTrue(_failed(run(self.calendar._route_update(body={"id": "nope", "date": "2026-12-04",
+                                                                      "time": "10:00"}))))
+        self.assertEqual(self.calendar.events[0]["date"], "2026-12-03T15:00:00")
+
+    def test_delete_removes_the_event_and_its_reminder(self):
+        view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
+        self.assertEqual(run(self.calendar._route_delete(body={"id": view["id"]}))["status"], "success")
+        self.assertEqual((self.calendar.events, self._jobs()), ([], []))
+        self.assertTrue(_failed(run(self.calendar._route_delete(body={}))))
+
+    def test_the_bell_shows_only_while_the_reminder_job_exists(self):
+        view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
+        self.manager.scheduler.remove("alice", self._jobs()[0]["id"])  # deleted in the jobs list
+        (listed,) = run(self.calendar._route_upcoming(query={}))
+        self.assertEqual(listed["id"], view["id"])
+        self.assertFalse(listed["notify"])
+
+    def test_events_are_per_user(self):
+        run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
+        alices = self.calendar.events[0]["id"]
+        core.current_user.set("bob")
+        self.assertEqual(run(self.calendar._route_upcoming(query={})), [])
+        self.assertTrue(_failed(run(self.calendar._route_delete(body={"id": alices}))))
+        core.current_user.set("alice")
+        self.assertEqual(len(run(self.calendar._route_upcoming(query={}))), 1)
+
+    def test_routes_are_for_every_user_and_not_tools(self):
+        for name in ("upcoming", "create", "update", "delete", "account", "account_icloud", "account_outlook",
+                     "account_calendar", "account_test", "account_disconnect"):
+            method = getattr(calendar_module.Calendar, "_route_" + name)
+            self.assertFalse(method._ui_route["admin_only"], name)
+            self.assertFalse(getattr(method, "_is_tool", False), name)
+        self.assertFalse(hasattr(calendar_module.Calendar, "_route_channels"))  # no "notify via" choice
+
+
+class CalendarPanelICloudTests(unittest.TestCase):
+    """with iCloud connected, the Calendar tab's events go there (as the AI's reminders do)"""
+    setUp = CalendarICloudTests.setUp
+    tearDown = CalendarICloudTests.tearDown
+    _connect = CalendarICloudTests._connect
+
+    def test_create_goes_to_icloud_with_no_server_reminder(self):
+        self._connect()
+        view = run(self.calendar._route_create(body={"title": "Renew passport", "date": "2026-12-05", "time": ""}))
+        self.assertEqual(view["status"], "success", view)
+        (event,) = self.calendar.events
+        self.assertTrue(event["all_day"])
+        self.assertEqual(event["remote"]["provider"], "icloud")
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+        (listed,) = run(self.calendar._route_upcoming(query={}))
+        self.assertEqual((listed["all_day"], listed["notify"], listed["provider"]), (True, False, "iCloud"))
+
+    def test_an_all_day_reminder_stays_all_day_until_given_a_time(self):
+        self._connect()
+        run(self.calendar._route_create(body={"title": "Renew passport", "date": "2026-12-05"}))
+        event_id = self.calendar.events[0]["id"]
+        up = run(self.calendar._route_update(body={"id": event_id, "title": "Renew passport!", "date": "2026-12-06",
+                                                   "time": "", "notify": True}))
+        self.assertEqual((up["all_day"], up["date"], up["title"], up["notify"]),
+                         (True, "2026-12-06T00:00:00", "Renew passport!", False))
+        ics = list(self.icloud.events.values())[0]
+        self.assertIn("DTSTART;VALUE=DATE:20261206", ics)
+        self.assertIn("Renew passport!", ics)
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])  # notify is ignored for iCloud events
+
+        timed = run(self.calendar._route_update(body={"id": event_id, "date": "2026-12-06", "time": "15:00"}))
+        self.assertFalse(timed["all_day"])
+        # a timed one can't go back to all-day by clearing the time
+        self.assertTrue(_failed(run(self.calendar._route_update(body={"id": event_id, "date": "2026-12-06",
+                                                                      "time": ""}))))
+
+    def test_delete_removes_the_icloud_copy(self):
+        self._connect()
+        run(self.calendar._route_create(body={"title": "Renew passport", "date": "2026-12-05", "time": "15:00"}))
+        self.assertEqual(len(self.icloud.events), 1)
+        run(self.calendar._route_delete(body={"id": self.calendar.events[0]["id"]}))
+        self.assertEqual((self.icloud.events, self.calendar.events), ({}, []))
+
+    def test_account_routes_never_return_the_password(self):
+        view = run(self.calendar._route_account_icloud(body={"username": "alice@icloud.com",
+                                                             "password": "abcd-efgh-ijkl-mnop"}))
+        self.assertEqual(view["account"]["calendar_name"], "Home")
+        for reply in (view, run(self.calendar._route_account(query={})),
+                      run(self.calendar._route_account_calendar(body={"id": view["account"]["calendars"][1]["id"]})),
+                      run(self.calendar._route_account_test(body={}))):
+            self.assertNotIn("abcd-efgh", json.dumps(reply))
+            self.assertNotIn("password", json.dumps(reply))
+        self.assertEqual(run(self.calendar._route_account(query={}))["account"]["calendar_name"], "Work")
+        self.assertIsNone(run(self.calendar._route_account_disconnect(body={}))["account"])
+        with self.assertRaises(calendar_module.CalendarError):
+            run(self.calendar._route_account_icloud(body={"username": "not an email", "password": "x"}))
 
 
 if __name__ == "__main__":

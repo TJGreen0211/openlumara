@@ -1,0 +1,76 @@
+{# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
+   scheduler sidebar tab: all scheduled jobs with edit/delete and a
+   create modal. logic lives in assets/js/scheduler.js (SCHEDULER_PANEL). #}
+{# fork: the user's own reminders and tasks (core/scheduler.py). Each card names its kind,
+   with pause / run now / open chat (from Settings > Schedule, which this replaces); calendar
+   reminders can't be edited here. The Check-ins welcome switch is at the bottom. #}
+<div class="sched-panel" x-data="schedulerPanelComponent()" x-intersect.enter="refresh()">
+
+    <div class="sched-header">
+        <span class="sched-title">Jobs</span>
+        <div class="sched-header-actions">
+            <button type="button" class="sched-icon-btn" title="Add job" @click="openCreate()">
+                {% include 'svg/add.svg' %}
+            </button>
+            <button type="button" class="sched-icon-btn" title="Refresh" @click="refresh(true)">
+                {% include 'svg/reload.svg' %}
+            </button>
+        </div>
+    </div>
+
+    <div class="sched-list">
+        <template x-if="loading">
+            <div class="sched-empty">loading jobs..</div>
+        </template>
+
+        <template x-if="!loading && jobs.length === 0">
+            <div class="sched-empty">
+                no scheduled jobs
+                <span class="sched-hint">add one with +, or ask in any chat: "remind me to call Sam at 3pm"</span>
+            </div>
+        </template>
+
+        <template x-for="job in jobs" :key="job.id">
+            <article class="sched-card" :class="{ paused: job.paused }">
+                <div class="sched-card-top">
+                    <span class="sched-when" x-text="job.schedule"></span>
+                    <span class="sched-channel" x-text="kindLabel(job)"></span>
+                    <div class="sched-actions">
+                        <button type="button" class="sched-action icon" title="Edit job" aria-label="Edit job"
+                                x-show="job.editable" @click="openEdit(job)">
+                            {% include 'svg/pencil.svg' %}
+                        </button>
+                        <button type="button" class="sched-action icon danger" title="Delete job" aria-label="Delete job" @click="remove(job)">
+                            {% include 'svg/trash.svg' %}
+                        </button>
+                    </div>
+                </div>
+                <p class="sched-action-text" x-text="job.title"></p>
+                <p class="sched-detail" x-show="job.text && job.text !== job.title" x-text="job.text"></p>
+                <div class="sched-next" x-show="status(job)" x-text="status(job)"></div>
+                <div class="sched-error" x-show="lastError(job)" x-text="lastError(job)"></div>
+                <div class="sched-buttons">
+                    <button type="button" class="sched-link" :disabled="!!busy[job.id]" @click="runNow(job)">run now</button>
+                    <button type="button" class="sched-link" :disabled="!!busy[job.id]"
+                            @click="setPaused(job, !job.paused)" x-text="job.paused ? 'resume' : 'pause'"></button>
+                    <button type="button" class="sched-link" x-show="job.chat_id" @click="openChat(job)">open chat</button>
+                </div>
+            </article>
+        </template>
+    </div>
+
+    <div class="sched-footer" x-show="error" x-text="error"></div>
+
+    {# fork: the Check-ins welcome chat (core: $store.schedule) #}
+    <div class="sched-welcome" x-show="$store.schedule.welcome.available">
+        <label class="sched-check-row">
+            <input type="checkbox" :checked="$store.schedule.welcome.enabled" :disabled="$store.schedule.welcomeSaving"
+                   @change="$store.schedule.setWelcome($event.target.checked)">
+            <span>welcome chat in Check-ins</span>
+        </label>
+        <button type="button" class="sched-link" x-show="$store.schedule.welcome.chat_id"
+                @click="$store.schedule.openWelcome()">open</button>
+    </div>
+    <div class="sched-footer" x-show="$store.schedule.welcome.available && $store.schedule.error"
+         x-text="$store.schedule.error"></div>
+</div>

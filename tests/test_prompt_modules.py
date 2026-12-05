@@ -22,6 +22,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # modules import channels.webui.api for their WebUI routes
 
 # ---------------------------------------------------------------------------
 # fake core
@@ -392,7 +393,7 @@ class DocsTest(unittest.TestCase):
         prompt = run(docs_mod.Docs().on_system_prompt())
         self.assertIn("docs_list", prompt)
         self.assertIn("docs_read", prompt)
-        self.assertIn("openlumara_docs", prompt)
+        self.assertIn(": docs", prompt)
         self.assertIn("OpenLumara itself", prompt)
         self.assertIn('tools_load("docs")', prompt)
 
@@ -400,7 +401,7 @@ class DocsTest(unittest.TestCase):
         _state["dynamic_tool_loading"] = False
         self.assertNotIn("tools_load", run(docs_mod.Docs().on_system_prompt()))
 
-    def test_custom_folders_without_openlumara_docs(self):
+    def test_custom_folders_without_the_openlumara_docs(self):
         prompt = run(docs_mod.Docs(config={"folders": ["~/notes/recipes"]}).on_system_prompt())
         self.assertIn(": recipes", prompt)
         self.assertNotIn("OpenLumara itself", prompt)

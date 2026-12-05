@@ -35,6 +35,30 @@ def strip_retired_keys(config_dict):
             for key in keys:
                 section_dict.pop(key, None)
 
+# module setting values whose default was renamed: (section, module, key, old, new).
+# sync_config only adds missing keys, so the old value would otherwise stay in config.yml
+RENAMED_SETTING_VALUES = [
+    # upstream replaced the openlumara_docs/ folder with docs/ (UPSTREAM_PARITY.md)
+    ("modules", "docs", "folders", "openlumara_docs", "docs"),
+]
+
+def rename_setting_values(config_dict):
+    """replace renamed setting values in a global config dict in place"""
+    if not isinstance(config_dict, dict):
+        return
+    for section, name, key, old, new in RENAMED_SETTING_VALUES:
+        section_dict = config_dict.get(section)
+        all_settings = section_dict.get("settings") if isinstance(section_dict, dict) else None
+        settings = all_settings.get(name) if isinstance(all_settings, dict) else None
+        if not isinstance(settings, dict):
+            continue
+        value = settings.get(key)
+        if isinstance(value, list):
+            renamed = [new if isinstance(v, str) and v.rstrip("/\\") == old else v for v in value]
+            settings[key] = core.remove_duplicates(renamed)
+        elif isinstance(value, str) and value.rstrip("/\\") == old:
+            settings[key] = new
+
 core_settings_schema = {
     "core": {
         "data_folder": {
@@ -915,6 +939,7 @@ def load(file_path=None):
     else:
         target = sync_config(raw_config, schema)
         strip_retired_keys(target)
+        rename_setting_values(target)
 
     # Sync settings and reconcile lists
     for item in registry:

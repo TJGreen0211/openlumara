@@ -1,4 +1,5 @@
 import core
+import channels.webui.api as webui
 import asyncio
 import datetime
 import os
@@ -14,7 +15,7 @@ REMINDER_HANDLER = "calendar"
 
 # ---------------------------------------------------------------------------
 # iCloud calendar (CalDAV). each user connects their own Apple ID with an app-specific
-# password in Settings > Calendar; reminders the AI makes go there as events with an
+# password in the sidebar's Calendar tab; reminders the AI makes go there as events with an
 # alert, so the user's phone does the reminding
 # ---------------------------------------------------------------------------
 ICLOUD_CALDAV = "https://caldav.icloud.com/"
@@ -232,7 +233,7 @@ class CalDavClient:
 
 class Calendar(core.module.Module):
     """Lets your AI manage a calendar for you. Each user can also connect their own iCloud or Outlook calendar in \
-Settings > Calendar: then when they ask to be reminded of something, the AI puts it in their calendar with an \
+the sidebar's Calendar tab: then when they ask to be reminded of something, the AI puts it in their calendar with an \
 alert, so their phone or Outlook reminds them."""
     category = "life"
 
@@ -279,7 +280,7 @@ alert, so their phone or Outlook reminds them."""
         self._caldav_send = None
 
         # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
-        # survive restarts and show up in Settings > Schedule. events from before that
+        # survive restarts and show up in the Jobs tab. events from before that
         # get one now, across all owners
         self.manager.scheduler.register(REMINDER_HANDLER, self._reminder_due)
         for owner in self._list_owners():
@@ -291,7 +292,7 @@ alert, so their phone or Outlook reminds them."""
                 job_id = event.get("reminder_job")
                 if job_id:
                     if self.manager.scheduler.get(owner, job_id) is None:
-                        # the user deleted the reminder in Settings > Schedule: keep it off
+                        # the user deleted the reminder in the Jobs tab: keep it off
                         event["notify"] = False
                         event.pop("reminder_job", None)
                         changed = True
@@ -349,7 +350,7 @@ alert, so their phone or Outlook reminds them."""
 
     def _forget_outlook_account(self, account_id: str):
         """the mail module removed this Outlook account: a calendar connected through it is gone
-        too, so Settings > Calendar offers to connect one again"""
+        too, so the Calendar tab offers to connect one again"""
         store = self._account_store
         if (store.get(OUTLOOK) or {}).get("account") == (account_id or "").strip().lower():
             store.pop(OUTLOOK, None)
@@ -644,7 +645,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
                     f"The user's Outlook calendar can't take reminders right now: {self._outlook_problem(outlook)} "
                     "Use a scheduled reminder instead, and tell them how to fix the calendar.", success=False)
             return self.result(
-                "The user hasn't connected a calendar (they can in Settings > Calendar), so this can't go in "
+                "The user hasn't connected a calendar (they can in the sidebar's Calendar tab), so this can't go in "
                 "their calendar. Use a scheduled reminder instead.", success=False)
 
         owner = core.current_user.get()
@@ -708,37 +709,43 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
     @core.module.tool
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
+        # the reminder comes back to the chat the event was made in
+        _, chat_id = core.scheduler.asked_from(self.channel) if should_notify else (None, None)
+        event = self._new_event(title, datetime.datetime(year=year, month=month, day=day, hour=hour, minute=minute),
+                                should_notify, notify_channel, chat_id)
+        return self.result(f"appointment added with ID {event['id']}")
+
+    def _new_event(self, title: str, when: datetime.datetime, should_notify: bool, notify_channel, chat_id):
+        """a local event (with a server reminder if should_notify). chat_id: where the reminder
+        goes, None for its own Check-ins chat"""
         event = {
             "id": str(ulid.ULID()),
             # record the owner so notifications restore the right context
             # (None = global calendar, used by non-webui channels)
             "user": core.current_user.get(),
             "title": title,
-            "date": datetime.datetime.isoformat(
-                datetime.datetime(
-                    year=year,
-                    month=month,
-                    day=day,
-                    hour=hour,
-                    minute=minute
-                )
-            ),
+            "date": datetime.datetime.isoformat(when),
             "notify": should_notify,
             "notify_channel": notify_channel or self.config.get("notification_channel")
         }
 
         if should_notify:
-            # the reminder comes back to the chat the event was made in
-            _, chat_id = core.scheduler.asked_from(self.channel)
             self._arm_reminder(event, event["user"], chat_id=chat_id)
 
         self.events.append(event)
         self.events.save()
-
-        return self.result(f"appointment added with ID {event['id']}")
+        return event
 
     @core.module.tool
     async def edit_event(self, id: str, title: str = None, year: int = None, month: int = None, day: int = None, hour: int = None, minute: int = None, should_notify: bool = None, notify_channel: str = None):
+        # a new reminder goes to the chat the AI was asked in
+        _, asked_in = core.scheduler.asked_from(self.channel)
+        return await self._edit_event(id, title, year, month, day, hour, minute, should_notify, notify_channel,
+                                      reminder_chat=asked_in)
+
+    async def _edit_event(self, id, title, year, month, day, hour, minute, should_notify, notify_channel,
+                          reminder_chat=None):
+        """reminder_chat: where a reminder that had no chat yet goes (None: its own Check-ins chat)"""
         index = await self._get_event_by_id(id)
         if index < 0:
             return self.result("Error: Event with that ID does not exist", success=False)
@@ -774,7 +781,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
                     account = self._icloud_account()
                     if not account:
                         return self.result("The user's iCloud calendar isn't connected any more, so this reminder "
-                                           "can't be changed. They can reconnect it in Settings > Calendar.",
+                                           "can't be changed. They can reconnect it in the sidebar's Calendar tab.",
                                            success=False)
                     await asyncio.to_thread(self._client(account).put_event, remote["url"],
                                             self._remote_ics(changed, owner))
@@ -795,8 +802,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
         # re-time the reminder (or drop it), keeping the chat it goes to
         old_job = self.manager.scheduler.get(owner, event.get("reminder_job") or "")
-        _, asked_in = core.scheduler.asked_from(self.channel)
-        chat_id = (old_job or {}).get("chat_id") or asked_in
+        chat_id = (old_job or {}).get("chat_id") or reminder_chat
         if event.get("notify"):
             self._arm_reminder(event, owner, chat_id=chat_id)
         else:
@@ -907,7 +913,8 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
         return self.result("\n".join(self._event_line(event) for event in matches))
 
-    # -- WebUI panel (settings > calendar); always the logged-in user's own account --
+    # -- the connected calendar (the Calendar tab's account modal, through the routes at the end);
+    # always the logged-in user's own account --
     def _panel_entry(self):
         """(key, stored entry) of the user's connected calendar, or (None, None)"""
         store = self._account_store
@@ -1053,3 +1060,145 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         if changed:
             store.save()
         return self._panel_view()
+
+    # ------------------
+    # webui sidebar panel (upstream's modules/calendar/webui/, /api/ext/calendar/<path>):
+    # upstream's route names and fields, written against this fork's calendar. events are
+    # the logged-in user's; new events go to the connected iCloud/Outlook calendar
+    # (add_reminder) when there is one, else they're local events whose reminder arrives
+    # in its own Check-ins chat; edits go through _edit_event (moves the reminder job,
+    # changes the remote copy). upstream's "notify via" channels are not offered: a WebUI
+    # user's reminders always come to the WebUI
+    # ------------------
+    def _ui_event(self, event: dict, owner) -> dict:
+        remote = event.get("remote")
+        job_id = event.get("reminder_job")
+        reminding = bool(event.get("notify") and not remote and job_id
+                         and self.manager.scheduler.get(owner, job_id))
+        return {
+            "id": event["id"],
+            "title": event.get("title", ""),
+            "date": event["date"],
+            "all_day": bool(event.get("all_day")),
+            "notify": reminding,
+            "provider": provider_name(remote.get("provider")) if remote else None,
+        }
+
+    def _ui_now(self, owner) -> datetime.datetime:
+        """now on the owner's wall clock (event dates are naive local times)"""
+        return core.scheduler.utcnow().astimezone(core.scheduler.user_timezone(owner)).replace(tzinfo=None)
+
+    def _ui_day_and_time(self, body: dict):
+        """-> (date, time or None) from the panel's form. raises CalendarError"""
+        date = str(body.get("date") or "").strip()
+        if not date:
+            raise CalendarError("a date is required")
+        # _reminder_when checks the formats; `now` only matters without a date
+        return self._reminder_when(date, str(body.get("time") or ""), self._ui_now(core.current_user.get()))
+
+    @webui.route("upcoming")
+    async def _route_upcoming(self, body=None, query=None):
+        """the user's events from the start of today (their timezone) to `days` ahead"""
+        owner = core.current_user.get()
+        try:
+            days = max(1, min(int((query or {}).get("days", 14) or 14), 366))
+        except (TypeError, ValueError):
+            days = 14
+        now = self._ui_now(owner)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = now + datetime.timedelta(days=days)
+        found = []
+        for event in self.events:
+            try:
+                when = datetime.datetime.fromisoformat(event["date"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if when.tzinfo is not None:
+                when = when.astimezone(core.scheduler.user_timezone(owner)).replace(tzinfo=None)
+            if start <= when <= end:
+                found.append(self._ui_event(event, owner))
+        return sorted(found, key=lambda e: e["date"])
+
+    @webui.route("create", method="POST")
+    async def _route_create(self, body=None, query=None):
+        body = body or {}
+        title = str(body.get("title") or "").strip()
+        if not title:
+            return self.result("a title is required", success=False)
+        try:
+            day, at = self._ui_day_and_time(body)
+        except CalendarError as e:
+            return self.result(str(e), success=False)
+
+        if self._connected():
+            # as the AI does: into their own calendar, which alerts them
+            return await self.add_reminder(title, day.isoformat(), f"{at:%H:%M}" if at else "")
+        outlook = self._outlook_entry()
+        if outlook:
+            return self.result(f"Your Outlook calendar can't take events right now: {self._outlook_problem(outlook)}",
+                               success=False)
+        if at is None:
+            return self.result("a time is required (connect a calendar for all-day reminders)", success=False)
+        event = self._new_event(title, datetime.datetime.combine(day, at), bool(body.get("notify", True)), None,
+                                chat_id=None)
+        return self._ui_event(event, core.current_user.get())
+
+    @webui.route("update", method="POST")
+    async def _route_update(self, body=None, query=None):
+        body = body or {}
+        event_id = str(body.get("id") or "")
+        index = await self._get_event_by_id(event_id)
+        if index < 0:
+            return self.result("that event doesn't exist any more", success=False)
+        event = self.events[index]
+        try:
+            day, at = self._ui_day_and_time(body)
+        except CalendarError as e:
+            return self.result(str(e), success=False)
+
+        remote = event.get("remote")
+        if at is None and not (remote and event.get("all_day")):
+            return self.result("a time is required", success=False)
+        # an all-day reminder in their calendar stays all-day while no time is given
+        hour, minute = (at.hour, at.minute) if at else (None, None)
+        should_notify = None if remote or "notify" not in body else bool(body.get("notify"))
+        result = await self._edit_event(event_id, str(body.get("title") or "").strip() or None,
+                                        day.year, day.month, day.day, hour, minute, should_notify, None,
+                                        reminder_chat=None)
+        if result.get("status") == "error":
+            return result
+        return self._ui_event(self.events[await self._get_event_by_id(event_id)], core.current_user.get())
+
+    @webui.route("delete", method="POST")
+    async def _route_delete(self, body=None, query=None):
+        event_id = str((body or {}).get("id") or "")
+        if not event_id:
+            return self.result("no event id given", success=False)
+        return await self.delete_event(event_id)
+
+    # fork: the connected calendar (what Settings > Calendar did). the password goes in,
+    # never back out (_panel_view)
+    @webui.route("account")
+    async def _route_account(self, body=None, query=None):
+        return self._panel_view()
+
+    @webui.route("account/icloud", method="POST")
+    async def _route_account_icloud(self, body=None, query=None):
+        body = body or {}
+        return await self._panel_connect(str(body.get("username") or ""), str(body.get("password") or ""))
+
+    @webui.route("account/outlook", method="POST")
+    async def _route_account_outlook(self, body=None, query=None):
+        return await self._panel_connect_outlook(str((body or {}).get("account_id") or ""))
+
+    @webui.route("account/calendar", method="POST")
+    async def _route_account_calendar(self, body=None, query=None):
+        return await self._panel_choose_calendar(str((body or {}).get("id") or ""))
+
+    @webui.route("account/test", method="POST")
+    async def _route_account_test(self, body=None, query=None):
+        return await self._panel_test()
+
+    @webui.route("account/disconnect", method="POST")
+    async def _route_account_disconnect(self, body=None, query=None):
+        return await self._panel_disconnect()

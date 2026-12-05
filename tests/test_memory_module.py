@@ -25,6 +25,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # the module imports channels.webui.api for its panel routes
 
 DATA_DIR = {"path": None}
 LOGS = []
@@ -960,7 +961,7 @@ class ReviewFixTests(ModuleTestCase):
 
 
 class PanelTests(ModuleTestCase):
-    """the private methods behind the webui memories panel (/api/memories)"""
+    """the private methods behind the sidebar memories panel (the /api/ext/memory/ routes call them)"""
 
     async def test_list_add_and_duplicates(self):
         listed = await self.mod._panel_list()
@@ -1036,6 +1037,108 @@ class PanelTests(ModuleTestCase):
             self.assertEqual((await self.mod._panel_list())["memories"], [])
         finally:
             core.current_user.reset(bob)
+
+
+class SidebarRouteTests(ModuleTestCase):
+    """the sidebar panel's routes (/api/ext/memory/<path>, upstream's names and item shape)
+    run on this fork's store through the _panel_* methods"""
+
+    def failed(self, result):
+        return isinstance(result, dict) and result.get("status") == "error"
+
+    async def test_items_have_upstreams_shape_with_the_category_as_tag(self):
+        await self.mod._panel_add("The user likes jazz", "preference")
+        [item] = await self.mod._route_list(query={})
+        self.assertEqual(set(item), {"id", "content", "tags", "category", "pinned", "date_created"})
+        self.assertEqual((item["tags"], item["category"], item["pinned"]), (["preference"], "preference", False))
+        self.assertTrue(item["date_created"])
+
+    async def test_tags_filter_and_pinned_list(self):
+        jazz = await self.mod._panel_add("The user likes jazz", "preference")
+        await self.mod._panel_add("The user lives in Madrid", "profile")
+        self.assertEqual(await self.mod._route_tags(query={"tab": "search"}), ["profile", "preference"])
+        self.assertEqual(await self.mod._route_tags(query={"tab": "pinned"}), [])
+        listed = await self.mod._route_list(query={"tag": "preference"})
+        self.assertEqual([m["id"] for m in listed], [jazz["id"]])
+
+        pinned = await self.mod._route_pin(body={"id": jazz["id"]})
+        self.assertTrue(pinned["pinned"])
+        self.assertEqual([m["id"] for m in await self.mod._route_list_pinned(query={})], [jazz["id"]])
+        self.assertEqual(await self.mod._route_tags(query={"tab": "pinned"}), ["preference"])
+        self.assertIn("likes jazz", await self.mod.on_system_prompt())  # pinned memories are in the prompt
+        self.assertFalse((await self.mod._route_unpin(body={"id": jazz["id"]}))["pinned"])
+        self.assertEqual(await self.mod._route_list_pinned(query={}), [])
+
+    async def test_list_is_newest_first(self):
+        first = await self.mod._panel_add("The user likes jazz")
+        second = await self.mod._panel_add("The user lives in Madrid")
+        self.store().update(first["id"], pinned=True)  # the store itself lists pinned first
+        with self.store()._conn:
+            self.store()._conn.execute("UPDATE memories SET created_at = ? WHERE id = ?",
+                                       ("2020-01-01T00:00:00+00:00", first["id"]))
+        self.assertEqual([m["id"] for m in await self.mod._route_list(query={})], [second["id"], first["id"]])
+
+    async def test_update_re_embeds_and_changes_the_category(self):
+        m = await self.mod._panel_add("The user likes jazz", "preference")
+        rev = self.mod._revisions.get("alice", 0)
+        up = await self.mod._route_update(body={"id": m["id"], "content": " The user loves jazz ",
+                                                "category": "profile"})
+        self.assertEqual((up["content"], up["category"], up["tags"]), ("The user loves jazz", "profile", ["profile"]))
+        self.assertEqual(self.store().missing_embeddings(), [])  # still found by meaning
+        self.assertGreater(self.mod._revisions["alice"], rev)  # cached recall is invalidated
+        self.assertTrue(self.failed(await self.mod._route_update(body={"id": m["id"], "content": "  "})))
+        bad_category = {"id": m["id"], "content": "x", "category": "gossip"}
+        self.assertTrue(self.failed(await self.mod._route_update(body=bad_category)))
+        self.assertTrue(self.failed(await self.mod._route_update(body={"id": "NOPE", "content": "x"})))
+        self.assertTrue(self.failed(await self.mod._route_pin(body={})))
+
+    async def test_delete_can_be_undone(self):
+        m = await self.mod._panel_add("The user likes jazz")
+        self.assertTrue(await self.mod._route_delete(body={"id": m["id"]}))
+        self.assertEqual(await self.mod._route_list(query={}), [])
+        self.assertIsNotNone(self.store().get(m["id"], include_deleted=True))  # forgotten, not erased
+        restored = await self.mod._route_restore(body={"id": m["id"]})
+        self.assertEqual(restored["id"], m["id"])
+        self.assertEqual(self.store().missing_embeddings(), [])
+        self.assertTrue(self.failed(await self.mod._route_delete(body={"id": "NOPE"})))
+
+    async def test_search_by_words_then_by_meaning(self):
+        rex = await self.mod._panel_add("The user has a golden retriever named Rex")
+        madrid = await self.mod._panel_add("The user lives in Madrid", "profile")
+        found = await self.mod._route_search(query={"q": "golden REX"})
+        self.assertEqual([m["id"] for m in found], [rex["id"]])
+        self.assertEqual(await self.mod._route_search(query={"q": "golden", "tag": "profile"}), [])
+        self.assertEqual(await self.mod._route_search(query={"q": ""}), [])
+        with mock.patch.object(self.mod, "_panel_search", return_value=[madrid["id"], "GONE"]):
+            found = await self.mod._route_search(query={"q": "retriever"})
+        self.assertEqual([m["id"] for m in found], [rex["id"], madrid["id"]])
+
+    async def test_add_and_status(self):
+        added = await self.mod._route_add(body={"content": "The user likes jazz", "category": "preference"})
+        self.assertEqual(added["category"], "preference")
+        self.assertEqual(self.store().get(added["id"])["source"], "user")
+        self.assertTrue(self.failed(await self.mod._route_add(body={"content": " "})))
+        status = await self.mod._route_status(query={})
+        self.assertEqual(status, {"categories": list(mem_mod.core.memory_store.CATEGORIES), "model_note": ""})
+
+    async def test_routes_are_per_user(self):
+        m = await self.mod._panel_add("The user likes jazz")
+        bob = core.current_user.set("bob")
+        try:
+            self.assertEqual(await self.mod._route_list(query={}), [])
+            self.assertEqual(await self.mod._route_search(query={"q": "jazz"}), [])
+            self.assertTrue(self.failed(await self.mod._route_delete(body={"id": m["id"]})))
+            self.assertTrue(self.failed(await self.mod._route_update(body={"id": m["id"], "content": "mine now"})))
+        finally:
+            core.current_user.reset(bob)
+        self.assertEqual((await self.mod._route_list(query={}))[0]["content"], "The user likes jazz")
+
+    async def test_routes_are_for_every_user_and_not_tools(self):
+        for name in ("tags", "list", "list_pinned", "search", "status", "add", "pin", "unpin", "update",
+                     "delete", "restore"):
+            method = getattr(mem_mod.Memory, "_route_" + name)
+            self.assertFalse(method._ui_route["admin_only"], name)
+            self.assertFalse(getattr(method, "_is_tool", False), name)
 
 
 class LifecycleTests(ModuleTestCase):

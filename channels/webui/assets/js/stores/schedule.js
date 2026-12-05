@@ -1,7 +1,7 @@
 /*
- * the user's scheduled reminders and tasks (core/scheduler.py): the settings
- * modal's schedule tab and the strip on a repeating job's own chat. jobs are
- * made by the AI (scheduler module); here they're paused, run and deleted
+ * the user's scheduled reminders and tasks (core/scheduler.py), for the strip on a
+ * repeating job's own chat (paused, run and deleted there), and the Check-ins welcome
+ * chat. The scheduler module's Jobs tab (modules/scheduler/webui/) lists and edits jobs
  */
 const SCHEDULE_STORE = {
     jobs: [],
@@ -12,7 +12,7 @@ const SCHEDULE_STORE = {
     busy: {},
     // the job whose delete is waiting for a second click
     confirmDelete: null,
-    // the Check-ins welcome chat (the switch in Settings > Schedule)
+    // the Check-ins welcome chat (the switch in the Jobs tab)
     welcome: { available: false, enabled: true, chat_id: null },
     welcomeSaving: false,
 

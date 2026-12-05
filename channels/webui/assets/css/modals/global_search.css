@@ -2,6 +2,12 @@
  *  Global Search Modal
  *  ========================================================================== */
 
+/* fork: the content box is positioned on its own; keep the outer .modal at its old full
+   height (upstream's height: fit-content on .modal would leave a 2px border line) */
+.global-search-modal.modal {
+    height: auto;
+}
+
 .global-search-modal-content {
     position: fixed;
     top: 50%;

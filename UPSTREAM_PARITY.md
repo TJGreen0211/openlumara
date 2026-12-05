@@ -106,15 +106,66 @@ Do these in order: each one is what the next builds on.
 
 After those:
 
-- **Module panels.** Copy upstream's panel templates, JS and CSS for calendar, scheduled
-  jobs, memories and docs (`modules/<name>/webui/`). Write their routes against this
-  fork's modules: data is per user, and the calendar talks to iCloud and Outlook.
-- **Meetings as a module** (`modules/meetings/`), built on the extension system. Upstream
-  has no meetings feature; the code now lives in `channels/webui.py`, `stores/meets.js`,
-  `core/chat.py` and `core/stt.py`.
-- **Calendar and email panels**: an agenda list and the event modal for the calendar;
-  accounts and recent messages for email, opening a message in a modal. Panels are always
-  a list in the sidebar column, with modals for anything bigger.
+- **Module panels** (done). Copy upstream's `modules/<name>/webui/` for calendar,
+  scheduled jobs, memories and docs; copy only the `_route_*` methods' shape, never
+  upstream's `module.py` whole. Upstream's routes read one global list per module (and
+  the scheduler's run a second scheduler), so each route here calls the fork's existing
+  functions, which hold the fork's fixes. Before each panel, add route-level tests (the
+  fixes are tested at module level only). Shared prerequisites: copy upstream's
+  `templates/svg/pencil.svg` (three panels include it; without it every page fails to
+  render), and give `tests/test_scheduler.py` the repo root on `sys.path` once the
+  calendar module imports `channels.webui.api`. Order: docs (done), memories (done), calendar (done),
+  scheduled jobs (done). Upstream's `.modal` `height: fit-content` is in, so module modals size
+  to their content; the shared `.modal-overlay` (click outside to close) is not, since it
+  would close the fork's Settings modal with unsaved changes. Decisions (user, 2026-12-04):
+  - The panels replace Settings > Memories and Settings > Schedule (keep settings
+    uncluttered). What those sections do that upstream's panels don't must move into the
+    panels: memories' add, undo after forget and the model-loading note; the Check-ins
+    welcome switch; pause, run now and open chat for jobs. Text that points users to
+    "Settings > Schedule" (`_welcome_text()`, the scheduler module docstring) changes with
+    it.
+  - Users see, create and edit their own jobs in the panel: routes are not `admin_only`
+    (in this fork that would lock users out of their own jobs), scoped to
+    `core.current_user`, and creation goes through `core/scheduler.py` (`build_when`,
+    `add`) so `max_jobs_per_user`, `allow_recurring_jobs`, the owner's timezone and
+    `blocked_modules` still apply. A repeating job made in the panel gets its own
+    Check-ins chat (`chat_id=None`). Calendar reminder jobs (`handler`) can be paused or
+    deleted there, not edited. Upstream's tool cards (`chat/tool_displays.html`,
+    `custom_tool_views/`) need upstream's tool-display core first; not part of this step.
+  - Calendar: "New event" keeps today's behaviour, going to the connected iCloud or
+    Outlook calendar (`add_reminder`) and otherwise to a local event with a reminder;
+    panel reminders arrive in a Check-ins chat. Updates go through `edit_event` (moves
+    the reminder job, changes the remote copy); the panel must keep all-day events
+    all-day (pass no time) and use the user's timezone for "today". Drop upstream's
+    "notify via" channel select (WebUI owners always get WebUI delivery). Never return
+    account data beyond whitelisted fields. Settings > Calendar goes too, for the closest
+    parity (upstream has no calendar settings section): connecting iCloud or Outlook moves
+    into the calendar panel (a fork addition there, marked `fork:`).
+  - Memories: keep this fork's store (upstream's is still a flat msgpack list; it added
+    and then removed embeddings). The panel's tag filter becomes the category filter;
+    routes go through `_panel_*` (per user, soft delete, re-embedding on edit, keyword
+    fallback while the model loads).
+  - Docs: follow upstream. The panel is for every user (as upstream), and upstream's
+    `docs/` folder and `["docs"]` default replace `openlumara_docs/`; existing
+    `config.yml` files that name `openlumara_docs` need migrating. Copy upstream's
+    `core.sandbox_open` / `sandbox_listdir` (keep the fork's Windows case handling in
+    `sandbox_path`), and upstream's route code, which also fixes the fork's folder-prefix
+    stripping. Keep the fork's system-prompt guard (`tests/test_prompt_modules.py`).
+- **Meetings as a module** (next; `modules/meetings/`), built on the extension
+  system. Upstream has no meetings feature; the code now lives in
+  `channels/webui/channel.py`, `stores/meets.js`, `core/chat.py` and `core/stt.py`.
+  Decisions (user, 2026-12-04): the two audio-upload routes (`/api/meeting/diarize`,
+  `/api/meeting/session/{id}/audio`) stay in core, since `/api/ext/` takes JSON only and
+  changing that would fork upstream's route code. The pieces with no extension slot stay
+  in core, shown only while the module is on: "Convert to meeting room" in the chat
+  menu, the mic lock while recording, and the meeting divider. The Meetings tab,
+  `MEETINGS_CATEGORY`, `category_allowed` and `MEETING_CUTOFF` stay in core. Before
+  moving anything, add tests for the untested meeting fixes (stop latch, no
+  `getDisplayMedia`, dropping the empty chat when a meeting fails to start, session
+  ownership); migrate `stt_diarize_meetings` so the config sync doesn't drop it; update
+  `tests/test_meeting_chat_target.js`'s path to `meets.js`.
+- **Email panel**: accounts and recent messages, opening a message in a modal. Panels are
+  always a list in the sidebar column, with modals for anything bigger.
 
 Later, decide when the time comes:
 
@@ -128,8 +179,6 @@ Later, decide when the time comes:
   shared between users here (see "Known gaps" in AGENTS.md).
 - Upstream's search box that creates chats, and its Today / This week / Older tabs: this
   fork uses date headings instead.
-- Upstream deleted `openlumara_docs/` (the docs module's built-in documentation). This
-  fork keeps it; decide whether to follow when the docs module is next synced.
 
 ## Keep ours
 
@@ -168,3 +217,13 @@ upstream changes in around them.
 | `channels/webui/assets/css/sidebar.css` up to `/* list of chats */` | `c1f5a135` | phone media query is `(max-width: 768px)`; a fork block after it (tab list always shown, `.tab-dot`). The `#chat-list` rules after it are the fork's |
 | `channels/webui/assets/js/stores/ui.js` sidebar fields and methods (`sidebarWidth`, `sidebarTab`, `startSidebarResize`, `resetSidebarWidth`, `setSidebarCollapsed`, `sidebarTabs`, `setSidebarTab`, `showSidebarPanel`, `cycleSidebarTab`) | `c1f5a135` | `setSidebarTab` shows a built-in tab's category; `followChatPanel` added; `showSidebarPanel` uses `openSidebar`; `notify` for `toast`. The rest of the store is the fork's |
 | `channels/webui/assets/js/components/sidebar_swipe.js` | `c1f5a135` | `setOpen` goes through `openSidebar`/`closeSidebar` |
+| `core/functions.py` `sandbox_open()`, `sandbox_listdir()` (and `import errno`) | `c1f5a135` | none (only these functions; `sandbox_path` keeps the fork's Windows case-insensitive prefix check) |
+| `modules/docs/module.py` | `c1f5a135` | `on_system_prompt` is the fork's (respects `insert_system_prompt`, names the tools, the `tools_load("docs")` and OpenLumara hints), marked `fork:` |
+| `modules/docs/webui/` | `c1f5a135` | none |
+| `docs/` (replaces the fork's `openlumara_docs/`) | `c1f5a135` | none. `core/config.py` `RENAMED_SETTING_VALUES` moves configs that name `openlumara_docs` to `docs` |
+| `channels/webui/templates/svg/pencil.svg` | `c1f5a135` | none |
+| `channels/webui/assets/css/modals/modals.css` `.modal` `height: fit-content` | `c1f5a135` | `.global-search-modal.modal` keeps `height: auto` (`global_search.css`, fork) |
+| `modules/memory/webui/` | `c1f5a135` | marked `fork:`: a memory's one tag is its category (the routes send `tags: [category]`), so the filter picks a category and the edit modal has a category select instead of a tags field; forget has undo (`restore` route) instead of "cannot be undone"; an add box (`add` route); the model note (`status` route); the search tab lists every memory while nothing is typed; changes refresh the greeting name. The routes are the fork's (`modules/memory/module.py`, calling `_panel_*`), with upstream's names and item shape |
+| `modules/calendar/webui/` (`calendar.js`, `calendar.css`, `sidebars/calendar.html`, `modals/calendar_event.html`) | `c1f5a135` | marked `fork:`: "New event" goes to the connected iCloud or Outlook calendar, otherwise a local event with a reminder in a Check-ins chat; no "notify via" select; all-day events stay all-day (empty time) and count as upcoming until the day ends; a provider badge on remote events; a connected-calendar line that opens the account modal. `refresh` loads the account instead of channels. The routes are the fork's (`modules/calendar/module.py`: `upcoming`, `create`, `update`, `delete` with upstream's names, calling `_new_event`/`_edit_event`/`add_reminder`; `account*` calling `_panel_*`) |
+| `modules/calendar/webui/assets/js/calendar_account.js`, `templates/modals/calendar_account.html` | fork | the fork's Settings > Calendar store and template, moved into the module (no upstream counterpart); URLs are `/api/ext/calendar/account*` |
+| `modules/scheduler/webui/` (`scheduler.js`, `scheduler.css`, `sidebars/jobs.html`, `sidebars/jobs.svg`, `modals/scheduler_job.html`) | `c1f5a135` | marked `fork:`: jobs are the fork's (reminder or task, a title, per user, the owner's timezone); no channel select; the form adds kind, title, a date for one-offs and days (`parse_days` names) for repeating jobs, filled in from the server's `form`; a job keeps its kind; calendar reminders can't be edited; pause / resume, run now, open chat, the Check-ins welcome switch (core `schedule` store); reloads on the `schedule-updated` event. Not copied: `chat/tool_displays.html`, `custom_tool_views/` (need upstream's tool-display core). The routes are the fork's (`modules/scheduler/module.py`: `list`, `create`, `update`, `delete` with upstream's names, plus `pause`, `run`; through `core/scheduler.py`, not `admin_only`) |

@@ -1,0 +1,154 @@
+{# fork: the connected calendar (iCloud or Outlook), opened from the Calendar tab. It was the
+   settings modal's calendar section, and uses the email section's styles
+   (css/modals/settings/mail.css). Logic: assets/js/calendar_account.js ($store.calendar) #}
+<template x-if="$store.ui.currentModal === 'calendar_account'" x-cloak>
+  <div class="modal calendar-account-modal" @keydown.escape.window="$store.ui.closeModal()">
+    <div class="header">
+        <h2>Connected calendar</h2>
+        <button class="close" @click="$store.ui.closeModal()" aria-label="Close">&times;</button>
+    </div>
+    <div class="calendar-account-body mail-panel calendar-panel" x-init="$store.calendar.load()">
+        <p class="section-desc">
+            Connect your iCloud or Outlook calendar so that when you ask the assistant to remind you of something, it
+            goes in your calendar and you get an alert there. Reminders with a time alert at that time; reminders for a
+            day alert at 9 AM. Only you can use the calendar you connect here.
+        </p>
+
+        <div x-show="$store.calendar.loading" class="mail-empty">Loading…</div>
+
+        <template x-if="!$store.calendar.loading">
+            <div>
+                <!-- connected -->
+                <template x-if="$store.calendar.account">
+                    <div>
+                        <ul class="mail-accounts">
+                            <li class="mail-account">
+                                <div class="mail-account-info">
+                                    <span class="mail-account-email" x-text="$store.calendar.account.username"></span>
+                                    <span class="mail-account-meta"
+                                          x-text="$store.calendar.isOutlook ? 'Outlook · signed in with Microsoft' : 'iCloud · app-specific password'"></span>
+                                    <span class="mail-test-result"
+                                          x-show="$store.calendar.testState && $store.calendar.testState !== 'testing'"
+                                          :class="{ failed: $store.calendar.testState !== 'ok' }"
+                                          x-text="$store.calendar.testState === 'ok' ? 'Connection works' : $store.calendar.testState"></span>
+                                    <span class="mail-test-result failed" x-show="$store.calendar.account.problem"
+                                          x-text="$store.calendar.account.problem"></span>
+                                </div>
+                                <button type="button" class="btn-small btn-secondary" @click="$store.calendar.test()"
+                                        :disabled="$store.calendar.testState === 'testing'"
+                                        x-text="$store.calendar.testState === 'testing' ? 'Testing…' : 'Test'"></button>
+                                <button type="button" class="btn-small btn-secondary mail-remove"
+                                        @click="$store.calendar.disconnect()">Disconnect</button>
+                            </li>
+                        </ul>
+
+                        <div class="mail-connect">
+                            <div class="item">
+                                <label for="calendar-choice">Put reminders in</label>
+                                <select id="calendar-choice" :disabled="$store.calendar.choosing"
+                                        @change="$store.calendar.choose($event.target.value)">
+                                    <template x-for="cal in $store.calendar.account.calendars" :key="cal.id">
+                                        <option :value="cal.id" x-text="cal.name"
+                                                :selected="cal.id === $store.calendar.account.calendar_id"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <p class="mail-help" x-show="$store.calendar.isOutlook">
+                                Outlook can't alert partway through an all-day event, so a reminder for a day is a
+                                9:00 event, shown as free time, that alerts at 9.
+                            </p>
+                            <p class="mail-help">
+                                Made a new calendar? Click Test to refresh this list. To switch between iCloud and
+                                Outlook, disconnect this one first.
+                            </p>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- not connected -->
+                <template x-if="!$store.calendar.account">
+                    <div>
+                        <div class="mail-empty">No calendar connected yet.</div>
+
+                        <!-- outlook: an account from Settings > Email -->
+                        <template x-if="$store.calendar.outlookShown">
+                            <div class="mail-connect">
+                                <h4>Use Outlook</h4>
+                                <ul class="mail-accounts" x-show="$store.calendar.outlook.accounts.length">
+                                    <template x-for="acct in $store.calendar.outlook.accounts" :key="acct.id">
+                                        <li class="mail-account">
+                                            <div class="mail-account-info">
+                                                <span class="mail-account-email" x-text="acct.email"></span>
+                                                <span class="mail-account-meta" x-show="acct.calendar">Outlook</span>
+                                                <span class="mail-test-result failed" x-show="!acct.calendar">
+                                                    Connected without calendar access. Sign in again for it in the
+                                                    Settings > Email, then come back here.
+                                                </span>
+                                            </div>
+                                            <button type="button" class="btn-small" x-show="acct.calendar"
+                                                    :disabled="$store.calendar.connecting"
+                                                    @click="$store.calendar.connectOutlook(acct)">Use this calendar</button>
+                                        </li>
+                                    </template>
+                                </ul>
+                                <p class="mail-help" x-show="!$store.calendar.outlook.accounts.length">
+                                    Connect your Outlook account in Settings > Email first (Sign in with Microsoft), then
+                                    come back here.
+                                </p>
+                            </div>
+                        </template>
+
+                        <div class="mail-connect">
+                            <h4>Connect iCloud</h4>
+                            <form @submit.prevent="$store.calendar.connect()" autocomplete="off">
+                                <div class="mail-steps">
+                                    <p class="mail-help">
+                                        iCloud needs an <strong>app-specific password</strong>: a separate password just
+                                        for this app. Your normal Apple ID password won't work.
+                                    </p>
+                                    <ol>
+                                        <li>
+                                            <span>Sign in to your Apple Account, open <strong>Sign-In and
+                                                Security</strong>, then <strong>App-Specific Passwords</strong>. It needs
+                                                two-factor authentication, which most Apple Accounts have on.</span>
+                                            <a class="btn-small btn-secondary" target="_blank" rel="noopener noreferrer"
+                                               href="https://account.apple.com/account/manage">Open Apple Account ↗</a>
+                                        </li>
+                                        <li><span>Create a password. Apple asks for a name: type
+                                            <strong>{{ config.get('title') or 'OpenLumara' }}</strong>.</span></li>
+                                        <li><span>Copy the password Apple shows (like abcd-efgh-ijkl-mnop) and paste it
+                                            below, with your Apple ID.</span></li>
+                                    </ol>
+                                </div>
+
+                                <div class="item">
+                                    <label for="calendar-username">Apple ID</label>
+                                    <input id="calendar-username" type="text" inputmode="email" autocomplete="off"
+                                           placeholder="you@icloud.com" x-model="$store.calendar.form.username">
+                                </div>
+
+                                <div class="item">
+                                    <label for="calendar-password">App-specific password</label>
+                                    <input id="calendar-password" type="password" autocomplete="new-password"
+                                           placeholder="abcd-efgh-ijkl-mnop" x-model="$store.calendar.form.password">
+                                </div>
+
+                                <p class="mail-help">
+                                    The password is stored on this server, unencrypted, in your own data folder. It is
+                                    never shown to the assistant. You can revoke it in your Apple Account at any time.
+                                </p>
+
+                                <button type="submit" class="btn-small" :disabled="!$store.calendar.canConnect"
+                                        x-text="$store.calendar.connecting ? 'Connecting…' : 'Connect'"></button>
+                            </form>
+                        </div>
+                    </div>
+                </template>
+
+                <div class="error-msg" x-show="$store.calendar.error" x-text="$store.calendar.error"></div>
+                <div class="mail-notice" x-show="$store.calendar.notice" x-text="$store.calendar.notice"></div>
+            </div>
+        </template>
+    </div>
+  </div>
+</template>

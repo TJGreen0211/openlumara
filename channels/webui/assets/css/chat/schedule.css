@@ -1,0 +1,81 @@
+/* the strip under a repeating job's chat header */
+.schedule-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 auto;
+    padding: 6px 12px;
+    width: 100%;
+    max-width: var(--chat-max-width, 900px);
+    box-sizing: border-box;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border-color);
+
+    .schedule-strip-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .schedule-strip-paused {
+        color: var(--warning, var(--accent));
+    }
+
+    button {
+        flex: none;
+        padding: 2px 8px;
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--text-secondary);
+        font: inherit;
+        font-size: var(--text-xs);
+        cursor: pointer;
+
+        &:hover {
+            color: var(--text-primary);
+            background: var(--bg-tertiary);
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        &.danger:hover {
+            color: var(--error);
+            border-color: var(--error);
+        }
+    }
+}
+
+/* unread: a scheduled result arrived in a chat the user hasn't opened since */
+.unread-dot {
+    flex: none;
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+/* the label above a scheduled task's instruction in the chat */
+.scheduled-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+}
+
+.scheduled-label svg,
+.schedule-strip svg {
+    flex: none;
+    width: 13px;
+    height: 13px;
+}

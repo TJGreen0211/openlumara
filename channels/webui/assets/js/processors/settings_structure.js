@@ -46,32 +46,11 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
         order: order++,
         isThemeCategory: true
     };
-    // only listed while the memory module is loaded (see SETTINGS_STORE.sortedCategories)
-    categories.memories = {
-        title: 'Memories',
-        description: 'Things the assistant has learned about you across chats',
-        order: 99,
-        isThemeCategory: true
-    };
     // only listed while the mail module is loaded (see SETTINGS_STORE.sortedCategories)
     categories.mail = {
         title: 'Email',
         description: 'Email accounts the assistant can read and save drafts to',
         order: 98,
-        isThemeCategory: true
-    };
-    // only listed while the calendar module is loaded (see SETTINGS_STORE.sortedCategories)
-    categories.calendar = {
-        title: 'Calendar',
-        description: 'The calendar the assistant puts your reminders in',
-        order: 97.5,
-        isThemeCategory: true
-    };
-    // only listed while the scheduler module is loaded (see SETTINGS_STORE.sortedCategories)
-    categories.schedule = {
-        title: 'Schedule',
-        description: 'Reminders and tasks the assistant runs for you at set times',
-        order: 97,
         isThemeCategory: true
     };
     categories.system_prompt = {

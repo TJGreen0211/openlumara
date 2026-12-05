@@ -1,0 +1,109 @@
+{# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
+   scheduler job modal: create + edit. Auto-discovered, opened via
+   $store.ui.openModal('scheduler_job'). Shares the schedulerPanel store. #}
+{# fork: a job is a reminder (its text, shown as is) or a task (the assistant does it); a
+   job keeps its kind once made. A title; a date for a one-off at a time of day; days for a
+   repeating one. No channel select: results come back in a chat of the job's own. #}
+<template x-if="$store.ui.currentModal === 'scheduler_job' && $store.schedulerPanel && $store.schedulerPanel.editing" x-cloak>
+    <div class="modal sched-job-modal" @keydown.escape.window="$store.schedulerPanel.closeModal()">
+        <div class="header">
+            <h2 x-text="$store.schedulerPanel.editing.id ? 'Edit job' : 'New job'"></h2>
+            <button class="close" @click="$store.schedulerPanel.closeModal()" aria-label="Close job editor">&times;</button>
+        </div>
+
+        <div class="sched-job-body">
+            {# fork: kind and title #}
+            <div class="sched-field-row">
+                <div class="sched-field-col">
+                    <label class="sched-field-label" for="sched-job-kind">kind</label>
+                    <select id="sched-job-kind" class="sched-input" x-model="$store.schedulerPanel.form.kind"
+                            :disabled="!!$store.schedulerPanel.editing.id">
+                        <option value="reminder">reminder</option>
+                        <option value="task">task for the assistant</option>
+                    </select>
+                </div>
+                <div class="sched-field-col">
+                    <label class="sched-field-label" for="sched-job-title">title</label>
+                    <input id="sched-job-title" class="sched-input" placeholder="optional"
+                           x-model="$store.schedulerPanel.form.title">
+                </div>
+            </div>
+
+            <label class="sched-field-label" for="sched-job-action"
+                   x-text="$store.schedulerPanel.form.kind === 'task' ? 'what should the AI do?' : 'remind me to'"></label>
+            <textarea
+                id="sched-job-action"
+                class="sched-textarea"
+                rows="4"
+                :placeholder="$store.schedulerPanel.form.kind === 'task' ? 'e.g. check my email and tell me what\'s urgent' : 'e.g. drink some water'"
+                x-model="$store.schedulerPanel.form.text"
+            ></textarea>
+            <p class="sched-hint" x-show="$store.schedulerPanel.form.kind === 'task'">
+                It runs on its own and reports back in a chat in Check-ins. Some tools (like the shell) are off
+                for these runs.
+            </p>
+
+            <div class="sched-field-row">
+                <div class="sched-field-col">
+                    <label class="sched-field-label" for="sched-job-mode">trigger</label>
+                    <select id="sched-job-mode" class="sched-input" x-model="$store.schedulerPanel.form.mode">
+                        <option value="relative">in a while (relative)</option>
+                        <option value="clock">at a time of day (clock)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div x-show="$store.schedulerPanel.form.mode === 'relative'">
+                <label class="sched-field-label" for="sched-job-duration"
+                       x-text="$store.schedulerPanel.form.recurring ? 'every' : 'in'"></label>
+                <input
+                    id="sched-job-duration"
+                    class="sched-input"
+                    placeholder="e.g. 30m, 2h, 1d 4h"
+                    x-model="$store.schedulerPanel.form.duration"
+                >
+            </div>
+
+            <div x-show="$store.schedulerPanel.form.mode === 'clock'" class="sched-field-row">
+                <div class="sched-field-col">
+                    <label class="sched-field-label" for="sched-job-time">time</label>
+                    <input id="sched-job-time" class="sched-input" type="time" x-model="$store.schedulerPanel.form.time">
+                </div>
+                {# fork: a one-off's date (empty: the next time the clock shows that time) #}
+                <div class="sched-field-col" x-show="!$store.schedulerPanel.form.recurring">
+                    <label class="sched-field-label" for="sched-job-date">date</label>
+                    <input id="sched-job-date" class="sched-input" type="date" x-model="$store.schedulerPanel.form.date">
+                </div>
+                <div class="sched-field-col" x-show="$store.schedulerPanel.form.recurring">
+                    <label class="sched-field-label" for="sched-job-days">days</label>
+                    <select id="sched-job-days" class="sched-input" x-model="$store.schedulerPanel.form.days">
+                        <template x-for="[value, label] in $store.schedulerPanel.dayOptions" :key="value">
+                            <option :value="value" x-text="label" :selected="value === $store.schedulerPanel.form.days"></option>
+                        </template>
+                        <template x-if="$store.schedulerPanel.customDays()">
+                            <option :value="$store.schedulerPanel.customDays()" x-text="$store.schedulerPanel.customDays()" selected></option>
+                        </template>
+                    </select>
+                </div>
+            </div>
+
+            <label class="sched-check-row">
+                <input type="checkbox" x-model="$store.schedulerPanel.form.recurring">
+                <span>repeat</span>
+            </label>
+
+            <div class="sched-job-actions">
+                <button type="button" class="sched-action" @click="$store.schedulerPanel.closeModal()">cancel</button>
+                <button
+                    type="button"
+                    class="sched-action primary"
+                    :disabled="$store.schedulerPanel.saving || !($store.schedulerPanel.form.text || '').trim()"
+                    @click="$store.schedulerPanel.save()"
+                    x-text="$store.schedulerPanel.saving ? 'saving..' : 'save'"
+                ></button>
+            </div>
+
+            <div class="sched-footer" x-show="$store.schedulerPanel.error" x-text="$store.schedulerPanel.error"></div>
+        </div>
+    </div>
+</template>

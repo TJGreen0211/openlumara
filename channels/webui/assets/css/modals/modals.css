@@ -18,6 +18,7 @@
     position: fixed;
     inset: 0;
     width: 80%;
+    height: fit-content; /* upstream: module modals (doc viewer, forms) size to their content */
     max-height: 90vh;
     z-index: 1001;
     background: var(--bg-secondary);

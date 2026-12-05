@@ -97,8 +97,9 @@ Known gaps, highest priority first:
   `os.path.dirname(__file__)`.
 - Class docstring is the description. `settings` defines the config schema:
   `type` (`select`, `text`, `long_text`, `boolean`, `number`, `object`, `list`),
-  `options`, `min`/`max`/`step`, `depends`, `unsafe`. Full example:
-  `openlumara_docs/dev_docs/core/module.md`.
+  `options`, `min`/`max`/`step`, `depends`, `unsafe`. Upstream's module guide:
+  `docs/openlumara/module_guide/modules.md` (upstream deleted the old dev docs; read the
+  code).
 - `dependencies = ["pip-pkg>=1.x"]` is extracted via AST without importing the file;
   install/uninstall runs on enable/disable, and at startup for disabled ones. Uninstalling
   also removes the packages they pulled in that no enabled module or `requirements.txt`
@@ -137,10 +138,15 @@ Known gaps, highest priority first:
   `extension_slot` calls at upstream's places when editing core templates. Module
   routes that write need the CSRF token (`simpleApiPost` sends it). Tests:
   `tests/test_webui_extensions.py`.
-- Tests that load `channels/webui/channel.py` from its file need the repo root on
-  `sys.path`: it imports `channels.webui.ui_extensions`, as upstream does.
-- `openlumara_docs/dev_docs/channels/webui_frontend.md` documents the old pre-rewrite
-  frontend; trust the code.
+- Module panels (sidebar tabs) are upstream's `webui/` folders for calendar, scheduler
+  (Jobs), memory and docs, with the fork's changes marked `fork:`. Their routes are the
+  fork's, under upstream's route names, calling the fork's per-user code; none are
+  `admin_only`. They replaced Settings > Memories, Calendar and Schedule; don't add those
+  back as Settings sections. Route tests: `tests/test_memory_module.py`,
+  `tests/test_scheduler.py` (calendar and Jobs), `tests/test_docs_module.py`.
+- Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
+  routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
+  does.
 - Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
 - Settings saves post only the values changed since the panel loaded (`diffForBackend` in
   `js/processors/settings_flatten.js`), and module/channel on/off changes as `toggles`
@@ -162,12 +168,20 @@ Known gaps, highest priority first:
 - WebUI delivery: one-offs answer in the chat they were asked in; repeating jobs get
   their own chat in the "Check-ins" category (`core.scheduler.CHECKINS_CATEGORY`,
   `metadata.scheduled_job`). Tasks go through `start_stream`, so they are normal per-chat
-  runs. Results set `metadata.unread`; opening the chat clears it. Settings > Schedule and
-  the strip on a job's chat use `/api/schedule`.
+  runs. Results set `metadata.unread`; opening the chat clears it. The strip on a job's
+  chat and the welcome chat use core's `/api/schedule*` (they work with the module off).
+- The scheduler module's Jobs tab (`/api/ext/scheduler/*`) lists, adds, edits, pauses,
+  runs and deletes the user's jobs through the engine, so `max_jobs_per_user`,
+  `allow_recurring_jobs` and the owner's timezone apply. Jobs made there have
+  `chat_id=None` (a Check-ins chat of their own); a one-off made repeating leaves the
+  chat it was asked in. Saving without changing the schedule keeps its timing. A job
+  keeps its kind; `handler` jobs (calendar reminders) can only be paused, run or deleted.
+  The core sends `schedule_updated` over the websocket, and `websockets.js` passes it on
+  as a `schedule-updated` window event for the panel.
 - Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
   (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
   `modules/scheduler/module.py` `_welcome_text()` based on the enabled modules. State is
-  `data/{owner}/checkins.json`; deleting the chat or the Settings > Schedule switch
+  `data/{owner}/checkins.json`; deleting the chat or the Jobs tab's switch
   dismisses it for good (until switched back on). Categories only exist while they have
   chats, so a new repeating job brings Check-ins back without the welcome. Admins can
   turn it off for everyone with the scheduler module's `checkins_welcome` setting.
@@ -204,10 +218,10 @@ Known gaps, highest priority first:
   (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry`).
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
   `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
-  one, and an event whose job was deleted in Settings > Schedule has its reminder turned off.
+  one, and an event whose job was deleted in the Jobs tab has its reminder turned off.
 - iCloud calendar: each user connects their own Apple ID with an app-specific password
-  in Settings > Calendar (`/api/calendar/account`). It's stored by hand in
-  `data/{owner}/calendar_accounts.json`, never seeded to new users.
+  in the sidebar's Calendar tab (its account modal, `/api/ext/calendar/account*`). It's
+  stored by hand in `data/{owner}/calendar_accounts.json`, never seeded to new users.
   `calendar_add_reminder` writes the event over CalDAV: no time gives an all-day event
   with a 9 AM alert, a time gives a timed event alerting as it starts. The local copy
   keeps `remote` and `notify: False`, so there's no scheduler reminder and the phone
@@ -273,5 +287,3 @@ Known gaps, highest priority first:
 
 - PRs go to the `dev` branch upstream; fully or predominantly AI-generated PRs are
   not accepted (see `CONTRIBUTING.md`). AI is assistive only.
-- Architecture docs under `openlumara_docs/dev_docs/` are guides; executable code wins
-  when they disagree.

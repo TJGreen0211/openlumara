@@ -549,7 +549,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         return module is not None and bool(module.config.get("checkins_welcome", True))
 
     def welcome_view(self, owner, uctx):
-        """the Settings > Schedule switch for the user's Check-ins welcome chat"""
+        """the Jobs tab's switch for the user's Check-ins welcome chat"""
         state = self.manager.scheduler.welcome_state(owner)
         chat_id = state.get("chat_id")
         if chat_id and uctx.chat._find_index(chat_id) is None:
@@ -558,7 +558,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
 
     async def checkins_welcome(self, owner, uctx, enable=None) -> bool:
         """makes sure the user has their Check-ins welcome chat, unless they deleted it or
-        turned it off. enable=True/False is the switch in Settings > Schedule. returns
+        turned it off. enable=True/False is the switch in the Jobs tab. returns
         whether a chat was made"""
         state = self.manager.scheduler.welcome_state(owner)
         chat_id = state.get("chat_id")
@@ -2340,7 +2340,8 @@ async def create_fastapi(channel):
         return api_result(success=True)
 
     # ----------------------------
-    # Memories API (the settings modal's memories tab)
+    # Memories: the new-chat greeting's name. Listing and editing memories is the memory
+    # module's sidebar panel (/api/ext/memory/, modules/memory/webui/)
     # always the logged-in user's own memories (the middleware sets current_user)
     # ----------------------------
     def _memory_guard(request):
@@ -2361,54 +2362,10 @@ async def create_fastapi(channel):
         except Exception as e:
             return api_result(str(e), success=False)
 
-    @app.get("/api/memories")
-    async def memories_list(request: fastapi.Request):
-        """Lists the current user's memories"""
-        return await _memory_call(request, "_panel_list")
-
     @app.get("/api/greeting-name")
     async def greeting_name(request: fastapi.Request):
         """Best name to use in the new-chat greeting, from the user's memories"""
         return await _memory_call(request, "_panel_greeting_name")
-
-    @app.get("/api/memories/search")
-    async def memories_search(request: fastapi.Request, q: str = ""):
-        """Ids of the current user's memories that match q by keyword or meaning"""
-        if not q.strip():
-            return api_result([])
-        return await _memory_call(request, "_panel_search", q.strip())
-
-    @app.post("/api/memories")
-    async def memories_add(request: fastapi.Request):
-        """Adds a memory"""
-        body = await request.json()
-        content = str(body.get("content") or "").strip()
-        if not content:
-            return api_result("A memory can't be empty", success=False)
-        return await _memory_call(request, "_panel_add", content, str(body.get("category") or "fact"))
-
-    @app.patch("/api/memories/{memory_id}")
-    async def memories_update(request: fastapi.Request, memory_id: str):
-        """Changes a memory's content, category and/or pinned state"""
-        body = await request.json()
-        content = body.get("content")
-        if content is not None and not str(content).strip():
-            return api_result("A memory can't be empty", success=False)
-        return await _memory_call(
-            request, "_panel_update", memory_id,
-            content=str(content).strip() if content is not None else None,
-            category=body.get("category"),
-            pinned=bool(body["pinned"]) if "pinned" in body else None)
-
-    @app.delete("/api/memories/{memory_id}")
-    async def memories_forget(request: fastapi.Request, memory_id: str):
-        """Forgets a memory (it can be restored)"""
-        return await _memory_call(request, "_panel_forget", memory_id)
-
-    @app.post("/api/memories/{memory_id}/restore")
-    async def memories_restore(request: fastapi.Request, memory_id: str):
-        """Brings back a forgotten memory"""
-        return await _memory_call(request, "_panel_restore", memory_id)
 
     # ----------------------------
     # Email accounts API (the settings modal's email tab)
@@ -2451,54 +2408,8 @@ async def create_fastapi(channel):
         """Disconnects an email account and forgets its password"""
         return await _mail_call(request, "_panel_remove_account", account_id)
 
-    # ----------------------------
-    # The user's connected calendar (settings > calendar, modules/calendar/module.py)
-    # always the current user's own; the password goes in, never back out
-    # ----------------------------
-    async def _calendar_call(request, fn, *args):
-        calendar = channel.manager.modules.get("calendar")
-        if not calendar:
-            return api_result("calendar module not available", success=False)
-        if request.method != "GET" and channel.config.get("require_login", False) and not _verify_csrf(request):
-            return api_result("CSRF token missing or invalid", success=False)
-        try:
-            return api_result(await getattr(calendar, fn)(*args))
-        except Exception as e:
-            return api_result(str(e), success=False)
-
-    @app.get("/api/calendar/account")
-    async def calendar_account(request: fastapi.Request):
-        """The current user's connected calendar (iCloud or Outlook), if any, and their Outlook accounts"""
-        return await _calendar_call(request, "_panel_account")
-
-    @app.post("/api/calendar/account/outlook")
-    async def calendar_connect_outlook(request: fastapi.Request):
-        """Puts reminders in the calendar of an Outlook account connected in Settings > Email"""
-        body = await request.json()
-        return await _calendar_call(request, "_panel_connect_outlook", str(body.get("account_id") or ""))
-
-    @app.post("/api/calendar/account")
-    async def calendar_connect(request: fastapi.Request):
-        """Connects iCloud (signs in and lists the calendars first, so only a working account is saved)"""
-        body = await request.json()
-        return await _calendar_call(
-            request, "_panel_connect", str(body.get("username") or ""), str(body.get("password") or ""))
-
-    @app.post("/api/calendar/account/calendar")
-    async def calendar_choose(request: fastapi.Request):
-        """Picks which of the account's calendars reminders go in"""
-        body = await request.json()
-        return await _calendar_call(request, "_panel_choose_calendar", str(body.get("id") or body.get("url") or ""))
-
-    @app.post("/api/calendar/account/test")
-    async def calendar_test(request: fastapi.Request):
-        """Reaches the connected calendar again and refreshes its list of calendars"""
-        return await _calendar_call(request, "_panel_test")
-
-    @app.delete("/api/calendar/account")
-    async def calendar_disconnect(request: fastapi.Request):
-        """Disconnects the calendar (an iCloud password is forgotten; an Outlook account stays in Email)"""
-        return await _calendar_call(request, "_panel_disconnect")
+    # (the connected calendar is the calendar module's: /api/ext/calendar/account/*, opened
+    # from the sidebar's Calendar tab)
 
     # ----------------------------
     # Scheduled jobs (settings > schedule, and the strip on a job's chat)
@@ -2531,7 +2442,7 @@ async def create_fastapi(channel):
     @app.post("/api/schedule/welcome")
     async def schedule_welcome(request: fastapi.Request):
         """The Check-ins welcome chat: {} on page load makes it if the user should have it,
-        {"enabled": true/false} is the switch in Settings > Schedule"""
+        {"enabled": true/false} is the switch in the scheduler module's Jobs tab"""
         if channel.config.get("require_login", False) and not _verify_csrf(request):
             return api_result("CSRF token missing or invalid", success=False)
         uctx, _ = await _get_uctx(request)
@@ -2738,14 +2649,8 @@ if (popup) {{
         """returns any relevant data for the webUI to use"""
         data = {
             "max_context": core.config.get("api", "max_context"),
-            # the settings modal only shows its memories tab when the module is loaded
-            "memory_available": "memory" in channel.manager.modules,
-            # same for the email tab and the mail module
+            # the settings modal only shows its email tab when the mail module is loaded
             "mail_available": "mail" in channel.manager.modules,
-            # and the schedule tab and the scheduler module
-            "schedule_available": "scheduler" in channel.manager.modules,
-            # and the calendar tab (connecting iCloud) and the calendar module
-            "calendar_available": "calendar" in channel.manager.modules,
         }
 
         return api_result(data)

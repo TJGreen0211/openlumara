@@ -97,6 +97,27 @@ class RetiredKeysTest(unittest.TestCase):
         for key in RETIRED:
             self.assertNotIn(key, on_disk["api"])
 
+    def test_old_docs_folder_is_renamed_and_saved(self):
+        # upstream moved the docs module's folder from openlumara_docs/ to docs/
+        data = copy.deepcopy(SCHEMA)
+        data["modules"]["settings"]["docs"] = {"folders": ["openlumara_docs/", "~/recipes"], "insert_system_prompt": True}
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f)
+
+        core.config.load(self.cfg)
+
+        with open(self.cfg, encoding="utf-8") as f:
+            saved = yaml.safe_load(f)
+        self.assertEqual(saved["modules"]["settings"]["docs"]["folders"], ["docs", "~/recipes"])
+        self.assertTrue(saved["modules"]["settings"]["docs"]["insert_system_prompt"])
+
+    def test_rename_keeps_other_folders_and_drops_a_duplicate(self):
+        cfg = {"modules": {"settings": {"docs": {"folders": ["docs", "openlumara_docs", "~/x/openlumara_docs"]}}}}
+        core.config.rename_setting_values(cfg)
+        self.assertEqual(cfg["modules"]["settings"]["docs"]["folders"], ["docs", "~/x/openlumara_docs"])
+        for broken in ({}, {"modules": None}, {"modules": {"settings": None}}, None):
+            core.config.rename_setting_values(broken)
+
     def test_strip_ignores_missing_or_non_dict_sections(self):
         core.config.strip_retired_keys({})
         core.config.strip_retired_keys({"api": None})

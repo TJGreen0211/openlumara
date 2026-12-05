@@ -332,7 +332,7 @@ UI_STORE = {
     },
 
     async openSettings(section = null) {
-        // Settings opened on one section (eg. 'schedule'), for a button that leads there
+        // Settings opened on one section (eg. 'api'), for a button that leads there
         this.settingsSection = section;
         await this.openModal('settings');
     },

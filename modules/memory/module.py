@@ -1,6 +1,7 @@
 import core
 import core.embeddings
 import core.memory_store
+import channels.webui.api as webui
 import asyncio
 import hashlib
 import json
@@ -1116,6 +1117,132 @@ class Memory(core.module.Module):
         await self._changed(name_relevant=memory.get("content"))
         await self._embed_missing(store)
         return _panel_item(memory)
+
+    # ------------------
+    # webui sidebar panel (upstream's modules/memory/webui/, /api/ext/memory/<path>). the
+    # routes keep upstream's names and item shape, but run on this fork's store through the
+    # _panel_* methods above (per user, forget can be undone, edits re-embed). upstream's
+    # tags are this fork's categories: an item's one tag is its category, and the panel's
+    # tag filter picks a category
+    # ------------------
+    @staticmethod
+    def _ui_item(memory: dict) -> dict:
+        return {
+            "id": memory["id"],
+            "content": memory["content"],
+            "tags": [memory["category"]],
+            "category": memory["category"],
+            "pinned": bool(memory.get("pinned")),
+            "date_created": memory.get("created_at") or "",
+        }
+
+    @staticmethod
+    def _ui_limit(query, default, maximum):
+        try:
+            limit = int((query or {}).get("limit", default) or default)
+        except (TypeError, ValueError):
+            limit = default
+        return max(1, min(limit, maximum))
+
+    async def _ui_all(self, category: str = "", pinned: bool = None) -> list:
+        """the user's memories, newest first (as upstream lists them)"""
+        category = category if category in core.memory_store.CATEGORIES else None
+        memories = await self._run(self._store().list, category=category, pinned=pinned, limit=1000)
+        return sorted(memories, key=lambda m: m.get("created_at") or "", reverse=True)
+
+    @webui.route("tags")
+    async def _route_tags(self, body=None, query=None):
+        """the categories that have memories, in the panel's current tab"""
+        pinned = True if (query or {}).get("tab") == "pinned" else None
+        used = {m["category"] for m in await self._ui_all(pinned=pinned)}
+        return [c for c in core.memory_store.CATEGORIES if c in used]
+
+    @webui.route("list")
+    async def _route_list(self, body=None, query=None):
+        memories = await self._ui_all((query or {}).get("tag", ""))
+        return [self._ui_item(m) for m in memories[:self._ui_limit(query, 100, 1000)]]
+
+    @webui.route("list_pinned")
+    async def _route_list_pinned(self, body=None, query=None):
+        return [self._ui_item(m) for m in await self._ui_all((query or {}).get("tag", ""), pinned=True)]
+
+    @webui.route("search")
+    async def _route_search(self, body=None, query=None):
+        """memories containing every word of q, then the ones that match it by meaning
+        (the same search the settings list had)"""
+        q = str((query or {}).get("q", "")).strip()
+        if not q:
+            return []
+        memories = await self._ui_all((query or {}).get("tag", ""))
+        words = q.lower().split()
+        found = [m for m in memories if all(w in m["content"].lower() for w in words)]
+        by_id = {m["id"]: m for m in memories}
+        shown = {m["id"] for m in found}
+        found += [by_id[i] for i in await self._panel_search(q) if i in by_id and i not in shown]
+        return [self._ui_item(m) for m in found[:self._ui_limit(query, 30, 200)]]
+
+    @webui.route("status")
+    async def _route_status(self, body=None, query=None):
+        """fork: the categories, and a note while meaning search is unavailable"""
+        data = await self._panel_list()
+        return {"categories": data["categories"], "model_note": data["model_note"]}
+
+    @webui.route("add", method="POST")
+    async def _route_add(self, body=None, query=None):
+        """fork: remember something from the panel"""
+        content = str((body or {}).get("content") or "").strip()
+        if not content:
+            return self.result("A memory can't be empty", success=False)
+        return self._ui_item(await self._panel_add(content, str((body or {}).get("category") or "fact")))
+
+    async def _ui_change(self, body, **changes):
+        memory_id = (body or {}).get("id")
+        if not memory_id:
+            return self.result("no memory id given", success=False)
+        try:
+            return self._ui_item(await self._panel_update(memory_id, **changes))
+        except ValueError as e:
+            return self.result(str(e), success=False)
+
+    @webui.route("pin", method="POST")
+    async def _route_pin(self, body=None, query=None):
+        return await self._ui_change(body, pinned=True)
+
+    @webui.route("unpin", method="POST")
+    async def _route_unpin(self, body=None, query=None):
+        return await self._ui_change(body, pinned=False)
+
+    @webui.route("update", method="POST")
+    async def _route_update(self, body=None, query=None):
+        content = (body or {}).get("content")
+        if content is None or not str(content).strip():
+            return self.result("memory content cannot be empty", success=False)
+        category = (body or {}).get("category")
+        if category is not None and category not in core.memory_store.CATEGORIES:
+            return self.result(f"unknown category '{category}'", success=False)
+        return await self._ui_change(body, content=str(content).strip(), category=category)
+
+    @webui.route("delete", method="POST")
+    async def _route_delete(self, body=None, query=None):
+        """forgets the memory: it can be brought back with restore"""
+        memory_id = (body or {}).get("id")
+        if not memory_id:
+            return self.result("no memory id given", success=False)
+        try:
+            return await self._panel_forget(memory_id)
+        except ValueError as e:
+            return self.result(str(e), success=False)
+
+    @webui.route("restore", method="POST")
+    async def _route_restore(self, body=None, query=None):
+        """fork: undo for delete"""
+        memory_id = (body or {}).get("id")
+        if not memory_id:
+            return self.result("no memory id given", success=False)
+        try:
+            return self._ui_item(await self._panel_restore(memory_id))
+        except ValueError as e:
+            return self.result(str(e), success=False)
 
     # ------------------
     # tools

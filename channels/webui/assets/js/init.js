@@ -30,9 +30,7 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store('meets', MEETS_STORE);
     Alpine.store('speech', SPEECH_STORE);
     Alpine.store('artifact', ARTIFACT_STORE);
-    Alpine.store('memories', MEMORIES_STORE);
     Alpine.store('mail', MAIL_STORE);
-    Alpine.store('calendar', CALENDAR_STORE);
     Alpine.store('schedule', SCHEDULE_STORE);
     Alpine.store('commands', COMMANDS_STORE);
     Alpine.store('update', UPDATE_STORE);

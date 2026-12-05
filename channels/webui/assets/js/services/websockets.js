@@ -508,6 +508,8 @@ async function handleWebSocketMessage(data) {
 
         case "schedule_updated":
             await Alpine.store('schedule').load();
+            // the scheduler module's Jobs tab listens for this
+            window.dispatchEvent(new CustomEvent('schedule-updated'));
             break;
 
         case "log":
