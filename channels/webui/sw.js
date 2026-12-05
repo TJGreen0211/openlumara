@@ -82,7 +82,8 @@ self.addEventListener('fetch', (event) => {
   // the hash, which is a new url (and a new service worker that drops this
   // cache). serve them cache-first so a page load doesn't wait on ~70 requests
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/assets/') && url.searchParams.has('v')) {
+  if ((url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ext-assets/'))
+      && url.searchParams.has('v')) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;

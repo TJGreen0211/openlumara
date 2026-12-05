@@ -1,12 +1,14 @@
 /* -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
-   scheduler sidebar panel + job modal logic. Talks to /api/ext/scheduler/. */
+   Check-ins sidebar panel + job modal logic. Talks to /api/ext/scheduler/. */
 /* fork: jobs are the fork's (core/scheduler.py): reminders and tasks with a title, per
    user, in the owner's timezone. No channel select (a WebUI user's jobs report back in the
-   WebUI). Added: pause / resume, run now, open the job's chat, the Check-ins welcome
-   switch (the core `schedule` store), calendar reminders that can only be paused or
-   deleted, and reloading when the schedule changes elsewhere (`schedule-updated`). */
+   WebUI). Added: pause / resume, run now, open the job's chat, per-job unread dots, an
+   Earlier section for welcome and old Check-ins chats, the Check-ins welcome switch (the
+   core `schedule` store), calendar reminders that can only be paused or deleted, and
+   reloading when the schedule changes elsewhere (`schedule-updated`). */
 const SCHEDULER_PANEL = {
     jobs: [],
+    chats: [],
     loading: false,
     loaded: false,
     error: "",
@@ -34,13 +36,40 @@ const SCHEDULER_PANEL = {
         this.error = "";
 
         try {
-            this.jobs = await simpleApiFetch("/api/ext/scheduler/list") || [];
+            // fork: jobs plus the Check-ins chats they report to, for unread dots and Earlier
+            const [jobs, listed] = await Promise.all([
+                simpleApiFetch("/api/ext/scheduler/list"),
+                simpleApiFetch("/api/chats?offset=0&limit=50&category=Check-ins"),
+            ]);
+            this.jobs = jobs || [];
+            this.chats = Array.isArray(listed) ? listed : ((listed && listed.messages) || []);
             this.loaded = true;
         } catch (e) {
             this.error = this.errorText(e);
         } finally {
             this.loading = false;
         }
+    },
+
+    // fork: an unread dot for a job whose Check-ins chat has new results
+    unread(job) {
+        if (!job) return false;
+        return this.chats.some(chat => {
+            if (!chat || !chat.metadata || !chat.metadata.unread) return false;
+            return (!!job.chat_id && chat.id === job.chat_id)
+                || (!!job.id && chat.metadata.scheduled_job === job.id);
+        });
+    },
+
+    // fork: the welcome chat and old Check-ins chats with no active job behind them
+    earlier() {
+        const activeIds = new Set(this.jobs.map(job => job.id).filter(Boolean));
+        const activeChats = new Set(this.jobs.map(job => job.chat_id).filter(Boolean));
+        return this.chats.filter(chat => {
+            if (!chat || !chat.id) return false;
+            const meta = chat.metadata || {};
+            return !activeIds.has(meta.scheduled_job) && !activeChats.has(chat.id);
+        });
     },
 
     // fork: "Reminder" / "Task" / the module a job belongs to (a calendar reminder)
@@ -171,23 +200,33 @@ const SCHEDULER_PANEL = {
         if (this.busy[job.id]) return;
         this.busy = { ...this.busy, [job.id]: true };
         this.error = "";
+        let actionError = "";
         try {
             await simpleApiPost(url, body);
         } catch (e) {
-            this.error = this.errorText(e);
+            actionError = this.errorText(e);
+            this.error = actionError;
         } finally {
             const { [job.id]: _, ...rest } = this.busy;
             this.busy = rest;
             // the job may have changed underneath us (ran, or was removed by the AI)
             await this.load();
+            if (actionError) this.error = actionError;
         }
     },
 
     // fork: the chat a job reports to (a repeating job's own chat in Check-ins)
     async openChat(job) {
-        if (!job.chat_id) return;
+        if (!job || !job.chat_id) return;
         await Alpine.store("schedule").openChat(job);
         if (Alpine.store("ui").isMobile) Alpine.store("ui").closeSidebar();
+        // opening may clear unread state: refresh the dots and Earlier rows
+        await this.load();
+    },
+
+    // fork: an Earlier row is an old chat, so open it by chat id
+    async openEarlier(chat) {
+        await this.openChat({ chat_id: chat.id });
     },
 
     errorText(e) {

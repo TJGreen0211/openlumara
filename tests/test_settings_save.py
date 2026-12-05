@@ -25,6 +25,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -135,6 +136,15 @@ class _FakeManager:
         self.reloaded.append(name)
 
 
+class _FakeExtensionModule:
+    """Minimal module with a discoverable WebUI extension."""
+    settings = {"label": {"type": "text", "default": ""}}
+
+    def __init__(self):
+        self.name = "ext_settings_save"
+        self.config = _FakeConfig({"enable_webui_extension": True, "label": "from settings"})
+
+
 class _FakeUsers:
     roles = {"root": "admin", "bob": "user"}
 
@@ -167,6 +177,13 @@ class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
 
     def log(self, *args, **kwargs):
         pass
+
+    def _get_session_secret(self):
+        return "test-session-secret"
+
+
+class _ExtensionFakeChannel(webui_mod.Webui, _FakeChannel):
+    """Fake channel with the real Webui methods, so asset version changes are observable."""
 
     def _get_session_secret(self):
         return "test-session-secret"
@@ -304,6 +321,77 @@ class AdminSaveTest(_SettingsTest):
         self._login("root")
         self._save({"modules": {"settings": {"coder": {"aliases": {"b": "2"}}}}})
         self.assertEqual(_config_mod.config["modules"]["settings"]["coder"]["aliases"], {"a": "1", "b": "2"})
+
+
+class ExtensionAssetVersionTest(_SettingsTest):
+    """Runtime extension toggles must refresh the service-worker asset version."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        module_name = "ext_settings_save"
+        fixture = os.path.join(self.tmp, "modules", module_name, "webui")
+        css_dir = os.path.join(fixture, "assets", "css")
+        js_dir = os.path.join(fixture, "assets", "js")
+        sidebar_dir = os.path.join(fixture, "templates", "sidebars")
+        for directory in (css_dir, js_dir, sidebar_dir):
+            os.makedirs(directory)
+        self._write(os.path.join(css_dir, "ext.css"), "#ext-settings { color: red; }\n")
+        self._write(os.path.join(js_dir, "ext.js"), "console.log('ext-settings');\n")
+        self._write(os.path.join(sidebar_dir, "panel.html"), '<div id="ext-settings-panel"></div>')
+
+        # channel._sw_assets uses the channel's own assets folder; this makes a
+        # recomputed _sw_version observable there too
+        core_css_dir = os.path.join(self.tmp, "assets", "css")
+        os.makedirs(core_css_dir)
+        self._write(os.path.join(core_css_dir, "probe.css"), ".probe { color: blue; }\n")
+
+        modules_pkg = types.ModuleType("modules")
+        modules_pkg.__path__ = [os.path.join(self.tmp, "modules")]
+        patcher = unittest.mock.patch.dict(sys.modules, {"modules": modules_pkg})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.channel = _ExtensionFakeChannel(self.tmp, require_login=self.require_login)
+        self.channel.manager.modules[module_name] = _FakeExtensionModule()
+        self.client = TestClient(await webui_mod.create_fastapi(self.channel), follow_redirects=False)
+
+        # the extension starts off, then a settings toggle turns it on at runtime
+        self.channel.setup_ui_extensions()
+        self.channel._sw_version = self.channel._compute_cache_version()
+        self.channel._sw_assets = self.channel._compute_sw_assets()
+        self.version_before = self.channel._sw_version
+        self.assets_before = list(self.channel._sw_assets)
+        self.assertEqual(self.channel._ui_asset_urls("css"), [])
+
+    @staticmethod
+    def _write(path, content):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    async def test_toggling_a_webui_extension_on_refreshes_asset_version(self):
+        self._login("root")
+        self.assertEqual(
+            self.client.get("/api/system/version").json()["data"]["version"],
+            self.version_before,
+        )
+
+        self._save({"toggles": {"modules": {"enable": ["ext_settings_save"]}}})
+
+        self.assertIn("ext_settings_save", _config_mod.config["modules"]["enabled"])
+        self.assertEqual(
+            self.channel._ui_asset_urls("css"),
+            ["/ext-assets/ext_settings_save/css/ext.css"],
+            "the save must rebuild the live extension asset state",
+        )
+        self.assertNotEqual(
+            self.channel._sw_version, self.version_before,
+            "enabling an extension changes the files the service worker caches",
+        )
+        self.assertEqual(
+            self.client.get("/api/system/version").json()["data"]["version"],
+            self.channel._sw_version,
+        )
+        self.assertNotEqual(self.channel._sw_assets, self.assets_before)
 
 
 class RegularUserSaveTest(_SettingsTest):

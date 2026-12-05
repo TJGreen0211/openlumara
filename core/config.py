@@ -1087,6 +1087,21 @@ def _merge_user_config_over(global_config, username):
         if k not in merged:
             merged[k] = copy.deepcopy(v)
 
+    # Fill missing nested keys before user overrides: an existing api section
+    # must not hide defaults such as api.voice_enabled.
+    for section in PER_USER_KEYS:
+        defaults = default_config.get(section)
+        if not isinstance(defaults, dict) or not isinstance(merged.get(section), dict):
+            continue
+        merged[section] = _deep_merge(copy.deepcopy(defaults), merged[section])
+
+    core_defaults = default_config.get("core")
+    if isinstance(core_defaults, dict) and isinstance(merged.get("core"), dict):
+        merged["core"] = dict(merged["core"])
+        for key in PER_USER_CORE_KEYS:
+            if key in core_defaults and key not in merged["core"]:
+                merged["core"][key] = copy.deepcopy(core_defaults[key])
+
     if not user_config:
         return merged
 
@@ -1102,6 +1117,8 @@ def _merge_user_config_over(global_config, username):
     if "core" in user_config and isinstance(user_config["core"], dict):
         if "core" not in merged or not isinstance(merged["core"], dict):
             merged["core"] = {}
+        else:
+            merged["core"] = dict(merged["core"])
         for key in PER_USER_CORE_KEYS:
             if key in user_config["core"]:
                 merged["core"][key] = user_config["core"][key]

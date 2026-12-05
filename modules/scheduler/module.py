@@ -3,16 +3,18 @@ import channels.webui.api as webui
 
 
 class Scheduler(core.module.Module):
-    """Lets your AI remind you of things and do tasks for you at set times, once or on repeat. One-off reminders \
-and tasks come back to the chat you asked in; repeating ones get a chat of their own under Check-ins. Times are in \
-your own timezone. You can see, add, change, pause and delete your jobs in the sidebar's Jobs tab."""
+    """Reminders and tasks the AI runs at set times, once or on repeat. One-off jobs come back \
+to the chat you asked in; repeating ones get a chat of their own in Check-ins. Times are in your \
+own timezone. The sidebar's Check-ins panel is the one place for everything the assistant does \
+on its own: it lists schedules and holds the welcome switch."""
     category = "core"
 
     settings = {
         "checkins_welcome": {
             "default": True,
             "description": "Give each user a chat in Check-ins that walks them through what the assistant can do "
-                           "on its own. Users can delete it or turn it off in the sidebar's Jobs tab."
+                           "on its own. Users can delete it or turn off the welcome switch at the bottom of the "
+                           "sidebar's Check-ins panel."
         },
         "insert_system_prompt": {
             "default": True,
@@ -66,7 +68,7 @@ your own timezone. You can see, add, change, pause and delete your jobs in the s
         modules = self.manager.modules
         repeating = self.config.get("allow_recurring_jobs", True)
         lines = [
-            "**Check-ins** is where I keep the things I do for you on my own. Here's what I can do:",
+            "**Check-ins** is one panel. I keep everything I do on my own in Check-ins. Here's what I can do:",
             "",
             "**Remind you.** Just ask, in any chat:",
             '- "Remind me to call the dentist at 3pm."',
@@ -106,13 +108,14 @@ your own timezone. You can see, add, change, pause and delete your jobs in the s
             + ("Each repeating job gets a chat of its own here in Check-ins. " if repeating else "")
             + "A dot in the sidebar marks anything new.",
             "",
-            "**Changing them.** The sidebar's Jobs tab lists everything: add, edit, pause, run now or delete. "
+            "**Changing them.** The Check-ins panel lists your schedules and everything else I do on my own: "
+            "add, edit, pause, run now or delete. "
             'Or just ask me: "what have I got scheduled?", "stop the inbox check".',
             "",
             "Want to try? Reply here with something you'd like me to do for you.",
             "",
-            "_Don't need this? Delete this chat, or turn it off in the Jobs tab. Anything you schedule "
-            "later still shows up in Check-ins._",
+            "_Don't need this? Delete this chat, or turn off the welcome switch at the bottom of the "
+            "Check-ins panel. Anything you schedule later still shows up in Check-ins._",
         ]
         return "\n".join(lines)
 
@@ -220,7 +223,7 @@ shows at_time.
     async def on_user_deleted(self, username):
         self._engine.forget_owner(username)
 
-    # -- the sidebar's Jobs tab (webui/), at /api/ext/scheduler/<path> --
+    # -- the sidebar's Check-ins panel (webui/), at /api/ext/scheduler/<path> --
     # fork: upstream's route names (list, create, update, delete) and panel. Upstream's
     # routes edit one global job list and are admin-only; these go through the fork's
     # engine for the logged-in user, so every user manages their own jobs and

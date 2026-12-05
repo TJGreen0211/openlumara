@@ -156,6 +156,45 @@ class RetiredKeysTest(unittest.TestCase):
         for broken in ({}, {"channels": None}, {"channels": {"settings": None}}, None):
             core.config.move_setting_keys(broken)
 
+    def test_voice_enabled_defaults_in_when_missing_but_user_false_wins(self):
+        # A post-migration global config may have an api section that predates
+        # voice_enabled; the per-user api section can be just as incomplete.
+        data = copy.deepcopy(SCHEMA)
+        data["api"] = {"url": "http://example:5002/v1", "key": "k"}
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f)
+        core.config.load(self.cfg)
+        self.assertIn("api", core.config.config)
+        self.assertNotIn("voice_enabled", core.config.config["api"])
+
+        def fake_data_path(subpath=None, user=None):
+            base = os.path.join(self.tmp, user) if user else self.tmp
+            return os.path.join(base, subpath) if subpath else base
+
+        for name, user_api in (
+            ("alice", {"url": "http://alice:5002/v1"}),
+            ("bob", {"voice_enabled": False}),
+        ):
+            user_dir = os.path.join(self.tmp, name)
+            os.makedirs(user_dir)
+            with open(os.path.join(user_dir, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"api": user_api}, f)
+
+        with open(os.path.join(self.tmp, "alice", "config.json"), encoding="utf-8") as f:
+            self.assertNotIn("voice_enabled", json.load(f)["api"])
+
+        cache = getattr(core.config.load_user_config, "_cache", {})
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with mock.patch.object(core, "get_data_path", side_effect=fake_data_path):
+            for name, expected in (("alice", True), ("bob", False)):
+                token = core.current_user.set(name)
+                try:
+                    self.assertIs(core.config.get("api", "voice_enabled"), expected)
+                finally:
+                    core.current_user.reset(token)
+
     def test_strip_ignores_missing_or_non_dict_sections(self):
         core.config.strip_retired_keys({})
         core.config.strip_retired_keys({"api": None})

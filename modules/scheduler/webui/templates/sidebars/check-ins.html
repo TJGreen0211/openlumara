@@ -1,13 +1,14 @@
 {# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
-   scheduler sidebar tab: all scheduled jobs with edit/delete and a
-   create modal. logic lives in assets/js/scheduler.js (SCHEDULER_PANEL). #}
+   Check-ins sidebar panel: everything the assistant does on its own, with job cards,
+   unread results and older chats. Logic lives in assets/js/scheduler.js (SCHEDULER_PANEL). #}
 {# fork: the user's own reminders and tasks (core/scheduler.py). Each card names its kind,
    with pause / run now / open chat (from Settings > Schedule, which this replaces); calendar
-   reminders can't be edited here. The Check-ins welcome switch is at the bottom. #}
+   reminders can't be edited here. Earlier holds the welcome chat and old Check-ins chats.
+   The Check-ins welcome switch is at the bottom. #}
 <div class="sched-panel" x-data="schedulerPanelComponent()" x-intersect.enter="refresh()">
 
     <div class="sched-header">
-        <span class="sched-title">Jobs</span>
+        <span class="sched-title">Check-ins</span>
         <div class="sched-header-actions">
             <button type="button" class="sched-icon-btn" title="Add job" @click="openCreate()">
                 {% include 'svg/add.svg' %}
@@ -20,7 +21,7 @@
 
     <div class="sched-list">
         <template x-if="loading">
-            <div class="sched-empty">loading jobs..</div>
+            <div class="sched-empty">loading Check-ins..</div>
         </template>
 
         <template x-if="!loading && jobs.length === 0">
@@ -33,6 +34,7 @@
         <template x-for="job in jobs" :key="job.id">
             <article class="sched-card" :class="{ paused: job.paused }">
                 <div class="sched-card-top">
+                    <span class="sched-unread" x-show="unread(job)" title="unread results" aria-label="unread results"></span>
                     <span class="sched-when" x-text="job.schedule"></span>
                     <span class="sched-channel" x-text="kindLabel(job)"></span>
                     <div class="sched-actions">
@@ -57,6 +59,18 @@
                 </div>
             </article>
         </template>
+
+        {# fork: welcome and leftover Check-ins chats with no active job behind them #}
+        <div class="sched-earlier" x-show="earlier().length">
+            <div class="sched-earlier-title">Earlier</div>
+            <template x-for="chat in earlier()" :key="chat.id">
+                <button type="button" class="sched-earlier-row" @click="openEarlier(chat)">
+                    <span class="sched-earlier-dot" x-show="chat.metadata && chat.metadata.unread"
+                          aria-label="unread results"></span>
+                    <span class="sched-earlier-name" x-text="chat.title || 'Check-in'"></span>
+                </button>
+            </template>
+        </div>
     </div>
 
     <div class="sched-footer" x-show="error" x-text="error"></div>

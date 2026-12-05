@@ -248,16 +248,6 @@
     box-sizing: border-box;
 }
 
-.email-message-modal .email-untrusted-notice {
-    padding: 9px 11px;
-    border: 1px solid rgba(255, 190, 60, 0.35);
-    border-radius: 8px;
-    background: rgba(255, 190, 60, 0.09);
-    color: #ffd58a;
-    font-size: 12px;
-    line-height: 1.5;
-}
-
 .email-message-modal .email-message-status,
 .email-message-modal .email-message-error {
     padding: 14px 0;

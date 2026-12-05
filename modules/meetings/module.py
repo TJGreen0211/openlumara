@@ -5,7 +5,7 @@ import channels.webui.api as webui
 class Meetings(core.module.Module):
     """Records meetings into their own chats and writes a transcript and notes when you stop.
 
-    Use the record button in the chat header to start, or Start new meeting in an
+    Start a meeting from the Meetings panel, or use Start new meeting in an
     existing meeting room. Speaker labels come from the speech server when
     diarization is on; the recording is always kept in the browser as well.
     """

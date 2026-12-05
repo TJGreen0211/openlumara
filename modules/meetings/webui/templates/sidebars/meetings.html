@@ -1,0 +1,50 @@
+{# Meetings sidebar panel. Logic lives in assets/js/meeting-panel.js (MEETING_PANEL store). #}
+<div class="meeting-panel" x-data="meetingPanelComponent()" x-intersect.enter="refresh()">
+
+    <div class="meeting-panel-header">
+        <span class="meeting-panel-title">Meetings</span>
+        <button type="button" class="meeting-panel-refresh" title="Refresh meetings" aria-label="Refresh meetings" @click="refresh()">
+            {% include 'svg/reload.svg' %}
+        </button>
+    </div>
+
+    <button type="button" class="meeting-panel-start" title="Record a meeting"
+            :disabled="!!(!($store.settings.settings?.api?.voice_enabled) || $store.ui.meetingActive || $store.runs.isBusy($store.chat.selectedChat) || $store.voice.recording || $store.voice.transcribing || $store.voice._starting || ($store.meets && ($store.meets.active || $store.meets.stopping || $store.meets._starting)))"
+            @click="if ($store.ui.isMobile) { $store.ui.closeSidebar() } await $store.meets.startMeeting(); await refresh()">
+        {% include 'svg/record.svg' %}
+        <span x-text="$store.ui.meetingActive ? 'Meeting in progress' : 'Start meeting'"></span>
+    </button>
+
+    {# fork: moved from core sidebar; meetings need voice input enabled in Settings > Api #}
+    <template x-if="!$store.settings.settings?.api?.voice_enabled">
+        <button type="button" class="meeting-panel-voice-hint" title="Meetings need voice input"
+                @click="await $store.ui.openSettings('api')">
+            {% include 'svg/mic.svg' %}
+            <span>Turn on voice to record</span>
+        </button>
+    </template>
+
+    <div class="meeting-panel-list">
+        <template x-if="loading && chats.length === 0">
+            <div class="meeting-panel-empty">loading meetings..</div>
+        </template>
+        <template x-if="!loading && error">
+            <div class="meeting-panel-error" x-text="error" role="alert"></div>
+        </template>
+        <template x-if="!loading && !error && chats.length === 0">
+            <div class="meeting-panel-empty">Recorded meetings show up here, with their transcripts.</div>
+        </template>
+        <template x-for="chat in chats" :key="chat.id">
+            <button type="button" class="meeting-panel-chat"
+                    :class="{ selected: chat.id === $store.chat.selectedChat }"
+                    :title="chat.title || 'New chat'"
+                    @click="await $store.chat.loadChat(chat.id); if ($store.ui.isMobile) { $store.ui.closeSidebar() }">
+                <span class="meeting-panel-chat-icon">{% include 'svg/meetings.svg' %}</span>
+                <span class="meeting-panel-chat-title" x-text="chat.title || 'New chat'"></span>
+                <span class="meeting-panel-chat-arrow" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+                </span>
+            </button>
+        </template>
+    </div>
+</div>

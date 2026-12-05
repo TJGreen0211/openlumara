@@ -400,3 +400,174 @@
         width: auto;
     }
 }
+
+/* ==========================================================================
+ *  Meetings sidebar panel
+ *
+ *  scoped under .meeting-panel: no core #chat-list ids are reused here
+ * ========================================================================== */
+.meeting-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 10px;
+    color: var(--text-primary);
+}
+
+.meeting-panel .meeting-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.meeting-panel .meeting-panel-title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.meeting-panel .meeting-panel-refresh {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.meeting-panel .meeting-panel-refresh svg {
+    width: 14px;
+    height: 14px;
+}
+
+.meeting-panel .meeting-panel-refresh:hover {
+    color: var(--accent);
+    border-color: var(--border-color);
+}
+
+.meeting-panel .meeting-panel-start,
+.meeting-panel .meeting-panel-voice-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: filter 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.meeting-panel .meeting-panel-start {
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    color: var(--bg-primary);
+}
+
+.meeting-panel .meeting-panel-start svg,
+.meeting-panel .meeting-panel-voice-hint svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+.meeting-panel .meeting-panel-start:hover:not(:disabled) {
+    filter: brightness(1.12);
+}
+
+.meeting-panel .meeting-panel-start:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.meeting-panel .meeting-panel-voice-hint {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.meeting-panel .meeting-panel-voice-hint:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.meeting-panel .meeting-panel-list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.meeting-panel .meeting-panel-empty,
+.meeting-panel .meeting-panel-error {
+    padding: 12px 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.meeting-panel .meeting-panel-error {
+    color: var(--error);
+}
+
+.meeting-panel .meeting-panel-chat {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.meeting-panel .meeting-panel-chat:hover,
+.meeting-panel .meeting-panel-chat.selected {
+    background: var(--bg-tertiary);
+    border-color: var(--border-color);
+}
+
+.meeting-panel .meeting-panel-chat-icon,
+.meeting-panel .meeting-panel-chat-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.meeting-panel .meeting-panel-chat-icon svg,
+.meeting-panel .meeting-panel-chat-arrow svg {
+    width: 16px;
+    height: 16px;
+}
+
+.meeting-panel .meeting-panel-chat-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+}
+
+.meeting-panel .meeting-panel-chat.selected .meeting-panel-chat-icon,
+.meeting-panel .meeting-panel-chat.selected .meeting-panel-chat-arrow {
+    color: var(--accent);
+}

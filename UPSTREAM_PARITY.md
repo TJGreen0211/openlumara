@@ -56,7 +56,7 @@ Do these in order: each one is what the next builds on.
    `mail`, `config`, `unsafe_shell`, `sandboxed_shell`). Modules in `user_modules/` need
    the decorator too.
 3. **The WebUI extension system** (done). A module ships WebUI pieces from
-   `<module>/webui/`: `templates/sidebars/*.html` (+ same-named `.svg`) become sidebar tabs,
+   `<module>/webui/`: `templates/sidebars/*.html` (+ same-named `.svg`) become module sidebar tabs,
    `templates/modals/*.html` are included in the modal area, a template at the same path
    as a core template fills that template's `extension_slot(...)` regions through macros,
    `assets/css|js` are added to the page and served from `/ext-assets/<module>/`, and
@@ -71,7 +71,12 @@ Do these in order: each one is what the next builds on.
    - Routes run as the logged-in user for free: `auth_middleware` sets
      `core.current_user` for every request.
    - Module WebUI files count toward the asset hash (`_compute_cache_version`), so the
-     stale-tab refresh fires when one changes.
+     stale-tab refresh fires when one changes. Fork assets use the same hash through
+     `_versioned_ui_asset_urls()`: CSS/JS links carry `?v=<hash>`, the exact URLs go in
+     the service-worker precache list, and `sw.js` serves versioned `/ext-assets/`
+     cache-first. `setup_ui_extensions()` recomputes the hash and precache list after a
+     runtime extension toggle. Covered by `tests/test_webui_extensions.py` and
+     `tests/test_settings_save.py`.
    - The login page gets no module CSS: `/ext-assets/` needs a login (upstream links it
      anyway, and it fails to load).
 
@@ -89,20 +94,31 @@ Do these in order: each one is what the next builds on.
    `index.html`, `components/sidebar_swipe.js`), and module tabs come from
    `extension_sidebars()`. The sidebar slots (`top`, `above_chat_list`,
    `top_of_chat_list`, `sidebar_bottom`) are in place. Fork changes (marked `fork:`):
-   - Built-in tabs `checkins` and `meetings` next to Chats (`''`), sharing `#chat-list`,
-     with an unread dot (`.tab-dot`). `ui.setSidebarTab` shows their category through
-     `chat.showPanel`, and `ui.followChatPanel` (called when the chat store's category
-     changes) moves the sidebar to an opened chat's tab, unless a module tab is showing.
+   - Chats (`''`) is the only core chat-list tab; there are no built-in Check-ins or
+     Meetings tabs and `#chat-list` belongs only to Chats. Check-ins
+     (`scheduler/check-ins`) and Meetings (`meetings/meetings`) are ordinary module tabs
+     registered from `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins,
+     Meetings, Calendar, Email, Memories, Docs, Settings, with Settings in the footer.
+     With the scheduler or meetings module (or its WebUI extension) off, its tab is
+     absent and old chats remain search-only. `ui.followChatPanel` follows explicitly
+     opened or reapplied chats only to tabs that are rendered; a reserved-category chat
+     with its module off cannot select the missing tab, so from Chats the sidebar stays
+     on Chats and the chat is search-only. Background reloads (`stream_complete`,
+     `user_message_added`) pass `follow: false` and do not move the sidebar; explicit
+     opens and manual reloads still follow module-backed tabs.
    - The tab list always shows (upstream hides it until a module adds a tab), so the
      shell's `init()` doesn't un-collapse the sidebar.
    - Settings shows for every user (upstream: only with `enable_admin_settings`); the
-     phone's close button, the swipe script and `showSidebarPanel` open and close
-     through `ui.openSidebar`/`closeSidebar` (history, so the back gesture closes it).
+     phone's close button, the swipe script, `showSidebarPanel`, mobile chat rows and
+     search results open/close through `ui.openSidebar`/`closeSidebar` (history, so the
+     Android back gesture closes it). `_updateViewportHeight()` keeps the resting
+     height while the composer keyboard is open and follows the real `innerHeight`
+     once it closes, so desktop-to-mobile resize shrinks the layout.
    - The phone breakpoint in the copied CSS is this fork's (`max-width: 768px`);
      upstream also counts portrait tablets. `cycleSidebarTab` uses `notify` (the fork
      has no `toast`).
    - Kept from the fork: the chat list's contents (category menu, search, date
-     headings, per-tab empty states and bottom actions) and the « collapse button.
+     headings, empty state and bottom actions) and the « collapse button.
 
 After those:
 
@@ -132,11 +148,22 @@ After those:
     Check-ins chat (`chat_id=None`). Calendar reminder jobs (`handler`) can be paused or
     deleted there, not edited. Upstream's tool cards (`chat/tool_displays.html`,
     `custom_tool_views/`) need upstream's tool-display core first; not part of this step.
+  - Follow-up (user, 2026-12-05): Check-ins and Jobs are one scheduler module panel,
+    `scheduler/check-ins`; the built-in Check-ins tab and the Jobs tab are gone. The
+    panel shows job cards with unread dots and open-chat actions, an Earlier list for
+    welcome and deleted-job chats, and the welcome switch at the bottom. Chats is the
+    only core chat-list tab; explicitly opening or reapplying a chat follows its tab,
+    including module-backed tabs that are rendered. Card actions stay visible on touch
+    devices and keyboard focus, and action errors survive the post-action panel reload.
+    Covered by `tests/test_checkins_panel.js` (including action errors, touch/focus
+    actions and Earlier rows), `tests/test_sidebar_panels.js` and the additions to
+    `tests/test_scheduler.py`.
   - Calendar: "New event" keeps today's behaviour, going to the connected iCloud or
     Outlook calendar (`add_reminder`) and otherwise to a local event with a reminder;
     panel reminders arrive in a Check-ins chat. Updates go through `edit_event` (moves
     the reminder job, changes the remote copy); the panel must keep all-day events
-    all-day (pass no time) and use the user's timezone for "today". Drop upstream's
+    all-day (pass no time) and use the user's timezone for "today". Event actions stay
+    visible without hover on touch devices and with keyboard focus. Drop upstream's
     "notify via" channel select (WebUI owners always get WebUI delivery). Never return
     account data beyond whitelisted fields. Settings > Calendar goes too, for the closest
     parity (upstream has no calendar settings section): connecting iCloud or Outlook moves
@@ -158,19 +185,24 @@ After those:
   the header new-meeting button inside meeting rooms and the live bar/completion card
   (both in upstream's `extension_slot` regions), their CSS, and the JSON session routes
   (`session/start`, `session/finish`, `session/discard`, with the id in the body because
-  `/api/ext/` routes match exact paths). The module is on by default; with it off,
-  existing meeting chats stay in the Meetings tab as ordinary chats. The global
-  "Record a meeting" header button was removed because Start meeting lives in the
-  Meetings sidebar tab; the room header keeps its "Start new meeting" button.
-  Decisions (user, 2026-12-04): the two audio-upload routes (`/api/meeting/diarize`,
-  `/api/meeting/session/{id}/audio`) stay in core, since `/api/ext/` takes JSON only and
-  changing that would fork upstream's route code. The pieces with no extension slot stay
-  in core, shown only while the module is on: "Convert to meeting room", the mic lock
-  while recording, and the meeting divider. The Meetings tab, `MEETINGS_CATEGORY`,
-  `category_allowed` and `MEETING_CUTOFF` stay in core. Core code that reads the meets
-  store uses a safe getter (`ui.meetingActive`) or is gated by `meetings_enabled`, which
-  checks the enabled module list and the module's WebUI extension flag; all meeting routes
-  use the same effective state. It works when the module is off and no store exists.
+  `/api/ext/` routes match exact paths).
+  The module is on by default. Meetings is now the module panel `meetings/meetings`,
+  with Start meeting and a list of past meeting chats; Start is disabled while
+  `api.voice_enabled` is off, and the module docstring points to the panel. The global
+  "Record a meeting" header button was removed, while the room header keeps its
+  "Start new meeting" button. This reverses the earlier 2026-12-04 decision that the
+  Meetings tab stay in core: there is no built-in Meetings tab. With the module or its
+  WebUI extension off, the tab is absent and existing meeting chats are search-only.
+  Decisions (user, 2026-12-04, amended 2026-12-05): the two audio-upload routes
+  (`/api/meeting/diarize`, `/api/meeting/session/{id}/audio`) stay in core, since
+  `/api/ext/` takes JSON only and changing that would fork upstream's route code. The
+  pieces with no extension slot stay in core, shown only while the module is on:
+  "Convert to meeting room", the mic lock while recording, and the meeting divider.
+  `MEETINGS_CATEGORY`, `category_allowed` and `MEETING_CUTOFF` remain unchanged in core
+  as reserved storage categories/rules. Core code that reads the meets store uses a safe
+  getter (`ui.meetingActive`) or is gated by `meetings_enabled`, which checks the enabled
+  module list and the module's WebUI extension flag; all meeting routes use the same
+  effective state. It works when the module is off and no store exists.
   Session ownership lives in
   `core.stt` next to the sessions, so the core multipart upload and the module's JSON
   routes use the same guard. `stt_diarize_meetings` moved from
@@ -188,9 +220,20 @@ After those:
   `GET /api/ext/mail/accounts`, `GET /api/ext/mail/recent` and
   `GET /api/ext/mail/message`. Decisions (user, 2026-12-05): Settings > Email remains for
   account setup and OAuth; the panel lists accounts and recent messages and opens a
-  message modal. The routes use the fork's per-user mail helpers and are gated on the
-  effective mail module / WebUI extension state. No secrets are returned. Route tests
-  were added in `tests/test_mail_panel_routes.py`.
+  message modal. `mailPanel.errorText()` formats a total-failure `{accounts: [...]}`
+  payload as `account: error` entries instead of raw JSON. The routes use the fork's
+  per-user mail helpers and are gated on the effective mail module / WebUI extension
+  state. No secrets are returned. Route tests were added in
+  `tests/test_mail_panel_routes.py`; `tests/test_mail_panel.js` covers the panel store
+  and error text.
+- **Sidebar panels** (done, fork code; user, 2026-12-05). Check-ins (`scheduler/check-ins`)
+  and Meetings (`meetings/meetings`) replace the former built-in tabs and the Jobs tab;
+  Chats is the only core chat-list tab. These panels use the extension system copied in
+  steps 3 and 4, so no upstream ledger row is needed. Regression tests:
+  `tests/test_sidebar_panels.js`, `tests/test_webui_extensions.py`,
+  `tests/test_scheduler.py`, `tests/test_settings_save.py`,
+  `tests/test_checkins_panel.js`, `tests/test_meetings_panel.js` and
+  `tests/test_mail_panel.js`.
 
 Later, decide when the time comes:
 
@@ -237,10 +280,10 @@ upstream changes in around them.
 | `channels/webui/api.py` | `c1f5a135` | none |
 | `channels/webui/channel.py` `/ext-assets/` and `/api/ext/` routes (`_ui_api_lookup`, `ext_api`) | `c1f5a135` (`channels/webui/server.py`) | `admin_only` uses `_system_authorize`; CSRF check on writes; `api_result` instead of `utils.api_result` (all marked `fork:`) |
 | `extension_slot` / `extension_modals` calls in `channels/webui/templates/` | `c1f5a135` | placed in the fork's own templates at upstream's spots; the welcome screen keeps the fork's greeting when no module fills it |
-| `channels/webui/templates/sidebar.html` shell (`.sidebar-shell` x-data, tab bar, module panel loop) | `c1f5a135` | built-in Check-ins/Meetings tabs with unread dots; Settings for everyone; close via `closeSidebar`; no un-collapse in `init()`. The `#chat-list` inside is the fork's |
+| `channels/webui/templates/sidebar.html` shell (`.sidebar-shell` x-data, tab bar, module panel loop) | `c1f5a135` | only Chats is a core tab; Check-ins and Meetings come from module panels; Settings for everyone; phone close/chat-row/search opens use `closeSidebar`; no un-collapse in `init()`. The `#chat-list` inside is the fork's |
 | `channels/webui/templates/index.html` `#sidebar` bindings and `.sidebar-resizer` | `c1f5a135` | shown under `enable_sidebar` only (upstream also needs `enable_floating_sidebar_button`) |
-| `channels/webui/assets/css/sidebar.css` up to `/* list of chats */` | `c1f5a135` | phone media query is `(max-width: 768px)`; a fork block after it (tab list always shown, `.tab-dot`). The `#chat-list` rules after it are the fork's |
-| `channels/webui/assets/js/stores/ui.js` sidebar fields and methods (`sidebarWidth`, `sidebarTab`, `startSidebarResize`, `resetSidebarWidth`, `setSidebarCollapsed`, `sidebarTabs`, `setSidebarTab`, `showSidebarPanel`, `cycleSidebarTab`) | `c1f5a135` | `setSidebarTab` shows a built-in tab's category; `followChatPanel` added; `showSidebarPanel` uses `openSidebar`; `notify` for `toast`. The rest of the store is the fork's |
+| `channels/webui/assets/css/sidebar.css` up to `/* list of chats */` | `c1f5a135` | phone media query is `(max-width: 768px)`; a fork block after it keeps the tab list always shown. The `#chat-list` rules after it are the fork's |
+| `channels/webui/assets/js/stores/ui.js` sidebar fields and methods (`sidebarWidth`, `sidebarTab`, `startSidebarResize`, `resetSidebarWidth`, `setSidebarCollapsed`, `sidebarTabs`, `setSidebarTab`, `showSidebarPanel`, `cycleSidebarTab`) | `c1f5a135` | `setSidebarTab` handles module tabs; `followChatPanel` follows opened/reapplied chats only to rendered tabs; background reloads pass `follow: false`; `_updateViewportHeight` tracks the closed-keyboard viewport; `showSidebarPanel` uses `openSidebar`; `notify` for `toast`. The rest of the store is the fork's |
 | `channels/webui/assets/js/components/sidebar_swipe.js` | `c1f5a135` | `setOpen` goes through `openSidebar`/`closeSidebar` |
 | `core/functions.py` `sandbox_open()`, `sandbox_listdir()` (and `import errno`) | `c1f5a135` | none (only these functions; `sandbox_path` keeps the fork's Windows case-insensitive prefix check) |
 | `modules/docs/module.py` | `c1f5a135` | `on_system_prompt` is the fork's (respects `insert_system_prompt`, names the tools, the `tools_load("docs")` and OpenLumara hints), marked `fork:` |
@@ -251,4 +294,4 @@ upstream changes in around them.
 | `modules/memory/webui/` | `c1f5a135` | marked `fork:`: a memory's one tag is its category (the routes send `tags: [category]`), so the filter picks a category and the edit modal has a category select instead of a tags field; forget has undo (`restore` route) instead of "cannot be undone"; an add box (`add` route); the model note (`status` route); the search tab lists every memory while nothing is typed; changes refresh the greeting name. The routes are the fork's (`modules/memory/module.py`, calling `_panel_*`), with upstream's names and item shape |
 | `modules/calendar/webui/` (`calendar.js`, `calendar.css`, `sidebars/calendar.html`, `modals/calendar_event.html`) | `c1f5a135` | marked `fork:`: "New event" goes to the connected iCloud or Outlook calendar, otherwise a local event with a reminder in a Check-ins chat; no "notify via" select; all-day events stay all-day (empty time) and count as upcoming until the day ends; a provider badge on remote events; a connected-calendar line that opens the account modal. `refresh` loads the account instead of channels. The routes are the fork's (`modules/calendar/module.py`: `upcoming`, `create`, `update`, `delete` with upstream's names, calling `_new_event`/`_edit_event`/`add_reminder`; `account*` calling `_panel_*`) |
 | `modules/calendar/webui/assets/js/calendar_account.js`, `templates/modals/calendar_account.html` | fork | the fork's Settings > Calendar store and template, moved into the module (no upstream counterpart); URLs are `/api/ext/calendar/account*` |
-| `modules/scheduler/webui/` (`scheduler.js`, `scheduler.css`, `sidebars/jobs.html`, `sidebars/jobs.svg`, `modals/scheduler_job.html`) | `c1f5a135` | marked `fork:`: jobs are the fork's (reminder or task, a title, per user, the owner's timezone); no channel select; the form adds kind, title, a date for one-offs and days (`parse_days` names) for repeating jobs, filled in from the server's `form`; a job keeps its kind; calendar reminders can't be edited; pause / resume, run now, open chat, the Check-ins welcome switch (core `schedule` store); reloads on the `schedule-updated` event. Not copied: `chat/tool_displays.html`, `custom_tool_views/` (need upstream's tool-display core). The routes are the fork's (`modules/scheduler/module.py`: `list`, `create`, `update`, `delete` with upstream's names, plus `pause`, `run`; through `core/scheduler.py`, not `admin_only`) |
+| `modules/scheduler/webui/` (`scheduler.js`, `scheduler.css`, `sidebars/check-ins.html`, `sidebars/check-ins.svg`, `modals/scheduler_job.html`) | `c1f5a135` | marked `fork:`: the Check-ins panel is `scheduler/check-ins`, with job cards (unread dots, open-chat actions), an Earlier list for welcome/deleted-job chats and the welcome switch at the bottom; jobs are the fork's (reminder or task, a title, per user, the owner's timezone); no channel select; the form adds kind, title, a date for one-offs and days (`parse_days` names) for repeating jobs, filled in from the server's `form`; a job keeps its kind; calendar reminders can't be edited; pause / resume, run now, reloads on the `schedule-updated` event. Not copied: `chat/tool_displays.html`, `custom_tool_views/` (need upstream's tool-display core). The routes are the fork's (`modules/scheduler/module.py`: `list`, `create`, `update`, `delete` with upstream's names, plus `pause`, `run`; through `core/scheduler.py`, not `admin_only`) |

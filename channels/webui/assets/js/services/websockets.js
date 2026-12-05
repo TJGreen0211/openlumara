@@ -408,7 +408,7 @@ async function handleWebSocketMessage(data) {
             // a push) shows the run's tool steps twice
             const index = data.index ?? data.message?.index;
             if (run && typeof index === 'number') { run.cutoffIndex = index; }
-            await chat.reloadChat(chatId);
+            await chat.reloadChat(chatId, { follow: false });
             if (visible) { await scrollForMessage(run, ui); }
             break;
         }
@@ -616,12 +616,14 @@ async function handleWebSocketMessage(data) {
             const finish = () => {
                 if (!finished) { finished = true; runs.finish(runId, chatId); }
             };
-            const [landed] = await Promise.all([chat.reloadChat(chatId, { beforeShow: finish }), chat.reloadChats()]);
+            const [landed] = await Promise.all([
+                chat.reloadChat(chatId, { beforeShow: finish, follow: false }), chat.reloadChats()
+            ]);
             if (!landed) {
                 // a newer reload superseded this one (and may have been cut off at
                 // the live run): retire it and load the final history
                 finish();
-                await chat.reloadChat(chatId);
+                await chat.reloadChat(chatId, { follow: false });
             }
             if (stick && chatId === chat.selectedChat) {
                 await ui.forceScrollToBottom();

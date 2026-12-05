@@ -154,8 +154,8 @@ CHAT_STORE = {
     },
 
     // a new chat goes in the Chats panel's category: Check-ins and Meetings only
-    // take their own kind of chat
-    get newChatCategory() {
+    // take their own kind of chat. a method so stale callers can't cache a category
+    newChatCategory() {
         return this.isPanelCategory(this.selectedCategory) ? this.chatsCategory : this.selectedCategory;
     },
 
@@ -303,7 +303,7 @@ CHAT_STORE = {
         return oldest === null ? TAIL_QUERY : `from=${oldest}`;
     },
 
-    _showChat(result, { view = true } = {}) {
+    _showChat(result, { view = true, follow = true } = {}) {
         /*
          * puts a chat payload from the server on screen. reloading the chat
          * that's already showing keeps every turn that didn't change as the
@@ -346,11 +346,11 @@ CHAT_STORE = {
         Alpine.store('artifact').restoreFromHistory(chatId, state.turnHistory, { partial: state.turnOffset > 0 });
 
         if (view) {
-            // a switch shows the chat's category; a reload of the chat on screen leaves
-            // the sidebar where the user put it (they may have gone to another panel)
-            const switching = this.selectedChat !== chatId;
             this.selectedChat = chatId;
-            if (switching) { this.selectedCategory = result.category; }
+            // an explicit switch or reload follows the chat's category, so a
+            // check-in or meeting chat selects its module-backed sidebar tab;
+            // a background reload leaves the user's current panel alone
+            if (follow) { this.selectedCategory = result.category; }
         }
         if (returning) { this._restoreScroll(chatId); }
 
@@ -594,7 +594,7 @@ CHAT_STORE = {
         Alpine.store('ui').loadGreetingName(true);
         // the open chat is already a blank one in this category: reuse it
         // instead of piling up empty "New chat" entries
-        const category = this.newChatCategory;
+        const category = this.newChatCategory();
         if (
             this.selectedChat &&
             this.turnHistory.length === 0 &&
@@ -751,7 +751,7 @@ CHAT_STORE = {
     // beforeShow runs right before the fetched chat goes on screen (same tick), so a
     // caller can retire a live stream bubble exactly when its saved turn replaces it.
     // returns true if this reload was the one that landed
-    async reloadChat(chatId = this.selectedChat, { beforeShow = null } = {}) {
+    async reloadChat(chatId = this.selectedChat, { beforeShow = null, follow = true } = {}) {
         if (!chatId) {
             console.log("tried to reload a chat, but no chat id was given!");
             return false;
@@ -770,7 +770,7 @@ CHAT_STORE = {
 
         if (beforeShow) { beforeShow(); }
         // only a reload of the visible chat may change the visible category
-        this._showChat(result, { view: chatId === this.selectedChat });
+        this._showChat(result, { view: chatId === this.selectedChat, follow });
         return true;
     },
 
@@ -1322,7 +1322,7 @@ CHAT_STORE = {
         await this.loadChat(chatId);
         Alpine.store('ui').closeModal();
         if (Alpine.store('ui').isMobile) {
-            Alpine.store('ui').showSidebar = false;
+            await Alpine.store('ui').closeSidebar();
         }
     },
 

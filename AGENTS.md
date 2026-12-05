@@ -9,9 +9,10 @@ This fork tracks upstream `Rose22/openlumara` `main` (git remote `rose22`) and i
 back toward it. **Copy upstream's code and structure instead of reimplementing** what it
 already has, and change only what this fork deliberately does differently.
 `UPSTREAM_PARITY.md` has the rule, the roadmap (folder layout -> `@core.module.tool` ->
-WebUI extension system -> upstream's sidebar shell -> module panels, meetings module),
-the list of deliberate differences to keep, and a ledger of copied files with the
-upstream commit each came from. Add a ledger row whenever you copy from upstream.
+WebUI extension system -> upstream's sidebar shell -> module panels for Check-ins,
+Meetings, Calendar, Email, Memories and Docs), the list of deliberate differences to
+keep, and a ledger of copied files with the upstream commit each came from. Add a ledger
+row whenever you copy from upstream.
 
 ## Run and verify
 
@@ -125,7 +126,11 @@ Known gaps, highest priority first:
   New partial templates must be included from a parent template manually.
 - `Webui._compute_cache_version()` hashes served files. That hash drives `?v=` asset
   URLs, the service-worker cache name, and `/api/system/version` for the stale-tab
-  refresh toast. Restart the server after asset edits; do not hand-bump versions.
+  refresh toast. Extension CSS/JS use the same hash through `_versioned_ui_asset_urls()`;
+  those exact `?v=` URLs are in the service-worker precache list, and `sw.js` serves
+  versioned `/ext-assets/` cache-first. `setup_ui_extensions()` recomputes the hash and
+  precache list after a runtime module/WebUI-extension toggle. Restart the server after
+  asset edits; do not hand-bump versions.
 - Do not weaken `websocket_origin_allowed()`: WebSocket handshakes bypass CORS, so a
   foreign origin could otherwise drive the agent. Covered by `tests/test_ws_origin_guard.py`.
 - Modules extend the WebUI from `<module>/webui/` (upstream's extension system,
@@ -138,27 +143,41 @@ Known gaps, highest priority first:
   `extension_slot` calls at upstream's places when editing core templates. Module
   routes that write need the CSRF token (`simpleApiPost` sends it). Tests:
   `tests/test_webui_extensions.py`.
-- Module panels (sidebar tabs) are upstream's `webui/` folders for calendar, scheduler
-  (Jobs), memory and docs, with the fork's changes marked `fork:`. Their routes are the
-  fork's, under upstream's route names, calling the fork's per-user code; none are
+- Module panels are the `webui/` folders for scheduler (Check-ins), meetings, calendar,
+  mail (Email), memory and docs, with the fork's changes marked `fork:`. Chats is the
+  only core chat-list tab; Check-ins (`scheduler/check-ins`) and Meetings
+  (`meetings/meetings`) are module tabs, not built-in tabs. Tab order is Chats,
+  Check-ins, Meetings, Calendar, Email, Memories, Docs, Settings, with Settings in the
+  footer. With the scheduler or meetings module (or its WebUI extension) off, its tab
+  is absent and old chats remain search-only. Their routes are the fork's, under
+  upstream's route names where applicable, calling the fork's per-user code; none are
   `admin_only`. They replaced Settings > Memories, Calendar and Schedule; don't add those
   back as Settings sections. Route tests: `tests/test_memory_module.py`,
-  `tests/test_scheduler.py` (calendar and Jobs), `tests/test_docs_module.py`,
-  `tests/test_mail_panel_routes.py`.
-- The mail module's Email panel lives in `modules/mail/webui/`: a sidebar panel and
-  message modal with the `mailPanel` store, served by `GET /api/ext/mail/accounts`,
-  `GET /api/ext/mail/recent` and `GET /api/ext/mail/message`. Settings > Email stays the
-  place for account setup and OAuth; the panel reads and opens mail.
+  `tests/test_scheduler.py` (calendar and Check-ins), `tests/test_docs_module.py`,
+  `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
+- Check-ins and Calendar card actions stay visible on touch/coarse-pointer devices and
+  with keyboard focus (`:focus-within`), rather than only on hover. A Check-ins action
+  error survives the panel reload that follows the action.
+- The mail module's Email panel lives in `modules/mail/webui/`: the `mail/email` sidebar
+  panel (between Meetings and Memories) and a message modal with the `mailPanel` store,
+  served by `GET /api/ext/mail/accounts`, `GET /api/ext/mail/recent` and
+  `GET /api/ext/mail/message`. Settings > Email stays the place for account setup and
+  OAuth; the panel reads and opens mail. `mailPanel.errorText()` formats a total-failure
+  `{accounts: [...]}` payload as `account: error` entries instead of raw JSON; top-level
+  messages are unchanged.
 - The meetings module (`modules/meetings/`) uses the same extension system: its
   `chat/header.html` and `chat/index.html` fill upstream's `right` and `above_input_bar`
   slots, its `assets/js/meets.js` registers the `meets` store on `alpine:init`, and its
   JSON session routes live at `/api/ext/meetings/session/*`. The multipart audio routes
   stay in the WebUI channel; session ownership is shared through `core.stt`. With the
-  module or its WebUI extension is off there is no `meets` store: core UI that touches
+  module or its WebUI extension off there is no `meets` store: core UI that touches
   it uses `ui.meetingActive` or a `meetings_enabled` template flag. That flag and all
   meeting routes check the same effective module/extension state.
   The global "Record a meeting" header button is removed; start a meeting from the
-  Meetings sidebar tab. The header's "Start new meeting" button inside a meeting room
+  Meetings module panel (`meetings/meetings`), which has Start meeting and a list of
+  past meeting chats. Start is disabled while `api.voice_enabled` is off, and the module
+  docstring points to that panel. This reverses the earlier 2026-12-04 decision to keep
+  a Meetings tab in core. The header's "Start new meeting" button inside a meeting room
   remains.
 - Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
   routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
@@ -186,7 +205,9 @@ Known gaps, highest priority first:
   `metadata.scheduled_job`). Tasks go through `start_stream`, so they are normal per-chat
   runs. Results set `metadata.unread`; opening the chat clears it. The strip on a job's
   chat and the welcome chat use core's `/api/schedule*` (they work with the module off).
-- The scheduler module's Jobs tab (`/api/ext/scheduler/*`) lists, adds, edits, pauses,
+- The scheduler module's Check-ins panel (`scheduler/check-ins`, `/api/ext/scheduler/*`)
+  shows job cards with unread dots and open-chat actions, an Earlier list for welcome
+  and deleted-job chats, and the welcome switch at the bottom. It adds, edits, pauses,
   runs and deletes the user's jobs through the engine, so `max_jobs_per_user`,
   `allow_recurring_jobs` and the owner's timezone apply. Jobs made there have
   `chat_id=None` (a Check-ins chat of their own); a one-off made repeating leaves the
@@ -197,45 +218,52 @@ Known gaps, highest priority first:
 - Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
   (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
   `modules/scheduler/module.py` `_welcome_text()` based on the enabled modules. State is
-  `data/{owner}/checkins.json`; deleting the chat or the Jobs tab's switch
+  `data/{owner}/checkins.json`; deleting the chat or the Check-ins panel's switch
   dismisses it for good (until switched back on). Categories only exist while they have
   chats, so a new repeating job brings Check-ins back without the welcome. Admins can
   turn it off for everyone with the scheduler module's `checkins_welcome` setting.
 - The WebUI sidebar is upstream's shell (`templates/sidebar.html`: `.sidebar-shell`, a
   `.sidebar-tabbar` of `.sidebar-tab`s with Settings at the bottom, and the active tab's
-  panel; see UPSTREAM_PARITY.md step 4). The tab is `ui.sidebarTab`: `''` is Chats (as
-  upstream), `'checkins'` and `'meetings'` are this fork's built-in tabs, and
-  `'<module>/<name>'` are module tabs (`<module>/webui/templates/sidebars/`). The three
-  built-in tabs share `#chat-list`. Check-ins and Meetings are still categories in storage
-  (`core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in the meetings module's
-  `webui/assets/js/meets.js`);
-  each lists its own (`SIDEBAR_PANEL_CATEGORIES` in `js/stores/chat.js`), and Chats lists
-  General and the user's categories, picked from the menu at its top. Tab and category
-  follow each other: `ui.setSidebarTab` calls `chat.showPanel` for a built-in tab, and a
-  category change calls `ui.followChatPanel`, so switching chats moves the sidebar to the
-  chat's tab (not while a module's tab is showing); reloading the open chat doesn't.
-  Check-ins shows while the scheduler is on or it has chats; Meetings while the meetings
-  module is on or it has chats. Clicking the active tab folds the panel away on desktop
-  (`ui.sidebarCollapsed`, leaving the 38px tab bar); `ui.sidebarWidth` is the whole
-  sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab, collapse and
-  width are kept in localStorage. On phones the tab bar sits at the top of the slide-over
-  sidebar; `components/sidebar_swipe.js` (upstream's) opens and closes it with an edge
-  swipe, through `ui.openSidebar`/`closeSidebar` so the back gesture keeps working.
-  Built-in categories take only their own kind of chat: Meetings takes `meeting_room` chats,
+  panel; see UPSTREAM_PARITY.md step 4). Chats (`ui.sidebarTab === ''`) is the only core
+  chat-list tab; Check-ins (`scheduler/check-ins`), Meetings (`meetings/meetings`),
+  Calendar, Email, Memories and Docs are module tabs from
+  `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins, Meetings,
+  Calendar, Email, Memories, Docs, Settings; Settings remains the footer. Chats lists
+  General and the user's categories, picked from the menu at its top. With the scheduler
+  or meetings module (or its WebUI extension) off, its tab is absent and old chats are
+  search-only. `ui.followChatPanel()` ignores a module-backed tab that is not rendered:
+  opening a reserved-category chat with its module off cannot select the missing tab, so
+  from Chats the sidebar stays on Chats and the chat remains search-only. Explicit opens
+  and manual reloads follow the chat's rendered tab; background reloads from
+  `stream_complete` and `user_message_added` pass `follow: false` and leave the sidebar
+  where the user put it.
+  Check-ins and Meetings remain reserved storage categories: `core.chat.MEETINGS_CATEGORY`
+  must match `MEETINGS_CATEGORY` in the meetings module's `webui/assets/js/meets.js`,
+  and `category_allowed()` in `channels/webui/channel.py` plus `BUILT_IN_CATEGORIES` in
+  `js/stores/chat.js` are unchanged. `MEETING_CUTOFF` is unchanged too. Reserved
+  categories take only their own kind of chat: Meetings takes `meeting_room` chats,
   Check-ins takes `scheduled_job` and `checkins_welcome` chats. Their names, in any
-  capitalisation, can't be used for a user's category. `category_allowed()` in
-  `channels/webui/channel.py` enforces this on create/move; `BUILT_IN_CATEGORIES` in
-  `js/stores/chat.js` mirrors it for the move menu. A chat can leave its built-in category
-  and come back: the move menu offers it even while it's empty.
+  capitalisation, can't be used for a user's category. A chat can leave its reserved
+  category and come back: the move menu offers it even while it's empty.
   Ending a meeting room makes it a plain chat that can't go back into Meetings.
   Meetings has no welcome chat. A meeting that fails to start deletes the empty chat it
   made (`meets.js` `_madeChatId`), and moving the last chat out of the category you're
-  viewing follows the chat to its new category.
+  viewing follows the chat to its new category. Clicking the active tab folds the panel
+  away on desktop (`ui.sidebarCollapsed`, leaving the 38px tab bar); `ui.sidebarWidth` is
+  the whole sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab,
+  collapse and width are kept in localStorage. On phones the tab bar sits at the top of
+  the slide-over sidebar; `components/sidebar_swipe.js` (upstream's) opens and closes it
+  with an edge swipe. Mobile chat rows and global-search results also use
+  `ui.closeSidebar()` instead of assigning `showSidebar`, so the Android back gesture
+  closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the
+  composer keyboard is open but follows the current `innerHeight` once it closes, so a
+  desktop-to-mobile resize shrinks the layout again.
 - Unattended task runs can't load the modules in the scheduler's `blocked_modules`
   (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry`).
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
   `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
-  one, and an event whose job was deleted in the Jobs tab has its reminder turned off.
+  one, and an event whose job was deleted in the Check-ins panel has its reminder turned
+  off.
 - iCloud calendar: each user connects their own Apple ID with an app-specific password
   in the sidebar's Calendar tab (its account modal, `/api/ext/calendar/account*`). It's
   stored by hand in `data/{owner}/calendar_accounts.json`, never seeded to new users.
@@ -270,7 +298,8 @@ Known gaps, highest priority first:
 ## Tests
 
 - Module-panel route tests: `tests/test_memory_module.py`, `tests/test_scheduler.py`
-  (calendar and Jobs), `tests/test_docs_module.py`, `tests/test_mail_panel_routes.py`.
+  (calendar, Check-ins and its new panel cases), `tests/test_docs_module.py`,
+  `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
 - stdlib `unittest`; run each Python test file in its own process, e.g.
   `venv\Scripts\python tests\test_stt.py`. Do not use `unittest discover`: files inject
   fake `core` modules into `sys.modules` at import time and collide across files.
@@ -280,10 +309,19 @@ Known gaps, highest priority first:
 - `tests/test_execution_context.py` fails at setup: its fake `core` has no `scheduler`,
   which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
-  `node tests\test_artifact_store.js`. Meeting regressions:
+  `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
+  `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js` and
+  `node tests\test_mail_panel.js`. The sidebar suite covers rendered-tab following,
+  background reloads, mobile close and viewport height; Check-ins covers unread dots,
+  Earlier rows, touch/focus actions and action errors; Meetings covers the panel list,
+  voice-off Start button and docstring; Mail covers error text.
+  Meeting regressions:
   `node tests\test_meeting_recording.js` (stop latch, recorder flush before mic release,
   mic-only capture, failed-start chat cleanup) and
   `venv\Scripts\python tests\test_meeting_session_owner.py` (per-user sessions).
+- WebUI regression additions: `tests/test_settings_save.py` covers an extension toggle
+  refreshing the asset version, and `tests/test_webui_extensions.py` covers sidebar tab
+  order, versioned extension URLs, precache entries and service-worker coverage.
 - `tests/test_diarization_host.py` is intended to boot `diarization_host/` in mock mode
   (`DIARIZE_MOCK=1`, no GPU/ffmpeg/models), but both that host and
   `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.

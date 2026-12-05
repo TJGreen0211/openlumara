@@ -60,6 +60,13 @@ _core_mod.detail_error = lambda e: str(e)
 _core_mod.get_path = lambda p: os.path.abspath(p)
 _core_mod.current_user = contextvars.ContextVar("current_user", default=None)
 _core_mod.config = _config_mod
+# root() reads these category constants; the fake channel only renders pages.
+_scheduler_mod = types.ModuleType("core.scheduler")
+_scheduler_mod.CHECKINS_CATEGORY = "Check-ins"
+_core_mod.scheduler = _scheduler_mod
+_chat_mod = types.ModuleType("core.chat")
+_chat_mod.MEETINGS_CATEGORY = "Meetings"
+_core_mod.chat = _chat_mod
 sys.modules["core"] = _core_mod
 
 _channel_mod = types.ModuleType("core.channel")
@@ -97,6 +104,22 @@ _write("webui/templates/sidebars/my_panel.svg", '<svg id="ext-icon"></svg>')
 _write("webui/assets/css/ext.css", "#ext-right { color: red; }")
 _write("webui/assets/js/ext.js", "console.log('ext');")
 _write("secret.txt", "outside the assets folder")
+
+
+def _write_sidebar_tab(module, name):
+    """Create one discoverable sidebar HTML/SVG fixture for a module."""
+    base = os.path.join(_MODULES_DIR, module, "webui", "templates", "sidebars")
+    os.makedirs(base, exist_ok=True)
+    paths = []
+    for suffix, content in (
+        (".html", f"<div id=\"{module}-{name}\"></div>"),
+        (".svg", f"<svg id=\"{module}-{name}-icon\"></svg>"),
+    ):
+        path = os.path.join(base, name + suffix)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        paths.append(path)
+    return paths
 
 
 class _ModuleConfig:
@@ -138,6 +161,14 @@ class ExtTestModule:
         return "done"
 
 
+class _SidebarFixtureModule:
+    settings = {}
+
+    def __init__(self, name):
+        self.name = name
+        self.config = _ModuleConfig({})
+
+
 class _FakeConfig:
     def __init__(self, values):
         self._values = dict(values)
@@ -147,8 +178,11 @@ class _FakeConfig:
 
 
 class _FakeManager:
-    def __init__(self):
-        self.modules = {"ext_test": ExtTestModule()}
+    def __init__(self, module_names=None):
+        if module_names is None:
+            self.modules = {"ext_test": ExtTestModule()}
+        else:
+            self.modules = {name: _SidebarFixtureModule(name) for name in module_names}
 
 
 class _FakeUsers:
@@ -162,25 +196,37 @@ class _FakeUsers:
 
 
 class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
-    def __init__(self, tmp_dir, require_login=True):
+    # these live on Webui, not the mixin, but the fake channel needs them to
+    # render the same page context and service-worker list as the real server
+    _compute_cache_version = webui_mod.Webui._compute_cache_version
+    _compute_sw_assets = webui_mod.Webui._compute_sw_assets
+
+    def __init__(self, tmp_dir, require_login=True, module_names=None):
         from fastapi.templating import Jinja2Templates
         self.name = "webui"
         self.config = _FakeConfig({"require_login": require_login, "login_lifetime": 30})
         self.assets_path = tmp_dir
         self.path = tmp_dir
-        self.manager = _FakeManager()
+        self.manager = _FakeManager(module_names)
         self.user_manager = _FakeUsers()
         self.login_attempts = {}
         self.logs = []
         self.template_path = os.path.join(ROOT, "channels", "webui", "templates")
         self.templates = Jinja2Templates(directory=self.template_path)
         self.setup_ui_extensions()
+        self.version = "test"
+        self._sw_version = self._compute_cache_version()
+        self._sw_assets = self._compute_sw_assets()
 
     def log(self, category, message):
         self.logs.append((category, message))
 
     def _get_session_secret(self):
         return "test-session-secret"
+
+    def extension_sidebars(self):
+        """Public sidebar output used by the template."""
+        return self.templates.env.globals["extension_sidebars"]()
 
     async def _set_as_active_channel(self):
         pass
@@ -190,6 +236,14 @@ def _session(client):
     """the signed session cookie's payload (starlette: base64 json, then the signature)"""
     raw = client.cookies.get("session").split(".")[0]
     return json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4)))
+
+
+def _make_core_asset_dirs(tmp_dir):
+    """root() lists these folders; the fake channel starts with an empty tmp dir."""
+    # assets_path is the tmp dir itself for /assets, while _compute_sw_assets()
+    # scans <path>/assets; make both shapes available.
+    for rel in ("css", "js/stores", "js/utils", "assets/css", "assets/js/stores", "assets/js/utils"):
+        os.makedirs(os.path.join(tmp_dir, *rel.split("/")), exist_ok=True)
 
 
 class TemplateExtensionTest(unittest.TestCase):
@@ -233,6 +287,119 @@ class TemplateExtensionTest(unittest.TestCase):
             self.assertEqual(self.env.globals["extension_modals"](), [])
         finally:
             del module.config.values["enable_webui_extension"]
+
+
+class SidebarTabOrderTest(unittest.TestCase):
+    KNOWN_ORDER = (
+        ("scheduler", "check-ins"),
+        ("meetings", "meetings"),
+        ("calendar", "calendar"),
+        ("mail", "email"),
+        ("memory", "memories"),
+        ("docs", "docs"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        for module, name in cls.KNOWN_ORDER + (("alpha", "extra"), ("zeta", "extra")):
+            _write_sidebar_tab(module, name)
+
+    def setUp(self):
+        original_enabled = _global_config["modules"]["enabled"]
+
+        def restore_enabled():
+            _global_config["modules"]["enabled"] = original_enabled
+
+        self.addCleanup(restore_enabled)
+
+    def _channel(self, module_names):
+        _global_config["modules"]["enabled"] = list(module_names)
+        return _FakeChannel(tempfile.gettempdir(), module_names=module_names)
+
+    def _tabs(self, channel):
+        return channel.extension_sidebars()
+
+    def _keys(self, tabs):
+        return [(tab["module"], tab["name"]) for tab in tabs]
+
+    def _add_jobs_tab(self):
+        for path in _write_sidebar_tab("scheduler", "jobs"):
+            self.addCleanup(os.remove, path)
+
+    def test_known_sidebar_tabs_use_approved_order(self):
+        channel = self._channel(["docs", "memory", "mail", "calendar", "meetings", "scheduler"])
+        self.assertEqual(self._keys(self._tabs(channel)), list(self.KNOWN_ORDER))
+
+    def test_unknown_sidebar_tabs_sort_after_known_tabs_alphabetically(self):
+        channel = self._channel(["zeta", "docs", "memory", "alpha", "mail", "calendar", "meetings", "scheduler"])
+        expected = list(self.KNOWN_ORDER) + [("alpha", "extra"), ("zeta", "extra")]
+        self.assertEqual(self._keys(self._tabs(channel)), expected)
+
+    def test_scheduler_checkins_label_uses_checkins_spelling(self):
+        channel = self._channel(["scheduler"])
+        tabs = self._tabs(channel)
+        self.assertEqual(len(tabs), 1)
+        self.assertEqual(tabs[0]["label"], "Check-ins")
+
+    def test_scheduler_jobs_is_not_in_known_order_and_falls_back_after_known_tabs(self):
+        self._add_jobs_tab()
+        channel = self._channel(["scheduler", "docs", "memory", "mail", "calendar", "meetings"])
+        expected = list(self.KNOWN_ORDER) + [("scheduler", "jobs")]
+        self.assertEqual(self._keys(self._tabs(channel)), expected)
+
+
+@unittest.skipIf(TestClient is None, "fastapi test client not installed")
+class ExtensionAssetVersioningTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="openlumara_ext_versions_")
+        _make_core_asset_dirs(self.tmp)
+        self.channel = _FakeChannel(self.tmp)
+        self.client = TestClient(await webui_mod.create_fastapi(self.channel), follow_redirects=False)
+        self.assertEqual(self.client.post("/login", data={"username": "bob", "password": "x"}).status_code, 303)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _expected_urls(self):
+        return self.channel._ui_asset_urls("css") + self.channel._ui_asset_urls("js")
+
+    def _versioned(self, url):
+        if f"v={self.channel._sw_version}" in url:
+            return url
+        separator = "&" if "?" in url else "?"
+        return f"{url}{separator}v={self.channel._sw_version}"
+
+    def test_index_renders_versioned_extension_asset_urls(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200, response.text[:500])
+        expected = [self._versioned(url) for url in self._expected_urls()]
+        self.assertTrue(expected, "the ext_test fixture ships CSS and JS assets")
+        for url in expected:
+            self.assertIn(url, response.text)
+
+    def test_sw_asset_list_includes_versioned_extension_assets(self):
+        sw_assets = self.channel._compute_sw_assets()
+        expected = [self._versioned(url) for url in self._expected_urls()]
+        self.assertTrue(expected, "the ext_test fixture ships CSS and JS assets")
+        for url in expected:
+            self.assertIn(url, sw_assets)
+
+
+class ServiceWorkerAssetCoverageTest(unittest.TestCase):
+    def test_sw_js_has_offline_coverage_for_extension_assets(self):
+        with open(os.path.join(ROOT, "channels", "webui", "sw.js"), encoding="utf-8") as fh:
+            sw_source = fh.read()
+
+        ext_index = sw_source.find("/ext-assets/")
+        self.assertNotEqual(
+            ext_index, -1,
+            "sw.js must precache /ext-assets/ URLs or include them in its versioned cache-first branch"
+        )
+        context = sw_source[max(0, ext_index - 1000):ext_index + 1000]
+        self.assertTrue(
+            "searchParams.has('v')" in context or "ASSETS_TO_CACHE" in context or "cache.put" in context,
+            "/ext-assets/ must be in the versioned cache-first branch or the precache list"
+        )
 
 
 @unittest.skipIf(TestClient is None, "fastapi test client not installed")

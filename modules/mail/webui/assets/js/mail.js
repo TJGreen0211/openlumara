@@ -122,7 +122,17 @@ const MAIL_PANEL = {
     },
 
     errorText(e) {
-        if (e && typeof e === "object") return e.message || e.error || JSON.stringify(e);
+        if (e && typeof e === "object") {
+            if (e.message) return e.message;
+            if (e.error) return e.error;
+            if (Array.isArray(e.accounts)) {
+                const failures = e.accounts
+                    .filter(entry => entry && entry.error)
+                    .map(entry => `${entry.account || "account"}: ${entry.error}`);
+                if (failures.length) return failures.join(" ");
+            }
+            return JSON.stringify(e);
+        }
         return String(e || "");
     }
 };

@@ -13,6 +13,22 @@ import markupsafe
 
 import core
 
+# module tabs that replace the fork's old built-in chat panels come first, then the
+# other known module panels; anything else sorts after them by module and file name.
+# (calendar/agenda, mail/email, memory/memories and docs/docs are single-panel modules.)
+SIDEBAR_TAB_ORDER = {
+    ("scheduler", "check-ins"): 0,
+    ("meetings", "meetings"): 1,
+    ("calendar", "calendar"): 2,
+    ("mail", "email"): 3,
+    ("memory", "memories"): 4,
+    ("docs", "docs"): 5,
+}
+SIDEBAR_TAB_LABELS = {
+    ("scheduler", "check-ins"): "Check-ins",
+}
+
+
 class UiExtensionsMixin:
     def _ui_extension_enabled(self, module):
         """lets the user enable/disable the webui extension via a special setting on the module"""
@@ -96,6 +112,19 @@ class UiExtensionsMixin:
                     rel = os.path.relpath(os.path.join(root, filename), assets_dir).replace(os.sep, "/")
                     urls.append(f"/ext-assets/{module_name}/{rel}")
                     
+        return urls
+
+    # fork: upstream's _ui_asset_urls() returns bare URLs. Version them here
+    # so module assets share the core asset hash and get the same immutable
+    # caching and service-worker precache treatment.
+    def _versioned_ui_asset_urls(self, ext):
+        version = getattr(self, "_sw_version", None)
+        if not version:
+            return self._ui_asset_urls(ext)
+        urls = []
+        for url in self._ui_asset_urls(ext):
+            separator = "&" if "?" in url else "?"
+            urls.append(f"{url}{separator}v={version}")
         return urls
 
     def setup_ui_extensions(self):
@@ -204,7 +233,8 @@ class UiExtensionsMixin:
                         except Exception as e:
                             self.log("webui", f"skipping sidebar icon '{icon_path}': {core.detail_error(e)}")
                             
-                    label = name.replace("_", " ").replace("-", " ").title()
+                    label = SIDEBAR_TAB_LABELS.get(
+                        (module_name, name), name.replace("_", " ").replace("-", " ").title())
                     found.append({
                         "module": module_name,
                         "name": name,
@@ -213,6 +243,10 @@ class UiExtensionsMixin:
                         "icon": icon,
                         "config": module_config,
                     })
+            found.sort(key=lambda tab: (
+                SIDEBAR_TAB_ORDER.get((tab["module"], tab["name"]), len(SIDEBAR_TAB_ORDER)),
+                tab["module"], tab["name"],
+            ))
             return found
 
         @jinja2.pass_context
@@ -254,3 +288,12 @@ class UiExtensionsMixin:
         env.globals["extension_sidebars"] = extension_sidebars
         env.globals["extension_slot"] = extension_slot
         env.cache.clear()
+
+        # fork: extension state is part of the served-file hash and precache
+        # list. A settings toggle rebuilds extensions at runtime, so refresh
+        # both before /api/system/version or /sw.js is read. During the first
+        # setup (on_ready) those fields don't exist yet; that caller computes
+        # them immediately after setup returns.
+        if hasattr(self, "_sw_version") and hasattr(self, "_sw_assets"):
+            self._sw_version = self._compute_cache_version()
+            self._sw_assets = self._compute_sw_assets()

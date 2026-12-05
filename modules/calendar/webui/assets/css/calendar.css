@@ -146,6 +146,17 @@
     transition: opacity 0.15s ease;
 }
 
+/* fork: keep card actions visible without hover and when focused by keyboard */
+@media (hover: none), (pointer: coarse) {
+    .cal-panel .cal-card .cal-actions {
+        opacity: 1;
+    }
+}
+
+.cal-panel .cal-card:focus-within .cal-actions {
+    opacity: 1;
+}
+
 .cal-action {
     display: inline-flex;
     align-items: center;

@@ -586,8 +586,22 @@ class ModuleTests(unittest.TestCase):
         self.assertIn("Tomorrow at 7:30, check my email", text)
         self.assertNotIn("Every", text)
 
+    def test_welcome_text_points_to_one_check_ins_panel(self):
+        """the welcome points to one Check-ins panel"""
+        self.manager.modules = {"scheduler": self.module}
+        text = self.module._welcome_text().lower()
 
-# ---- the sidebar's Jobs tab (/api/ext/scheduler/<path>) ---------------------------
+        with self.subTest(phrase="everything ... on (my|its) own ... Check-ins"):
+            self.assertRegex(text, r"(?s)everything.{0,100}on (my|its) own.{0,100}check-ins")
+        for phrase in ("check-ins panel", "lists", "schedules", "welcome switch", "at the bottom"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        for stale in ("check-ins tab", "jobs tab"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, text)
+
+
+# ---- the sidebar's Check-ins panel (/api/ext/scheduler/<path>) --------------------
 class SchedulerPanelTests(unittest.TestCase):
     """the panel's routes go through the fork's engine for the logged-in user. An AI run is
     open in chat c1, to show the panel never sends a job's results to an open chat"""

@@ -1,8 +1,7 @@
 // standalone: node tests/test_sidebar_panels.js
-// the sidebar's built-in tabs (channels/webui/assets/js/stores/chat.js and ui.js): Chats
-// lists General and the user's own categories, Check-ins and Meetings their own
-// category; the tab ($store.ui.sidebarTab, upstream's shell) and the chat store's panel
-// follow each other, and a module's tab is left alone
+// Chats is the only core chat-list tab. Check-ins and Meetings are module-backed tabs
+// (scheduler/check-ins, meetings/meetings) that still list reserved chat categories.
+// Explicit chat opens follow the chat's tab, including those module tabs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,29 +11,78 @@ const chatSource = fs.readFileSync(
     path.join(__dirname, '..', 'channels', 'webui', 'assets', 'js', 'stores', 'chat.js'), 'utf8');
 const uiSource = fs.readFileSync(
     path.join(__dirname, '..', 'channels', 'webui', 'assets', 'js', 'stores', 'ui.js'), 'utf8');
+const sidebarSource = fs.readFileSync(
+    path.join(__dirname, '..', 'channels', 'webui', 'templates', 'sidebar.html'), 'utf8');
 
-function makeEnv({ withUi = false, storage = {} } = {}) {
+const CHECKINS_TAB = 'scheduler/check-ins';
+const MEETINGS_TAB = 'meetings/meetings';
+const CHECKINS_CATEGORY = 'Check-ins';
+const MEETINGS_CATEGORY = 'Meetings';
+
+// The tab bar is rendered server-side; this is the approved order its DOM must have.
+const TAB_ORDER = [
+    '', CHECKINS_TAB, MEETINGS_TAB,
+    'calendar/calendar', 'mail/email', 'memory/memories', 'docs/docs', 'settings',
+];
+
+function fakeTabButtons(tabs = TAB_ORDER) {
+    return tabs.map(tab => ({ dataset: { tab } }));
+}
+
+function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER } = {}) {
     const fetched = [];
     const posted = [];
+    const styleValues = {};
+    const buttons = fakeTabButtons(tabs);
     const chats = {
         'chat-w': { id: 'chat-w', category: 'work', turn_history: [] },
-        'chat-c': { id: 'chat-c', category: 'Check-ins', turn_history: [], metadata: { scheduled_job: 'j1' } },
+        'chat-c': {
+            id: 'chat-c', category: CHECKINS_CATEGORY, turn_history: [],
+            metadata: { scheduled_job: 'j1' },
+        },
+        'chat-m': {
+            id: 'chat-m', category: MEETINGS_CATEGORY, turn_history: [],
+            metadata: { meeting_room: true },
+        },
+        'chat-new': { id: 'chat-new', category: 'work', turn_history: [] },
     };
     let current = 'chat-w';
     const stores = {};
     const context = {
         console: { log() {}, warn() {}, error() {} },
-        setTimeout, clearTimeout, Promise, JSON, Math, Date, Map, Set, Object, Array, Number, String,
-        document: { getElementById: () => null, querySelector: () => null },
-        window: {},
+        setTimeout, clearTimeout, Promise, JSON, Math, Date, Map, Set,
+        Object, Array, Number, String, Boolean, RegExp,
+        document: {
+            getElementById: () => null,
+            querySelector: () => null,
+            querySelectorAll: (selector) => selector === '.sidebar-tab-list .sidebar-tab[data-tab]'
+                ? buttons : [],
+            addEventListener() {},
+            documentElement: {
+                style: { setProperty(name, value) { styleValues[name] = String(value); } },
+                classList: { toggle() {} },
+            },
+        },
+        window: { innerWidth: 1280, innerHeight: 800, addEventListener() {} },
+        localStorage: {
+            getItem: (key) => (key in storage ? storage[key] : null),
+            setItem: (key, value) => { storage[key] = String(value); },
+            removeItem: (key) => { delete storage[key]; },
+        },
         CLIENT_ID: 'client-test',
         requestAnimationFrame: cb => setTimeout(cb, 0),
         simpleApiFetch: async (url) => {
             fetched.push(url);
             if (url.startsWith('/api/chats?')) { return { messages: [], has_more: false }; }
-            if (url === '/api/chats/categories') { return ['general', 'Check-ins', 'work']; }
-            if (url === '/api/chats/category_counts') { return { general: 2, 'Check-ins': 1, work: 1 }; }
-            if (url === '/api/chats/unread_counts') { return { 'Check-ins': 1, work: 2 }; }
+            if (url === '/api/chats/categories') {
+                return ['general', 'work', CHECKINS_CATEGORY, MEETINGS_CATEGORY];
+            }
+            if (url === '/api/chats/category_counts') {
+                return { general: 2, 'Check-ins': 1, work: 1 };
+            }
+            if (url === '/api/chats/unread_counts') {
+                return { 'Check-ins': 1, work: 2 };
+            }
             if (url.startsWith('/api/chat/current')) { return { ...chats[current] }; }
             const match = url.match(/^\/api\/chat\/(?:load\/)?([^?/]+)/);
             return match ? { ...chats[decodeURIComponent(match[1])] } : null;
@@ -48,124 +96,290 @@ function makeEnv({ withUi = false, storage = {} } = {}) {
             return 'chat-new';
         },
     };
-    context.Alpine = { store: name => stores[name], reactive: v => v, nextTick: async () => {} };
-    stores.ui = { loadGreetingName() {}, shouldScroll: true, async forceScrollToBottom() {}, async scrollToBottom() {} };
+    context.Alpine = {
+        store: name => stores[name],
+        reactive: value => value,
+        raw: value => value,
+        nextTick: async () => {},
+    };
+    stores.ui = {
+        loadGreetingName() {}, shouldScroll: true,
+        async forceScrollToBottom() {}, async scrollToBottom() {},
+    };
     stores.runs = { activeRunIds: () => [], get: () => null, isBusy: () => false };
     stores.artifact = { restoreFromHistory() {} };
+
     let source = `${chatSource}\nthis.CHAT_STORE = CHAT_STORE;`;
     if (withUi) {
         // the real ui store (sidebar tab state) instead of the stub
-        context.window = { innerWidth: 1280, innerHeight: 800 };
-        context.localStorage = {
-            getItem: (key) => (key in storage ? storage[key] : null),
-            setItem: (key, value) => { storage[key] = String(value); },
-            removeItem: (key) => { delete storage[key]; },
-        };
         source += `\n${uiSource}\nthis.UI_STORE = UI_STORE;`;
     }
     vm.runInNewContext(source, context);
     stores.chat = context.CHAT_STORE;
     if (withUi) { stores.ui = context.UI_STORE; }
-    return { chat: stores.chat, ui: stores.ui, storage, fetched, posted };
+    return {
+        chat: stores.chat, ui: stores.ui, storage, fetched, posted, styleValues,
+        window: context.window,
+    };
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const withoutAwait = source => source.replace(/\bawait\s+/g, '');
+function asUiStore(source) {
+    return withoutAwait(source).replace(/Alpine\.store\(\s*['"]ui['"]\s*\)/g, '$store.ui');
+}
+
+const failures = [];
+
+async function check(name, fn) {
+    try {
+        await fn();
+        console.log(`ok   ${name}`);
+    } catch (err) {
+        failures.push({ name, err });
+        console.log(`FAIL ${name}\n     ${err.message}`);
+    }
 }
 
 (async () => {
 
-// the panel follows the selected category; the Chats panel remembers its category
-{
+await check('Chats menu excludes the reserved Check-ins and Meetings categories', async () => {
     const { chat } = makeEnv();
     await chat.reloadCategories();
-    assert.equal(chat.panel, 'chats');
-    await chat.selectCategory('work');
-    await chat.showPanel('checkins');
-    assert.equal(chat.panel, 'checkins');
-    assert.equal(chat.selectedCategory, 'Check-ins');
-    await chat.showPanel('chats');
-    assert.equal(chat.selectedCategory, 'work', 'Chats goes back to the category it showed');
-
-    // the Chats menu offers General and the user's own categories only
     assert.deepEqual([...chat.chatCategories], ['general', 'work']);
+    assert.ok(!chat.chatCategories.includes(CHECKINS_CATEGORY));
+    assert.ok(!chat.chatCategories.includes(MEETINGS_CATEGORY));
 
     // unread results count toward the panel that lists them
     assert.equal(chat.panelUnread('checkins'), 1);
     assert.equal(chat.panelUnread('chats'), 2);
     assert.equal(chat.panelUnread('meetings'), 0);
-}
+});
 
-// a Chats category that's gone (its last chat deleted) falls back to General
-{
+await check('a Chats category that is gone falls back to General', async () => {
     const { chat } = makeEnv();
     await chat.reloadCategories();
     chat.selectedCategory = 'archive';
     await chat.showPanel('checkins');
     await chat.showPanel('chats');
     assert.equal(chat.selectedCategory, 'general');
-}
+});
 
-// switching chats moves the sidebar to the chat's category; reloading the open
-// chat leaves it on the panel the user went to
-{
+await check('newChatCategory() never returns a reserved category', async () => {
     const { chat } = makeEnv();
-    await chat.loadChat('chat-c');
-    assert.equal(chat.panel, 'checkins');
-    await chat.showPanel('chats');
-    assert.equal(chat.panel, 'chats');
-    await chat.reloadChat('chat-c');
-    assert.equal(chat.panel, 'chats', 'a reload must not pull the sidebar back to Check-ins');
-    assert.equal(chat.selectedChat, 'chat-c');
-}
+    await chat.reloadCategories();
+    chat.chatsCategory = 'work';
+    assert.equal(typeof chat.newChatCategory, 'function', 'newChatCategory is callable');
+    for (const category of [CHECKINS_CATEGORY, MEETINGS_CATEGORY]) {
+        chat.selectedCategory = category;
+        const chosen = chat.newChatCategory();
+        assert.ok(
+            ![CHECKINS_CATEGORY, MEETINGS_CATEGORY].includes(chosen),
+            `new chat from ${category} must not use a reserved category`,
+        );
+    }
+    chat.selectedCategory = 'work';
+    assert.equal(chat.newChatCategory(), 'work');
+});
 
-// a new chat started while Check-ins is showing goes in the Chats panel's category
-{
-    const { chat, posted } = makeEnv();
+await check('new chat started from the Check-ins tab uses the Chats category', async () => {
+    const { chat, ui, posted } = makeEnv({ withUi: true });
+    await chat.reloadCategories();
     await chat.selectCategory('work');
-    await chat.showPanel('checkins');
+    ui.setSidebarTab(CHECKINS_TAB);
+    await tick();
     await chat.newChat();
     assert.equal(posted.find(([url]) => url === '/api/chat/new')[1].category, 'work');
-    assert.equal(chat.panel, 'chats');
     assert.equal(chat.selectedCategory, 'work');
-}
+});
 
-// a built-in tab lists its category; clicking Chats goes back to the Chats category
-{
+await check('module-backed chat tabs select their category and persist', async () => {
     const { chat, ui, storage } = makeEnv({ withUi: true });
     await chat.reloadCategories();
     await chat.selectCategory('work');
     assert.equal(ui.sidebarTab, '');
-    ui.setSidebarTab('checkins');
-    await new Promise(r => setTimeout(r, 0));
-    assert.equal(chat.selectedCategory, 'Check-ins');
-    assert.equal(storage.sidebarTab, 'checkins');
-    ui.setSidebarTab('');
-    await new Promise(r => setTimeout(r, 0));
-    assert.equal(chat.selectedCategory, 'work');
-}
 
-// switching to a chat moves the sidebar to its tab; a module's tab stays put
-{
-    const { chat, ui } = makeEnv({ withUi: true });
-    await chat.loadChat('chat-c');
-    assert.equal(ui.sidebarTab, 'checkins', 'a check-in chat shows the Check-ins tab');
-    await chat.loadChat('chat-w');
-    assert.equal(ui.sidebarTab, '');
+    ui.setSidebarTab(CHECKINS_TAB);
+    await tick();
+    assert.equal(chat.selectedCategory, CHECKINS_CATEGORY, 'Check-ins tab lists Check-ins');
+    assert.equal(storage.sidebarTab, CHECKINS_TAB, 'Check-ins tab is persisted');
+
+    ui.setSidebarTab(MEETINGS_TAB);
+    await tick();
+    assert.equal(chat.selectedCategory, MEETINGS_CATEGORY, 'Meetings tab lists Meetings');
+    assert.equal(storage.sidebarTab, MEETINGS_TAB, 'Meetings tab is persisted');
+
+    ui.setSidebarTab('');
+    await tick();
+    assert.equal(chat.selectedCategory, 'work', 'Chats returns to its remembered category');
+});
+
+await check('followChatPanel maps chat panels to module-backed tabs', async () => {
+    const { ui, storage } = makeEnv({ withUi: true });
 
     ui.setSidebarTab('calendar/agenda');
+    ui.followChatPanel('checkins');
+    assert.equal(ui.sidebarTab, CHECKINS_TAB, 'Check-ins follows even from another module tab');
+    assert.equal(storage.sidebarTab, CHECKINS_TAB);
+
+    ui.setSidebarTab('mail/email');
+    ui.followChatPanel('meetings');
+    assert.equal(ui.sidebarTab, MEETINGS_TAB, 'Meetings follows even from another module tab');
+    assert.equal(storage.sidebarTab, MEETINGS_TAB);
+
+    ui.followChatPanel('chats');
+    assert.equal(ui.sidebarTab, '');
+    assert.equal(storage.sidebarTab, '');
+});
+
+await check('followChatPanel does not select a tab that is not in the DOM', async () => {
+    {
+        const { ui, storage } = makeEnv({ withUi: true, tabs: [''] });
+        ui.followChatPanel('checkins');
+        assert.equal(ui.sidebarTab, '', 'no Check-ins tab: stay on Chats');
+        assert.notEqual(storage.sidebarTab, CHECKINS_TAB, 'no missing tab is persisted');
+    }
+    {
+        const { chat, ui, storage } = makeEnv({ withUi: true, tabs: [''] });
+        await chat.loadChat('chat-c');
+        assert.equal(ui.sidebarTab, '', 'loading a check-in chat cannot select a missing tab');
+        assert.notEqual(storage.sidebarTab, CHECKINS_TAB, 'loading it cannot persist a missing tab');
+    }
+});
+
+await check('opening a chat follows its tab', async () => {
+    const { chat, ui, storage } = makeEnv({ withUi: true });
+
     await chat.loadChat('chat-c');
-    assert.equal(ui.sidebarTab, 'calendar/agenda', 'a module tab is not pulled away');
-    assert.equal(chat.panel, 'checkins');
-    ui.setSidebarTab('checkins');
-    assert.equal(ui.sidebarTab, 'checkins');
-}
+    assert.equal(chat.selectedChat, 'chat-c');
+    assert.equal(ui.sidebarTab, CHECKINS_TAB, 'a check-in chat opens the Check-ins tab');
+    assert.equal(storage.sidebarTab, CHECKINS_TAB);
 
-// choosing a tab unfolds a collapsed sidebar; both are restored from the last visit
-{
-    const { ui } = makeEnv({ withUi: true, storage: { sidebarCollapsed: 'true', sidebarTab: 'meetings' } });
+    await chat.loadChat('chat-m');
+    assert.equal(ui.sidebarTab, MEETINGS_TAB, 'a meeting room opens the Meetings tab');
+    assert.equal(storage.sidebarTab, MEETINGS_TAB);
+
+    await chat.loadChat('chat-w');
+    assert.equal(ui.sidebarTab, '');
+});
+
+await check('re-applying an open chat payload follows its tab', async () => {
+    {
+        const { chat, ui, storage } = makeEnv({ withUi: true });
+        await chat.loadChat('chat-c');
+        ui.setSidebarTab('');
+        await tick();
+        assert.equal(ui.sidebarTab, '');
+
+        await chat.reloadChat('chat-c');
+        assert.equal(chat.selectedChat, 'chat-c');
+        assert.equal(ui.sidebarTab, CHECKINS_TAB, 'reloading the open check-in chat follows its tab');
+        assert.equal(storage.sidebarTab, CHECKINS_TAB);
+    }
+    {
+        const { chat, ui, storage } = makeEnv({ withUi: true });
+        await chat.loadChat('chat-m');
+        ui.setSidebarTab('calendar/agenda');
+        await tick();
+
+        await chat.reloadChat('chat-m');
+        assert.equal(ui.sidebarTab, MEETINGS_TAB, 'reloading the open meeting chat follows its tab');
+        assert.equal(storage.sidebarTab, MEETINGS_TAB);
+    }
+});
+
+await check('background reload with follow:false leaves the active module tab alone', async () => {
+    const { chat, ui, storage } = makeEnv({ withUi: true });
+    await chat.loadChat('chat-c');
+    ui.setSidebarTab('calendar/agenda');
+    await tick();
+    assert.equal(ui.sidebarTab, 'calendar/agenda');
+
+    await chat.reloadChat('chat-c', { follow: false });
+
+    assert.equal(chat.selectedChat, 'chat-c', 'the reload still lands in the same chat');
+    assert.equal(ui.sidebarTab, 'calendar/agenda', 'a background reload does not hijack the tab');
+    assert.equal(storage.sidebarTab, 'calendar/agenda', 'the active tab stays persisted');
+});
+
+await check('mobile chat-row close uses closeSidebar', async () => {
+    const start = sidebarSource.indexOf('$store.chat.loadChat(chat.id)');
+    assert.ok(start !== -1, 'chat-row click handler is present');
+    const end = sidebarSource.indexOf('x-init=', start);
+    assert.ok(end !== -1, 'chat-row handler boundary is present');
+    const handler = asUiStore(sidebarSource.slice(start, end));
+    assert.doesNotMatch(handler, /\$store\.ui\.showSidebar\s*=\s*false\b/,
+        'chat row must not assign showSidebar directly');
+    assert.match(handler, /\$store\.ui\.closeSidebar\(\)/,
+        'chat row must close through the history-aware action');
+});
+
+await check('global-search chat open uses closeSidebar', async () => {
+    const start = chatSource.indexOf('async loadChatFromSearch(');
+    assert.ok(start !== -1, 'loadChatFromSearch is present');
+    const end = chatSource.indexOf('\n    },', start);
+    assert.ok(end !== -1, 'loadChatFromSearch boundary is present');
+    const fn = asUiStore(chatSource.slice(start, end));
+    assert.doesNotMatch(fn, /\$store\.ui\.showSidebar\s*=\s*false\b/,
+        'global-search open must not assign showSidebar directly');
+    assert.match(fn, /\$store\.ui\.closeSidebar\(\)/,
+        'global-search open must close through the history-aware action');
+});
+
+await check('_updateViewportHeight shrinks when the viewport gets smaller without a keyboard', async () => {
+    const env = makeEnv({ withUi: true });
+    env.ui._layoutHeight = 900;
+    env.window.innerHeight = 844;
+    env.ui._updateViewportHeight();
+    assert.equal(env.ui._layoutHeight, 844);
+    assert.equal(env.styleValues['--visual-viewport-height'], '844px');
+});
+
+await check('_updateViewportHeight keeps the resting height while the composer keyboard is open', async () => {
+    const env = makeEnv({ withUi: true });
+    env.ui.isMobile = true;
+    env.ui._composerKeyboardOpen = true;
+    env.ui._layoutHeight = 900;
+    env.window.innerHeight = 844;
+    env.ui._updateViewportHeight();
+    assert.equal(env.ui._layoutHeight, 900);
+    assert.equal(env.styleValues['--visual-viewport-height'], '900px');
+    assert.equal(env.ui._composerKeyboardOpen, true, 'keyboard state is preserved');
+});
+
+await check('legacy saved tabs migrate to module-backed ids', async () => {
+    const legacy = [
+        ['checkins', CHECKINS_TAB],
+        ['meetings', MEETINGS_TAB],
+        ['scheduler/jobs', CHECKINS_TAB],
+    ];
+    for (const [saved, expected] of legacy) {
+        const { ui, storage } = makeEnv({ withUi: true, storage: { sidebarTab: saved } });
+        assert.equal(ui.sidebarTab, expected, `${saved} migrates to ${expected}`);
+        assert.equal(storage.sidebarTab, expected, `${saved} is written back as ${expected}`);
+    }
+});
+
+await check('sidebarTabs reads the approved tab order from the DOM', async () => {
+    // The order itself is rendered by the sidebar template; this fake DOM supplies
+    // it so the store's DOM-order mapping is covered without rendering Jinja here.
+    const { ui } = makeEnv({ withUi: true });
+    assert.deepEqual([...ui.sidebarTabs()], TAB_ORDER);
+});
+
+await check('choosing a tab unfolds a collapsed sidebar', async () => {
+    const { ui } = makeEnv({ withUi: true, storage: { sidebarCollapsed: 'true', sidebarTab: '' } });
     assert.equal(ui.sidebarCollapsed, true);
-    assert.equal(ui.sidebarTab, 'meetings');
-    ui.setSidebarTab('');
+    assert.equal(ui.sidebarTab, '');
+    ui.setSidebarTab(CHECKINS_TAB);
     assert.equal(ui.sidebarCollapsed, false);
-}
+});
 
-console.log('sidebar panels: ok');
+if (failures.length) {
+    console.log(`\n${failures.length} failing sidebar panel check${failures.length === 1 ? '' : 's'}`);
+    process.exitCode = 1;
+} else {
+    console.log('sidebar panels: ok');
+}
 
 })().catch((err) => { console.error(err); process.exit(1); });

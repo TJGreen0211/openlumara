@@ -1,10 +1,12 @@
 <!--
     the sidebar shell (copied from upstream): a tab bar, and the active tab's panel
-    beside it. Chats ('') lists General and the user's own categories (picked from the
-    menu at the panel's top); Check-ins and Meetings are this fork's built-in tabs, each
-    listing its own category in the same chat list; modules add tabs through
-    <module>/webui/templates/sidebars/. clicking the tab already showing folds the panel
-    away on desktop. the tab lives in $store.ui.sidebarTab (see ui.setSidebarTab)
+    beside it. Chats ('') is the only core chat-list tab: it lists General and the
+    user's own categories (picked from the menu at the panel's top). Check-ins and
+    Meetings are module-backed tabs (scheduler/check-ins, meetings/meetings) with their
+    own panels under <module>/webui/templates/sidebars/, as are other module tabs.
+    Clicking the tab already showing folds the panel away on desktop. The tab lives in
+    $store.ui.sidebarTab (see ui.setSidebarTab); reserved chat categories remain listed
+    by their module panels and in the chats' move menu.
 -->
 <div class="sidebar-shell" x-data="{
         // which panel is shown lives in $store.ui.sidebarTab, so clicking a
@@ -40,30 +42,16 @@
                 {% include 'svg/chat.svg' %}
                 <span class="tab-dot" x-show="$store.chat.panelUnread('chats')" x-cloak></span>
             </button>
-            {# fork: built-in tabs. Check-ins shows while the scheduler is on or it has
-               chats, Meetings while voice is on or it has chats #}
-            <button type="button" class="sidebar-tab builtin" data-tab="checkins"
-                x-show="{{ scheduler_enabled | tojson | forceescape }} || $store.chat.categories.includes({{ checkins_category | tojson | forceescape }}) || $store.ui.sidebarTab === 'checkins'"
-                :class="{ 'active': $store.ui.sidebarTab === 'checkins' }"
-                title="Check-ins"
-                @click="setTab('checkins')">
-                {% include 'svg/checkins.svg' %}
-                <span class="tab-dot" x-show="$store.chat.panelUnread('checkins')" x-cloak></span>
-            </button>
-            <button type="button" class="sidebar-tab builtin" data-tab="meetings"
-                x-show="{{ (meetings_enabled | default(false)) | tojson | forceescape }} || $store.chat.categories.includes({{ meetings_category | tojson | forceescape }}) || $store.ui.sidebarTab === 'meetings'"
-                :class="{ 'active': $store.ui.sidebarTab === 'meetings' }"
-                title="Meetings"
-                @click="setTab('meetings')">
-                {% include 'svg/meetings.svg' %}
-                <span class="tab-dot" x-show="$store.chat.panelUnread('meetings')" x-cloak></span>
-            </button>
+
             {% for panel in extension_sidebars() %}
             <button type="button" class="sidebar-tab ext" data-tab="{{ panel.module }}/{{ panel.name }}"
                 :class="{ 'active': $store.ui.sidebarTab === '{{ panel.module }}/{{ panel.name }}' }"
                 title="{{ panel.label }}"
                 @click="setTab('{{ panel.module }}/{{ panel.name }}')">
                 {{ panel.icon }}
+                {# the Check-ins and Meetings panels list reserved chats: carry their unread dots #}
+                <span class="tab-dot" x-cloak
+                      x-show="$store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}') && $store.chat.panelUnread($store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}'))"></span>
             </button>
             {% endfor %}
         </div>
@@ -87,7 +75,7 @@
 
 <!-- the panel: the selected category's chats, under date headings -->
 <div id="chat-list" x-ref="chat-list"
-    x-show="['', 'checkins', 'meetings'].includes($store.ui.sidebarTab) && ($store.ui.isMobile || !$store.ui.sidebarCollapsed)" x-cloak
+    x-show="$store.ui.sidebarTab === '' && ($store.ui.isMobile || !$store.ui.sidebarCollapsed)" x-cloak
     x-data="{
         query: '',
         shownPanel: null,
@@ -162,18 +150,7 @@
                      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
         </template>
-        <template x-if="$store.chat.panel === 'checkins'">
-            <h2 class="panel-title">
-                <span class="panel-title-icon">{% include 'svg/checkins.svg' %}</span>
-                <span class="panel-title-text">Check-ins</span>
-            </h2>
-        </template>
-        <template x-if="$store.chat.panel === 'meetings'">
-            <h2 class="panel-title">
-                <span class="panel-title-icon">{% include 'svg/meetings.svg' %}</span>
-                <span class="panel-title-text">Meetings</span>
-            </h2>
-        </template>
+
         <button type="button" class="panel-collapse" x-show="!$store.ui.isMobile" x-cloak
                 title="Hide panel" aria-label="Hide panel" @click="$store.ui.setSidebarCollapsed(true)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -246,7 +223,7 @@
 
     <div class="search">
         <input name="search" type="text" x-model="query" aria-label="Search chats"
-               :placeholder="$store.chat.panel === 'checkins' ? 'Search check-ins' : $store.chat.panel === 'meetings' ? 'Search meetings' : 'Search chats'"
+               placeholder="Search chats"
                x-ref="chatSearch" @keydown.escape="query && ($event.stopPropagation(), query = '')">
         <button type="button" class="search-clear" x-show="query" x-cloak
                 aria-label="Clear search" title="Clear search"
@@ -341,7 +318,7 @@
                             if (!renaming) {
                                 active = !active;
                                 $store.chat.loadChat(chat.id);
-                                if ($store.ui.isMobile) { $store.ui.showSidebar = false; }
+                                if ($store.ui.isMobile) { await $store.ui.closeSidebar(); }
                             }
                         "
                         x-init="
@@ -504,14 +481,7 @@
                 <template x-if="!query && $store.chat.panel === 'chats'">
                     <p>No chats in this category yet.</p>
                 </template>
-                <template x-if="!query && $store.chat.panel === 'checkins'">
-                    <p>Reminders and tasks that repeat each get a chat here, with their results.
-                       Ask the assistant to check in on something, for example
-                       <q>every morning, sum up my calendar</q>.</p>
-                </template>
-                <template x-if="!query && $store.chat.panel === 'meetings'">
-                    <p>Recorded meetings show up here, with their transcripts.</p>
-                </template>
+
             </div>
         </template>
 
@@ -530,29 +500,7 @@
                 <span>New chat</span>
             </button>
         </template>
-        {# the scheduler module's Jobs tab #}
-        <template x-if="$store.chat.panel === 'checkins' && {{ scheduler_enabled | tojson | forceescape }}">
-            <button class="new-chat-btn" type="button" title="See, add and change scheduled jobs"
-                    @click="$store.ui.setSidebarTab('scheduler/jobs')">
-                {% include 'svg/clock.svg' %}
-                <span>Manage schedule</span>
-            </button>
-        </template>
-        <template x-if="$store.chat.panel === 'meetings' && {{ (meetings_enabled | default(false)) | tojson | forceescape }}">
-            <button class="new-chat-btn" type="button" title="Record a meeting"
-                    :disabled="$store.ui.meetingActive || $store.runs.isBusy($store.chat.selectedChat) || $store.voice.recording || $store.voice.transcribing || $store.voice._starting"
-                    @click="if ($store.ui.isMobile) { $store.ui.closeSidebar() } await $store.meets.startMeeting()">
-                {% include 'svg/record.svg' %}
-                <span x-text="$store.ui.meetingActive ? 'Meeting in progress' : 'Start meeting'"></span>
-            </button>
-        </template>
-        <template x-if="$store.chat.panel === 'meetings' && {{ (meetings_enabled | default(false)) | tojson | forceescape }} && !$store.settings.settings?.api?.voice_enabled">
-            <button class="new-chat-btn" type="button" title="Meetings need voice input"
-                    @click="await $store.ui.openSettings('api')">
-                {% include 'svg/mic.svg' %}
-                <span>Turn on voice to record</span>
-            </button>
-        </template>
+
     </div>
 </div>
 

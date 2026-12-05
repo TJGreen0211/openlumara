@@ -541,7 +541,8 @@ alert, so their phone or Outlook reminds them."""
         date_range = int(self.config.get("range", default=7))
         include_past = self.config.get("include_past_events")
 
-        today = datetime.datetime.today()
+        # fork: use the user's clock so the prompt follows their timezone and test clock
+        today = self._ui_now(core.current_user.get()).replace(hour=0, minute=0, second=0, microsecond=0)
 
         # future is always today + the configured range
         future_boundary = today + datetime.timedelta(days=date_range)

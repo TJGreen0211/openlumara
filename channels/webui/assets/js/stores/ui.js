@@ -1,7 +1,26 @@
-// fork: the sidebar's built-in tabs, which list chats: '' is Chats (as upstream), and
-// Check-ins and Meetings each list their own category (SIDEBAR_PANEL_CATEGORIES in
-// stores/chat.js). tab id -> the chat store's panel
-const SIDEBAR_CHAT_TABS = { '': 'chats', checkins: 'checkins', meetings: 'meetings' };
+// fork: module-backed tabs that list chats. Chats is the only core tab; Check-ins and
+// Meetings come from the scheduler and meetings modules' sidebars and list their own
+// reserved categories (SIDEBAR_PANEL_CATEGORIES in stores/chat.js).
+// tab id -> the chat store's panel
+const SIDEBAR_CHAT_TABS = {
+    '': 'chats',
+    'scheduler/check-ins': 'checkins',
+    'meetings/meetings': 'meetings',
+};
+// panel -> its tab id (the reverse of SIDEBAR_CHAT_TABS)
+const CHAT_PANEL_TABS = { chats: '', checkins: 'scheduler/check-ins', meetings: 'meetings/meetings' };
+// saved tabs from before Check-ins and Meetings became module panels
+const LEGACY_SIDEBAR_TABS = {
+    checkins: 'scheduler/check-ins',
+    meetings: 'meetings/meetings',
+    'scheduler/jobs': 'scheduler/check-ins',
+};
+function initialSidebarTab() {
+    const saved = localStorage.getItem('sidebarTab') || '';
+    const tab = LEGACY_SIDEBAR_TABS[saved] ?? saved;
+    if (tab !== saved) { localStorage.setItem('sidebarTab', tab); }
+    return tab;
+}
 
 UI_STORE = {
     scrollThreshold: 50,
@@ -49,7 +68,7 @@ UI_STORE = {
     sidebarWidth: parseInt(localStorage.getItem('sidebarWidth')) || 288,
     sidebarResizing: false,
 
-    sidebarTab: localStorage.getItem('sidebarTab') || '',
+    sidebarTab: initialSidebarTab(),
 
     // the section Settings opens on, for a button that leads to one (see openSettings)
     settingsSection: null,
@@ -167,9 +186,12 @@ UI_STORE = {
     },
 
     _updateViewportHeight() {
-        // a browser that ignores overlays-content may shrink innerHeight when
-        // the keyboard opens; keep the resting height so the page never reflows
-        this._layoutHeight = Math.max(this._layoutHeight, window.innerHeight);
+        // while the keyboard is open, a browser that ignores overlays-content may
+        // shrink innerHeight: keep the resting height so the page never reflows.
+        // once it closes, track the real viewport so the layout shrinks back.
+        this._layoutHeight = this._composerKeyboardOpen
+            ? Math.max(this._layoutHeight, window.innerHeight)
+            : window.innerHeight;
         const layoutHeight = this._layoutHeight;
         document.documentElement.style.setProperty('--visual-viewport-height', `${layoutHeight}px`);
 
@@ -291,6 +313,11 @@ UI_STORE = {
             .map(b => b.dataset.tab);
     },
 
+    // the chat-list panel a module-backed tab lists, if any
+    chatPanelForTab(tab) {
+        return SIDEBAR_CHAT_TABS[tab] || null;
+    },
+
     setSidebarTab(tab) {
         if (this.sidebarTab !== tab) {
             this.sidebarTab = tab;
@@ -308,9 +335,9 @@ UI_STORE = {
     // fork: switching chats moves the sidebar to the chat's built-in tab (the chat
     // store calls this when its category changes), unless a module's tab is showing
     followChatPanel(panel) {
-        if (!(this.sidebarTab in SIDEBAR_CHAT_TABS)) return;
-        const tab = panel === 'chats' ? '' : panel;
-        if (this.sidebarTab === tab) return;
+        const tab = CHAT_PANEL_TABS[panel];
+        // a module may be off: never select or persist a tab that isn't rendered
+        if (tab === undefined || this.sidebarTab === tab || !this.sidebarTabs().includes(tab)) return;
         this.sidebarTab = tab;
         localStorage.setItem('sidebarTab', tab);
     },

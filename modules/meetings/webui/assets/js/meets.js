@@ -70,7 +70,7 @@ const MEETS_STORE = {
     // the meets store sets voice.meetingVadAbsMin to one of these per slider step
     // (3 = the dictation default, so the slider's midpoint matches plain dictation)
     SENS: [0, 0.012, 0.008, 0.006, 0.0035, 0.002],
-    // same name as core/chat.py MEETINGS_CATEGORY, which pins it in the sidebar
+    // same name as core/chat.py MEETINGS_CATEGORY, which pins the storage category used by the panel
     MEETINGS_CATEGORY: "Meetings",
     // saved meeting recordings kept in IndexedDB (older ones are pruned when a meeting starts)
     KEEP_RECORDINGS: 5,

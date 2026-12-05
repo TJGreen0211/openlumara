@@ -441,6 +441,12 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
                         # precache entries must carry the same query or the
                         # offline fallback would never match a request
                         files_to_cache.append('/assets/' + rel_path.replace(os.sep, '/') + '?v=' + self._sw_version)
+        # fork: module CSS/JS is linked with ?v=<hash>; precache those exact URLs
+        # so the offline fallback matches the page's requests.
+        for ext in ("css", "js"):
+            for url in self._versioned_ui_asset_urls(ext):
+                if url not in files_to_cache:
+                    files_to_cache.append(url)
         files_to_cache.sort()
         return files_to_cache
 
@@ -1025,14 +1031,14 @@ async def create_fastapi(channel):
             "alpine_stores": alpine_stores,
             "js_utils": js_utils,
             "js_files": js_files,
-            "ext_css_files": channel._ui_asset_urls("css"),
-            "ext_js_files": channel._ui_asset_urls("js"),
+            # fork: version module assets with the same hash as core assets;
+            # upstream's _ui_asset_urls() stays unversioned for compatibility.
+            "ext_css_files": channel._versioned_ui_asset_urls("css"),
+            "ext_js_files": channel._versioned_ui_asset_urls("js"),
             "login_enabled": channel.config.get("require_login"),
             # the sidebar gives these categories their own panels and icons
             "checkins_category": core.scheduler.CHECKINS_CATEGORY,
             "meetings_category": core.chat.MEETINGS_CATEGORY,
-            # the Check-ins panel is offered while the scheduler is on
-            "scheduler_enabled": "scheduler" in (getattr(channel.manager, "modules", None) or {}),
             # fork: meeting UI pieces left in core are shown only while the module
             # and its WebUI extension are both on
             "meetings_enabled": meetings_enabled(),
