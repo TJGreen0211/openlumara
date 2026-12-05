@@ -30,12 +30,13 @@ class Channel(core.module.Module):
         "webui":
         """
         - Input bar: Send button sends (Enter also sends on desktop; Shift+Enter adds a new line). The paperclip attaches files; files can also be dragged onto the chat or pasted (images, screenshots). The mic button dictates when voice is enabled.
-        - The ⋮ (More) menu at the top right of the chat holds Export chat, Clear chat, Convert to meeting room, and Settings.
+        - The ⋮ (More) menu at the top right of the chat holds Export chat, Clear chat and Settings.
+        - Convert to meeting room appears in that menu when the Meetings module is on.
         - Settings has sections for Modules, Channels, Appearance, Audio, Memories, System Prompt, and System Logs.
         - Each message has buttons to copy, edit, regenerate, delete, and read aloud.
         - Sidebar: categories on the left, chats on the right. Click a category to switch to it, "+" creates one, and dragging a chat onto a category moves it. The search box searches chat titles in the current category. Ctrl+B hides the sidebar.
         - Ctrl+Space opens Global Search across all chats, with an option to search message content.
-        - "Record a meeting" in the chat header records and transcribes a meeting, then writes notes.
+        - With the Meetings module on, "Record a meeting" in the chat header writes notes.
         - When the AI builds a website, a preview panel opens next to the chat.
         - Mobile: the ☰ button opens the chat list; tap its header to see categories.
         - The user can ask the AI to rename, tag, or categorize the current chat.

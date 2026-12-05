@@ -144,6 +144,14 @@ Known gaps, highest priority first:
   `admin_only`. They replaced Settings > Memories, Calendar and Schedule; don't add those
   back as Settings sections. Route tests: `tests/test_memory_module.py`,
   `tests/test_scheduler.py` (calendar and Jobs), `tests/test_docs_module.py`.
+- The meetings module (`modules/meetings/`) uses the same extension system: its
+  `chat/header.html` and `chat/index.html` fill upstream's `right` and `above_input_bar`
+  slots, its `assets/js/meets.js` registers the `meets` store on `alpine:init`, and its
+  JSON session routes live at `/api/ext/meetings/session/*`. The multipart audio routes
+  stay in the WebUI channel; session ownership is shared through `core.stt`. With the
+  module or its WebUI extension is off there is no `meets` store: core UI that touches
+  it uses `ui.meetingActive` or a `meetings_enabled` template flag. That flag and all
+  meeting routes check the same effective module/extension state.
 - Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
   routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
   does.
@@ -191,14 +199,15 @@ Known gaps, highest priority first:
   upstream), `'checkins'` and `'meetings'` are this fork's built-in tabs, and
   `'<module>/<name>'` are module tabs (`<module>/webui/templates/sidebars/`). The three
   built-in tabs share `#chat-list`. Check-ins and Meetings are still categories in storage
-  (`core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in `js/stores/meets.js`);
+  (`core.chat.MEETINGS_CATEGORY` must match `MEETINGS_CATEGORY` in the meetings module's
+  `webui/assets/js/meets.js`);
   each lists its own (`SIDEBAR_PANEL_CATEGORIES` in `js/stores/chat.js`), and Chats lists
   General and the user's categories, picked from the menu at its top. Tab and category
   follow each other: `ui.setSidebarTab` calls `chat.showPanel` for a built-in tab, and a
   category change calls `ui.followChatPanel`, so switching chats moves the sidebar to the
   chat's tab (not while a module's tab is showing); reloading the open chat doesn't.
-  Check-ins shows while the scheduler is on or it has chats; Meetings while voice is on or
-  it has chats. Clicking the active tab folds the panel away on desktop
+  Check-ins shows while the scheduler is on or it has chats; Meetings while the meetings
+  module is on or it has chats. Clicking the active tab folds the panel away on desktop
   (`ui.sidebarCollapsed`, leaving the 38px tab bar); `ui.sidebarWidth` is the whole
   sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab, collapse and
   width are kept in localStorage. On phones the tab bar sits at the top of the slide-over
@@ -259,7 +268,10 @@ Known gaps, highest priority first:
 - `tests/test_execution_context.py` fails at setup: its fake `core` has no `scheduler`,
   which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
-  `node tests\test_artifact_store.js`.
+  `node tests\test_artifact_store.js`. Meeting regressions:
+  `node tests\test_meeting_recording.js` (stop latch, recorder flush before mic release,
+  mic-only capture, failed-start chat cleanup) and
+  `venv\Scripts\python tests\test_meeting_session_owner.py` (per-user sessions).
 - `tests/test_diarization_host.py` is intended to boot `diarization_host/` in mock mode
   (`DIARIZE_MOCK=1`, no GPU/ffmpeg/models), but both that host and
   `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.
@@ -277,11 +289,18 @@ Known gaps, highest priority first:
 - Dictation (`js/stores/voice.js`) transcribes the whole recording for the live caption
   and reuses that caption on stop when it covers everything said; meetings still
   commit VAD segments.
-- Meeting mode (`js/stores/meets.js`) records the microphone only (`getUserMedia`); never
+- Meeting mode is in `modules/meetings/webui/assets/js/meets.js` (a module script, store
+  registered on `alpine:init`). It records the microphone only (`getUserMedia`); never
   add `getDisplayMedia` / screen sharing, it is not wanted. Its mic DSP keeps
   `echoCancellation` and `noiseSuppression` off for far-end room audio.
 - Meeting diarization is server-side (`diarize=true` / meeting sessions), not in-process;
-  no PyTorch is added to the core.
+  no PyTorch is added to the core. `stt_diarize_meetings` is a meetings-module setting;
+  `core.config.move_setting_keys()` migrates old `channels.settings.webui` values.
+- Session start/finish/discard are JSON `/api/ext/meetings/*` routes; the multipart
+  `/api/meeting/diarize` and `/api/meeting/session/{id}/audio` routes stay in the WebUI
+  channel, both use `core.stt`'s owner registry, and all five are gated on the effective
+  module/extension state. `core.config.move_setting_keys()` runs before schema sync so an
+  old explicit diarization value survives the upgrade.
 
 ## Style and process
 

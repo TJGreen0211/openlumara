@@ -32,7 +32,11 @@ import core.config  # noqa: E402
 SCHEMA = {
     "core": {"data_folder": "data"},
     "api": {"url": "http://API_URL_HERE/v1", "key": "k"},
-    "modules": {"enabled": [], "disabled": [], "settings": {}},
+    # the meetings module's default is injected by sync_config on a real upgrade
+    "modules": {
+        "enabled": [], "disabled": [],
+        "settings": {"meetings": {"stt_diarize_meetings": False}},
+    },
 }
 
 RETIRED = {"slot_cache": True, "slot_id": 0, "slot_save_path": ""}
@@ -117,6 +121,40 @@ class RetiredKeysTest(unittest.TestCase):
         self.assertEqual(cfg["modules"]["settings"]["docs"]["folders"], ["docs", "~/x/openlumara_docs"])
         for broken in ({}, {"modules": None}, {"modules": {"settings": None}}, None):
             core.config.rename_setting_values(broken)
+
+    def test_meeting_diarize_setting_moves_to_the_meetings_module(self):
+        # sync_module_settings prunes settings that are no longer in a module's
+        # schema, and the old channel key has no schema at all: without this move
+        # a config that explicitly turned diarization on would silently reset
+        data = copy.deepcopy(SCHEMA)
+        # an upgrading config.yml has the old key but not the new module defaults
+        data["modules"]["settings"].pop("meetings", None)
+        data["channels"] = {"settings": {"webui": {
+            "stt_diarize_meetings": True,
+            "stt_whisper_server_url": "http://speech.test/v1/audio/transcriptions",
+        }}}
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f)
+
+        core.config.load(self.cfg)
+
+        with open(self.cfg, encoding="utf-8") as f:
+            saved = yaml.safe_load(f)
+        self.assertNotIn("stt_diarize_meetings", saved["channels"]["settings"]["webui"])
+        self.assertIs(saved["modules"]["settings"]["meetings"]["stt_diarize_meetings"], True)
+        self.assertEqual(saved["channels"]["settings"]["webui"]["stt_whisper_server_url"],
+                         "http://speech.test/v1/audio/transcriptions")
+
+    def test_moved_setting_keeps_an_explicit_false_and_ignores_broken_configs(self):
+        cfg = {
+            "channels": {"settings": {"webui": {"stt_diarize_meetings": False}}},
+            "modules": {"settings": {"meetings": {"stt_diarize_meetings": True}}},
+        }
+        core.config.move_setting_keys(cfg)
+        self.assertIs(cfg["modules"]["settings"]["meetings"]["stt_diarize_meetings"], True)
+        self.assertNotIn("stt_diarize_meetings", cfg["channels"]["settings"]["webui"])
+        for broken in ({}, {"channels": None}, {"channels": {"settings": None}}, None):
+            core.config.move_setting_keys(broken)
 
     def test_strip_ignores_missing_or_non_dict_sections(self):
         core.config.strip_retired_keys({})

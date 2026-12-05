@@ -907,7 +907,7 @@ CHAT_STORE = {
 
     focusComposer(input) {
         // kept in the store so x-effect stays a single Alpine expression
-        if (Alpine.store('meets').attendeesOpen) {
+        if (Alpine.store('meets')?.attendeesOpen) {
             return;
         }
         Alpine.nextTick(() => input?.focus());

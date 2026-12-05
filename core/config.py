@@ -25,6 +25,7 @@ RETIRED_KEYS = {
     "api": ("slot_cache", "slot_id", "slot_save_path"),
 }
 
+
 def strip_retired_keys(config_dict):
     """remove retired settings from a (global or per-user) config dict in place"""
     if not isinstance(config_dict, dict):
@@ -34,6 +35,43 @@ def strip_retired_keys(config_dict):
         if isinstance(section_dict, dict):
             for key in keys:
                 section_dict.pop(key, None)
+
+
+# fork: settings that moved between sections need a key move, not just a value
+# rename: sync_config only adds missing keys, so an old explicit value would be
+# orphaned and then pruned when its old section/module disappears from the schema.
+# (old section path, key, new section path, key)
+MOVED_SETTING_KEYS = [
+    (("channels", "settings", "webui"), "stt_diarize_meetings",
+     ("modules", "settings", "meetings"), "stt_diarize_meetings"),
+]
+
+
+def _setting_section(config_dict, path, create=False):
+    section = config_dict
+    for name in path:
+        if not isinstance(section, dict):
+            return None
+        section = section.setdefault(name, {}) if create else section.get(name)
+        if not isinstance(section, dict):
+            return None
+    return section
+
+
+def move_setting_keys(config_dict):
+    """move settings to their new section before the schema sync prunes them"""
+    if not isinstance(config_dict, dict):
+        return
+    for old_path, old_key, new_path, new_key in MOVED_SETTING_KEYS:
+        old = _setting_section(config_dict, old_path)
+        if not isinstance(old, dict) or old_key not in old:
+            continue
+        value = old.pop(old_key)
+        new = _setting_section(config_dict, new_path, create=True)
+        # a value already set at the new location wins; it is the more recent edit
+        if new is not None and new_key not in new:
+            new[new_key] = value
+
 
 # module setting values whose default was renamed: (section, module, key, old, new).
 # sync_config only adds missing keys, so the old value would otherwise stay in config.yml
@@ -297,6 +335,7 @@ DEFAULT_MODULES = (
     "memory",
     "scheduler",
     "calendar",
+    "meetings",
     "time",
     "auto_backup"
 )
@@ -937,7 +976,11 @@ def load(file_path=None):
     if new_config:
         target = copy.deepcopy(schema)
     else:
-        target = sync_config(raw_config, schema)
+        # fork: move old keys before the schema sync fills in new defaults,
+        # otherwise an injected default looks like a newer explicit value
+        source_config = copy.deepcopy(raw_config)
+        move_setting_keys(source_config)
+        target = sync_config(source_config, schema)
         strip_retired_keys(target)
         rename_setting_values(target)
 

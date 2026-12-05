@@ -1,5 +1,5 @@
 /*
- * Meeting chat-target tests for channels/webui/assets/js/stores/meets.js:
+ * Meeting chat-target tests for modules/meetings/webui/assets/js/meets.js:
  * transcript and notes are queued against the meeting chat id even when the
  * user is viewing another chat, and notes do not start while that chat is busy.
  *
@@ -11,7 +11,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const repo = path.resolve(__dirname, '..');
-const code = fs.readFileSync(path.join(repo, 'channels/webui/assets/js/stores/meets.js'), 'utf8');
+const code = fs.readFileSync(path.join(repo, 'modules/meetings/webui/assets/js/meets.js'), 'utf8');
 
 function makeEnv(busy = false) {
     const sent = [];
@@ -26,7 +26,7 @@ function makeEnv(busy = false) {
     };
     const context = {
         window: { addEventListener() {} },
-        document: { documentElement: { getAttribute: () => '' }, querySelector: () => null },
+        document: { documentElement: { getAttribute: () => '' }, querySelector: () => null, addEventListener() {} },
         localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
         sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
         navigator: {},

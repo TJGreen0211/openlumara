@@ -56,18 +56,24 @@ UI_STORE = {
 
     expandReasoning: true,
 
+    // the meetings module owns this store; with it off there is no store at all,
+    // so the core mic lock and sidebar actions read this safe getter instead
+    get meetingActive() {
+        const meets = Alpine.store('meets');
+        return !!(meets && meets.active);
+    },
+
     // true only for a blank chat that is ready for its first message.
     // drives the centered welcome layout; streaming, meetings, loading and
     // chats whose id has not arrived yet keep the normal bottom-composer layout.
     get isNewChat() {
         const chat = Alpine.store('chat');
         const runs = Alpine.store('runs');
-        const meets = Alpine.store('meets');
         if (chat.selectedChat == null) { return false; }
         return chat.turnHistory?.length === 0 &&
             !chat.chatLoading &&
             !runs.isBusy(chat.selectedChat) &&
-            !meets.active;
+            !this.meetingActive;
     },
 
     // "Good evening, TJ." - headline carries only the time and name.

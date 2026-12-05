@@ -262,6 +262,20 @@ def _clean_segments(segments: list) -> list:
 # endpoint: <base>/audio/transcriptions -> <base>/meetings
 # ---------------------------------------------------------------------------
 
+# fork: the browser opens/finishes sessions through the meetings module, but the
+# audio upload stays in the WebUI core (multipart, which /api/ext/ cannot take).
+# ownership therefore lives here, next to the sessions, so both sides guard them.
+_meeting_owners = {}
+
+
+def meeting_session_owner_ok(session_id: str, owner) -> bool:
+    return session_id in _meeting_owners and _meeting_owners[session_id] == owner
+
+
+def meeting_session_close(session_id: str):
+    _meeting_owners.pop(session_id, None)
+
+
 def _meetings_url() -> str:
     url = _server_url().rstrip("/")
     suffix = "/audio/transcriptions"
@@ -290,13 +304,16 @@ async def _meetings_call(method: str, path: str, timeout: httpx.Timeout, **kwarg
         raise STTError("The speech server returned an invalid response for a meeting session.")
 
 
-async def meeting_session_start(max_speakers: int = None) -> str:
+async def meeting_session_start(max_speakers: int = None, owner=None) -> str:
     """Opens a meeting session on the speech server and returns its id.
 
-    max_speakers caps how many voices the server may find (e.g. the number of listed attendees)."""
+    max_speakers caps how many voices the server may find (e.g. the number of listed attendees).
+    owner is the WebUI user who opened it; the audio route checks it on every chunk."""
     fields = {"max_speakers": str(max_speakers)} if max_speakers else {}
     data = await _meetings_call("POST", "", httpx.Timeout(10.0), data=fields)
-    return data["id"]
+    session_id = data["id"]
+    _meeting_owners[session_id] = owner
+    return session_id
 
 
 async def meeting_session_append(session_id: str, part: int, filename: str, data: bytes, content_type: str,

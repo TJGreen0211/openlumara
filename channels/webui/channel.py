@@ -127,10 +127,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "default": "",
             "description": "Full URL of a text-to-speech endpoint that reads replies aloud (OpenAI-style /v1/audio/speech, for example tj-server-tools at http://host:5004/v1/audio/speech). Leave empty to turn reading aloud off for everyone. Each user picks off / button / auto in Settings -> Api -> voice_output."
         },
-        "stt_diarize_meetings": {
-            "default": False,
-            "description": "Replace a meeting's live transcript with one labelled by speaker. The recording streams to the server above while the meeting runs (tj-server-tools meeting sessions, e.g. http://host:5003/v1/audio/transcriptions), so only the last few minutes are left to process when it stops; if streaming isn't available the whole recording is sent with diarize=true at the end. If both fail, the live transcript is used."
-        },
         "voice_preview_style": {
             "type": "select",
             "options": {
@@ -930,6 +926,18 @@ def _apply_toggles(target: dict, raw):
 async def create_fastapi(channel):
     app = fastapi.FastAPI()
 
+    # fork: one effective "meetings are usable" check for core UI and the two
+    # multipart routes. A disabled module can stay in manager.modules until a
+    # restart, and its WebUI extension can be switched off independently.
+    def meetings_enabled():
+        modules = getattr(getattr(channel, "manager", None), "modules", None) or {}
+        module = modules.get("meetings")
+        if module is None:
+            return False
+        if "meetings" not in (core.config.get("modules", "enabled", []) or []):
+            return False
+        return channel._ui_extension_enabled(module)
+
     # add authorization, cookies, and so on (middleware)
     # auth middleware for all routes
     @app.middleware("http")
@@ -1025,6 +1033,9 @@ async def create_fastapi(channel):
             "meetings_category": core.chat.MEETINGS_CATEGORY,
             # the Check-ins panel is offered while the scheduler is on
             "scheduler_enabled": "scheduler" in (getattr(channel.manager, "modules", None) or {}),
+            # fork: meeting UI pieces left in core are shown only while the module
+            # and its WebUI extension are both on
+            "meetings_enabled": meetings_enabled(),
         })
 
     # ---- login
@@ -1682,8 +1693,11 @@ async def create_fastapi(channel):
 
         Multipart form with one `file` per recorder session, in order. Returns segments
         [{start, end, speaker, text}]."""
-        if not channel.config.get("stt_diarize_meetings", False):
-            return api_result("Meeting diarization is turned off (stt_diarize_meetings)", success=False)
+        if not meetings_enabled():
+            return api_result("The meetings module is turned off", success=False)
+        # fork: this setting moved to the meetings module; see core.config.MOVED_SETTING_KEYS
+        if not core.config.get("modules", "settings", "meetings", "stt_diarize_meetings", default=False):
+            return api_result("Meeting diarization is turned off (meetings.stt_diarize_meetings)", success=False)
 
         form = await request.form()
         try:
@@ -1706,37 +1720,15 @@ async def create_fastapi(channel):
 
         return api_result({"segments": segments}, success=True)
 
-    # meeting sessions: the browser streams each recorder chunk through here while the
-    # meeting runs, so the speech server has transcribed all but the last window by the
-    # time it stops. the server's session id stays tied to the user who opened it.
-    meeting_owners = {}
-
-    def _meeting_owner_ok(request, session_id):
-        return session_id in meeting_owners and meeting_owners[session_id] == getattr(request.state, "username", None)
-
-    @app.post("/api/meeting/session/start")
-    async def meeting_session_start(request: fastapi.Request):
-        if not channel.config.get("stt_diarize_meetings", False):
-            return api_result("Meeting diarization is turned off (stt_diarize_meetings)", success=False)
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        try:
-            max_speakers = int((body or {}).get("max_speakers") or 0)
-        except (TypeError, ValueError):
-            max_speakers = 0
-        max_speakers = max_speakers if 2 <= max_speakers <= 32 else None
-        try:
-            session_id = await core.stt.meeting_session_start(max_speakers)
-        except core.stt.STTError as e:
-            return api_result(str(e), success=False)
-        meeting_owners[session_id] = getattr(request.state, "username", None)
-        return api_result({"id": session_id}, success=True)
-
+    # fork: session start/finish/discard are JSON routes in the meetings module.
+    # this multipart upload stays here: /api/ext/ only accepts JSON, and the
+    # owner registry lives in core.stt so both sides use the same guard.
     @app.post("/api/meeting/session/{session_id}/audio")
     async def meeting_session_audio(session_id: str, request: fastapi.Request):
-        if not _meeting_owner_ok(request, session_id):
+        if not meetings_enabled():
+            return api_result("The meetings module is turned off", success=False)
+        if not core.stt.meeting_session_owner_ok(
+                session_id, getattr(request.state, "username", None)):
             return api_result("Unknown meeting session", success=False)
         form = await request.form()
         try:
@@ -1755,27 +1747,6 @@ async def create_fastapi(channel):
             await core.stt.meeting_session_append(session_id, part, name, data, ctype, seq)
         except core.stt.STTError as e:
             return api_result(str(e), success=False)
-        return api_result(True, success=True)
-
-    @app.post("/api/meeting/session/{session_id}/finish")
-    async def meeting_session_finish(session_id: str, request: fastapi.Request):
-        if not _meeting_owner_ok(request, session_id):
-            return api_result("Unknown meeting session", success=False)
-        meeting_owners.pop(session_id, None)
-        try:
-            segments = await core.stt.meeting_session_finish(session_id)
-        except core.stt.STTError as e:
-            return api_result(str(e), success=False)
-        except Exception as e:
-            return api_result(f"Diarization failed: {core.detail_error(e)}", success=False)
-        return api_result({"segments": segments}, success=True)
-
-    @app.post("/api/meeting/session/{session_id}/discard")
-    async def meeting_session_discard(session_id: str, request: fastapi.Request):
-        if not _meeting_owner_ok(request, session_id):
-            return api_result("Unknown meeting session", success=False)
-        meeting_owners.pop(session_id, None)
-        await core.stt.meeting_session_discard(session_id)
         return api_result(True, success=True)
 
     # -- POST

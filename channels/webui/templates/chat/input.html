@@ -1,14 +1,4 @@
-{% from 'chat/meet_attendees.html' import people_button, attendee_field %}
 {% set assistant_title = config.get('title') or 'the assistant' %}
-{# a meeting error with a dismiss button; `extra` adds a class (inline = inside the bar / card) #}
-{% macro meet_error(extra='') %}
-<div class="input-alert {{ extra }}" role="alert" x-show="$store.meets.error">
-    <span class="input-alert-text" x-text="$store.meets.error"></span>
-    <button type="button" class="input-alert-btn input-alert-close" @click="$store.meets.clearError()" title="Dismiss" aria-label="Dismiss">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
-    </button>
-</div>
-{% endmacro %}
 <!-- the composer: one rounded box holding attach, mic, the text field and send -->
 <div class="composer">
 <!-- slash command suggestions while one is typed (stores/commands.js) -->
@@ -72,17 +62,17 @@
 
 <button id="voice-record"
     aria-label="Voice input"
-    :title="$store.meets.active ? 'Mic in use by the active meeting' : ($store.voice._starting ? 'Starting voice input...' : ($store.voice.recording ? 'Click to stop recording' : ($store.voice.transcribing ? 'Transcribing...' : 'Click to start voice input')))"
-    :disabled="($store.runs.isBusy($store.chat.selectedChat) && !$store.voice.recording) || $store.voice.transcribing || $store.voice._starting || $store.meets.active"
+    :title="$store.ui.meetingActive ? 'Mic in use by the active meeting' : ($store.voice._starting ? 'Starting voice input...' : ($store.voice.recording ? 'Click to stop recording' : ($store.voice.transcribing ? 'Transcribing...' : 'Click to start voice input')))"
+    :disabled="($store.runs.isBusy($store.chat.selectedChat) && !$store.voice.recording) || $store.voice.transcribing || $store.voice._starting || $store.ui.meetingActive"
     :class="{
-        'recording': $store.voice.recording && !$store.meets.active,
+        'recording': $store.voice.recording && !$store.ui.meetingActive,
         'loading': $store.voice.transcribing,
-        'starting': $store.voice._starting && !$store.meets.active,
-        'meeting-locked': $store.meets.active
+        'starting': $store.voice._starting && !$store.ui.meetingActive,
+        'meeting-locked': $store.ui.meetingActive
     }"
-    x-show="(!$store.runs.isBusy($store.chat.selectedChat) && $store.settings.settings?.api?.voice_enabled && !$store.voice.isIphone()) || ($store.voice.mode !== 'meeting' && ($store.voice.recording || $store.voice._starting || $store.voice.transcribing))"
+    x-show="(!$store.runs.isBusy($store.chat.selectedChat) && $store.settings.settings?.api?.voice_enabled && !$store.voice.isIphone()) || (!$store.ui.meetingActive && $store.voice.mode !== 'meeting' && ($store.voice.recording || $store.voice._starting || $store.voice.transcribing))"
     @click="await $store.chat.transcribeVoice()">
-    <svg x-show="(!$store.voice.recording && !$store.voice.transcribing) || $store.meets.active"
+    <svg x-show="(!$store.voice.recording && !$store.voice.transcribing) || $store.ui.meetingActive"
         xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"
         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
@@ -90,7 +80,7 @@
         <line x1="12" y1="19" x2="12" y2="23"/>
         <line x1="8" y1="23" x2="16" y2="23"/>
     </svg>
-    <svg x-show="$store.voice.recording && !$store.meets.active"
+    <svg x-show="$store.voice.recording && !$store.ui.meetingActive"
         xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24">
         <rect x="6" y="6" width="12" height="12" rx="2"/>
     </svg>
@@ -107,7 +97,7 @@
      newline, so without this button there was no way to queue at all) -->
 <button id="queue-send" type="button" x-cloak
     title="Queue message (runs after the current reply)" aria-label="Queue message"
-    x-show="$store.runs.isBusy($store.chat.selectedChat) && ($store.chat.user_input?.trim() || $store.upload.files.length) && !($store.voice.recording && !$store.meets.active)"
+    x-show="$store.runs.isBusy($store.chat.selectedChat) && ($store.chat.user_input?.trim() || $store.upload.files.length) && !($store.voice.recording && !$store.ui.meetingActive)"
     @click="
         await $store.chat.send($store.chat.user_input);
         $refs['user-input'].style.height = '48px';
@@ -127,14 +117,14 @@
     @click="
         $event.preventDefault();
         // while dictating, Send stops the dictation and sends what was said
-        if ($store.voice.recording && !$store.meets.active) { await $store.voice.stopAndSend(); return; }
+        if ($store.voice.recording && !$store.ui.meetingActive) { await $store.voice.stopAndSend(); return; }
         if (!$store.chat.user_input?.trim() && !$store.upload.files.length) { return; }
 
         await $store.chat.send($store.chat.user_input);
         $refs['user-input'].style.height = '48px';
     "
     x-show="!$store.runs.isBusy($store.chat.selectedChat)"
-    :disabled="!$store.chat.user_input?.trim() && !$store.upload.files.length && !($store.voice.recording && !$store.meets.active)"
+    :disabled="!$store.chat.user_input?.trim() && !$store.upload.files.length && !($store.voice.recording && !$store.ui.meetingActive)"
 >
     <span class="send-text">Send</span>
     <svg class="send-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -190,86 +180,7 @@
     </svg>
 </button>
 
-<!-- meeting mode: while a meeting is live this replaces the #voice-live slot with a
-     recording control bar; after it stops the completion card takes the same slot.
-     both are absolutely positioned above the input bar exactly like #voice-live -->
-<!-- a live meeting's controls stay visible whatever the chat is doing (a reply
-     generating, voice turned off meanwhile): Stop / Pause must always be reachable -->
-<div id="meet-bar" x-cloak
-    x-show="$store.meets.active">
-    {{ meet_error('inline') }}
-    <div class="meet-row">
-        <span class="meet-dot"></span>
-        <span class="meet-rec">REC</span>
-        <span class="meet-source" title="Recording the microphone">Mic</span>
-        <span class="meet-timer" x-text="$store.meets.timerLabel()"></span>
-        <span class="meet-words" x-text="$store.meets.wordCount + ' words'"></span>
-        <span class="meet-sens">
-            <label for="meet-sens-range">Sensitivity</label>
-            <input id="meet-sens-range" type="range" min="1" max="5" step="1"
-                :value="$store.meets.sensitivity"
-                @input="$store.meets.setSensitivity($event.target.value)"
-                :title="'Mic sensitivity ' + $store.meets.sensitivity + '/5 — higher for quiet/distant speakers'">
-        </span>
-        {{ people_button("meet-btn") }}
-        <template x-if="!$store.meets.paused">
-            <button class="meet-btn" @click="await $store.meets.pause()" title="Pause recording" :disabled="$store.meets._pauseBusy">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-            </button>
-        </template>
-        <template x-if="$store.meets.paused">
-            <button class="meet-btn" @click="await $store.meets.resume()" title="Resume recording" :disabled="$store.meets._pauseBusy">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
-            </button>
-        </template>
-        <button class="meet-btn meet-stop" @click="await $store.meets.stopMeeting()" title="Stop and save the meeting">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-            <span>Stop</span>
-        </button>
-    </div>
-    {{ attendee_field() }}
-    <div class="meet-strip" x-show="!$store.meets.attendeesOpen">
-        <span class="meet-strip-text"
-            x-text="$store.meets.lastSegmentText || 'Listening…'"
-            :style="$store.meets.stripKey % 2 === 1 ? 'animation: meetFadeA 0.25s ease' : 'animation: meetFadeB 0.25s ease'"></span>
-    </div>
-</div>
-
-<div id="meet-card" x-cloak
-    x-show="$store.meets.finished && !$store.meets.dismissed">
-    {{ meet_error('inline') }}
-    <div class="meet-card-title">
-        <template x-if="$store.meets.stopping && !$store.meets.diarizing">
-            <span>Meeting stopped. Finalizing transcript and saving recording&hellip;</span>
-        </template>
-        <template x-if="$store.meets.diarizing">
-            <span>Meeting stopped. Labelling speakers&hellip;</span>
-        </template>
-        <template x-if="!$store.meets.stopping">
-            <span><span class="meet-card-check"></span>
-                Recorded <span x-text="$store.meets.durationLabel()"></span> &middot; <span x-text="$store.meets.wordCount + ' words'"></span>
-            </span>
-        </template>
-    </div>
-    <template x-if="$store.meets.gaps.length > 0">
-        <div class="meet-card-gaps"
-            x-text="$store.meets.gaps.length + ($store.meets.gaps.length === 1 ? ' segment was ' : ' segments were ') + 'missed — audio kept locally in the recording'"></div>
-    </template>
-    <div class="meet-card-gaps" x-show="$store.meets.saveFailed">
-        Part of the recording couldn't be saved in the browser (storage full?), so the download may be incomplete.
-    </div>
-    {{ attendee_field() }}
-    <div class="meet-card-actions" x-show="!$store.meets.stopping">
-        <button class="meet-card-btn primary" @click="await $store.meets.generateNotes()" x-show="!$store.runs.isBusy($store.chat.selectedChat)">Regenerate notes</button>
-        <button class="meet-card-btn" @click="await $store.meets.startNewMeeting()" x-show="!$store.runs.isBusy($store.chat.selectedChat)">Start new meeting</button>
-        <button class="meet-card-btn" @click="$store.meets.viewTranscript()">View transcript</button>
-        <button class="meet-card-btn" @click="await $store.meets.downloadRecording()">Download recording</button>
-        {{ people_button("meet-card-btn") }}
-        <button class="meet-card-btn meet-card-close" @click="$store.meets.dismissCard()" title="Dismiss">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
-        </button>
-    </div>
-</div>
+<!-- the meeting bar, completion card and meeting error live in the meetings module -->
 
 <!-- live voice caption: what has been said so far, above the input bar while
      dictating (or just a listening timer when voice_preview_style is "off"). the
@@ -277,7 +188,7 @@
 <!-- shown for the whole dictation (and its final transcription) whatever the chat is
      doing, so the user can always see that the mic is live -->
 <p id="voice-live" x-cloak
-    x-show="$store.voice.mode !== 'meeting' && !$store.meets.active && ($store.voice.recording || $store.voice.transcribing)">
+    x-show="$store.voice.mode !== 'meeting' && !$store.ui.meetingActive && ($store.voice.recording || $store.voice.transcribing)">
     <template x-if="!$store.voice.recording">
         <span class="voice-live-text" x-text="$store.voice.preview || 'transcribing…'"></span>
     </template>
@@ -294,19 +205,13 @@
 </p>
 <!-- a failed dictation: the error, plus a retry that re-sends the kept audio -->
 <div id="voice-error" class="input-alert" role="alert" x-cloak
-    x-show="$store.voice.error && $store.voice.mode !== 'meeting' && !$store.voice.recording && !$store.voice.transcribing && !$store.meets.active">
+    x-show="$store.voice.error && $store.voice.mode !== 'meeting' && !$store.voice.recording && !$store.voice.transcribing && !$store.ui.meetingActive">
     <span class="input-alert-text" x-text="$store.voice.error"></span>
     <button type="button" class="input-alert-btn" x-show="$store.voice.canRetry"
         @click="await $store.voice.retryTranscription()">Retry transcription</button>
     <button type="button" class="input-alert-btn input-alert-close" @click="$store.voice.dismissError()" title="Dismiss" aria-label="Dismiss">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
     </button>
-</div>
-<!-- a meeting that failed to start (or any meeting error while neither the meeting
-     bar nor the completion card is up to show it) -->
-<div id="meet-error" x-cloak
-    x-show="$store.meets.error && !$store.meets.active && !($store.meets.finished && !$store.meets.dismissed)">
-    {{ meet_error() }}
 </div>
 <p id="voice-native-hint" x-cloak
     x-show="!$store.runs.isBusy($store.chat.selectedChat) && $store.settings.settings?.api?.voice_enabled && $store.voice.nativeDictationLikely() && !$store.voice.recording && !$store.voice.transcribing && !$store.voice.error && !$store.voice.isIphone()">

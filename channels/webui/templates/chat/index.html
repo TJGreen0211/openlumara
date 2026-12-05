@@ -89,13 +89,16 @@
                 </div>
             </template>
 
-            <!-- meeting boundary: a styled divider with no bubble and no message
-                 buttons (regenerating from a divider would re-stream its text) -->
-            <template x-if="turnIndex >= $store.chat.renderStart && turn.role === 'user' && turn.messages[0]?._metadata?.signal === 'MEETING_CUTOFF'">
-                <div class="message-wrapper user" x-data="{ get message() { return turn.messages[0] } }">
-                    {% include 'chat/turns/user.html' %}
-                </div>
-            </template>
+            {# fork: the divider stays in core chat rendering, but is hidden when the module is off #}
+            {% if meetings_enabled %}
+                <!-- meeting boundary: a styled divider with no bubble and no message
+                     buttons (regenerating from a divider would re-stream its text) -->
+                <template x-if="turnIndex >= $store.chat.renderStart && turn.role === 'user' && turn.messages[0]?._metadata?.signal === 'MEETING_CUTOFF'">
+                    <div class="message-wrapper user" x-data="{ get message() { return turn.messages[0] } }">
+                        {% include 'chat/turns/user.html' %}
+                    </div>
+                </template>
+            {% endif %}
 
             <!-- assistant turn (multiple messages combined into one bubble) -->
             <template x-if="turnIndex >= $store.chat.renderStart && turn.role === 'assistant'">
@@ -152,11 +155,15 @@
 <!-- invisible upload form -->
 {% include 'chat/upload.html' %}
 
-{{ extension_slot("above_input_bar") }}
+{# fork: this wrapper gives module slots above the composer the same positioning
+   context #input used to provide for meeting controls #}
+<div class="input-region">
+    {{ extension_slot("above_input_bar") }}
 
-<!-- input field -->
-<div id="input">
-    {% include 'chat/input.html' %}
+    <!-- input field -->
+    <div id="input">
+        {% include 'chat/input.html' %}
+    </div>
 </div>
 
 {{ extension_slot("below_input_bar") }}

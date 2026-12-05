@@ -27,7 +27,6 @@ document.addEventListener('alpine:init', async () => {
     Alpine.store('audio', AUDIO_STORE);
     Alpine.store('upload', UPLOAD_STORE);
     Alpine.store('voice', VOICE_STORE);
-    Alpine.store('meets', MEETS_STORE);
     Alpine.store('speech', SPEECH_STORE);
     Alpine.store('artifact', ARTIFACT_STORE);
     Alpine.store('mail', MAIL_STORE);

@@ -151,19 +151,31 @@ After those:
     `core.sandbox_open` / `sandbox_listdir` (keep the fork's Windows case handling in
     `sandbox_path`), and upstream's route code, which also fixes the fork's folder-prefix
     stripping. Keep the fork's system-prompt guard (`tests/test_prompt_modules.py`).
-- **Meetings as a module** (next; `modules/meetings/`), built on the extension
-  system. Upstream has no meetings feature; the code now lives in
-  `channels/webui/channel.py`, `stores/meets.js`, `core/chat.py` and `core/stt.py`.
+- **Meetings as a module** (done; `modules/meetings/`), built on the extension
+  system. Upstream has no meetings feature, so nothing was copied; this is the fork's
+  own code at upstream's module layout. Moved: `meets.js` (now a module script that
+  registers its store on `alpine:init`), `recording-store.js`, `meet_attendees.html`,
+  the header record/new-meeting buttons and the live bar/completion card (both in
+  upstream's `extension_slot` regions), their CSS, and the JSON session routes
+  (`session/start`, `session/finish`, `session/discard`, with the id in the body because
+  `/api/ext/` routes match exact paths). The module is on by default; with it off,
+  existing meeting chats stay in the Meetings tab as ordinary chats.
   Decisions (user, 2026-12-04): the two audio-upload routes (`/api/meeting/diarize`,
   `/api/meeting/session/{id}/audio`) stay in core, since `/api/ext/` takes JSON only and
   changing that would fork upstream's route code. The pieces with no extension slot stay
-  in core, shown only while the module is on: "Convert to meeting room" in the chat
-  menu, the mic lock while recording, and the meeting divider. The Meetings tab,
-  `MEETINGS_CATEGORY`, `category_allowed` and `MEETING_CUTOFF` stay in core. Before
-  moving anything, add tests for the untested meeting fixes (stop latch, no
-  `getDisplayMedia`, dropping the empty chat when a meeting fails to start, session
-  ownership); migrate `stt_diarize_meetings` so the config sync doesn't drop it; update
-  `tests/test_meeting_chat_target.js`'s path to `meets.js`.
+  in core, shown only while the module is on: "Convert to meeting room", the mic lock
+  while recording, and the meeting divider. The Meetings tab, `MEETINGS_CATEGORY`,
+  `category_allowed` and `MEETING_CUTOFF` stay in core. Core code that reads the meets
+  store uses a safe getter (`ui.meetingActive`) or is gated by `meetings_enabled`, which
+  checks the enabled module list and the module's WebUI extension flag; all meeting routes
+  use the same effective state. It works when the module is off and no store exists.
+  Session ownership lives in
+  `core.stt` next to the sessions, so the core multipart upload and the module's JSON
+  routes use the same guard. `stt_diarize_meetings` moved from
+  `channels.settings.webui` to `modules.settings.meetings`; `core.config.move_setting_keys()`
+  moves old values before the schema sync prunes them. Regression tests for the stop
+  latch, recorder flush before mic release, mic-only capture, failed-start chat cleanup
+  and session ownership were added before the move.
 - **Email panel**: accounts and recent messages, opening a message in a modal. Panels are
   always a list in the sidebar column, with modals for anything bigger.
 

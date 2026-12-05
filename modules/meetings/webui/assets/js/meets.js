@@ -341,11 +341,11 @@ const MEETS_STORE = {
         // not an exact count: someone listed may not speak)
         const listed = this.attendeeList().length;
         const meetingId = this.meetingId;
-        return simpleApiPost("/api/meeting/session/start", listed ? { max_speakers: Math.max(2, listed) } : {})
+        return simpleApiPost("/api/ext/meetings/session/start", listed ? { max_speakers: Math.max(2, listed) } : {})
             .then((data) => {
                 if (meetingId !== this.meetingId) {
                     // the meeting was aborted while the session was opening: release it
-                    simpleApiPost(`/api/meeting/session/${data.id}/discard`, {}).catch(() => {});
+                    simpleApiPost('/api/ext/meetings/session/discard', { id: data.id }).catch(() => {});
                     return;
                 }
                 this._sessionId = data.id;
@@ -403,7 +403,7 @@ const MEETS_STORE = {
         this._sessionId = null;
         this._sessionBroken = true;
         if (id) {
-            simpleApiPost(`/api/meeting/session/${id}/discard`, {}).catch(() => {});
+            simpleApiPost('/api/ext/meetings/session/discard', { id }).catch(() => {});
         }
     },
 
@@ -825,9 +825,9 @@ const MEETS_STORE = {
     _diarizeEnabled() {
         try {
             const settings = Alpine.store("settings");
-            const webui = settings && settings.settings && settings.settings.channels
-                && settings.settings.channels.settings && settings.settings.channels.settings.webui;
-            return !!(webui && webui.stt_diarize_meetings);
+            const modules = settings && settings.settings && settings.settings.modules;
+            const meetings = modules && modules.settings && modules.settings.meetings;
+            return !!(meetings && meetings.stt_diarize_meetings);
         } catch (err) {
             return false;
         }
@@ -908,11 +908,8 @@ const MEETS_STORE = {
         }
         this._sessionId = null;
         this._sessionBroken = true;     // a session can only be finished once
-        const raw = await (await fetch(`/api/meeting/session/${id}/finish`, { method: "POST" })).json();
-        if (!raw.success) {
-            throw new Error(raw.data);
-        }
-        return raw.data.segments;
+        const data = await simpleApiPost('/api/ext/meetings/session/finish', { id });
+        return data.segments;
     },
 
     // the fallback: send the whole saved recording in one request
@@ -1215,6 +1212,12 @@ const MEETS_STORE = {
         return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
     }
 };
+
+// the module's script loads before the core stores: register on alpine:init, when
+// Alpine and the other stores exist. with the module off this file isn't served.
+document.addEventListener('alpine:init', () => {
+    Alpine.store('meets', MEETS_STORE);
+});
 
 // clear this tab's meeting lock if it dies (tab close / crash) while a meeting
 // was active, so a stale lock can't block a fresh one. ownership is checked via
