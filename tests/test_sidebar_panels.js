@@ -415,6 +415,39 @@ await check('sidebar paging never appends the same page twice', async () => {
     assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b', 'c']);
 });
 
+await check('date group collapse is a persisted view preference', async () => {
+    const storage = {};
+    const env = makeEnv({ storage });
+    assert.equal(env.chat.isChatGroupCollapsed('last-week'), false);
+    assert.equal(env.chat.toggleChatGroup('last-week'), true);
+    assert.equal(env.chat.isChatGroupCollapsed('last-week'), true);
+    assert.equal(JSON.parse(storage.collapsedChatGroups)['last-week'], true);
+
+    // a search still shows matches inside a collapsed section
+    assert.equal(env.chat.isChatGroupCollapsed('last-week', 'two user'), false);
+
+    const reloaded = makeEnv({ storage });
+    assert.equal(reloaded.chat.isChatGroupCollapsed('last-week'), true);
+    reloaded.chat.toggleChatGroup('last-week');
+    assert.equal(reloaded.chat.isChatGroupCollapsed('last-week'), false);
+});
+
+await check('date group headers toggle their chat rows', () => {
+    const start = sidebarSource.indexOf('<section class="chat-group"');
+    const end = sidebarSource.indexOf('</section>', start);
+    assert.notEqual(start, -1, 'chat group markup is present');
+    assert.notEqual(end, -1, 'chat group markup ends');
+    const section = sidebarSource.slice(start, end);
+    for (const token of [
+        'class="chat-group-label"',
+        '@click="$store.chat.toggleChatGroup(group.key)"',
+        'chat-group-chevron',
+        'x-show="!$store.chat.isChatGroupCollapsed(group.key, query)"',
+    ]) {
+        assert.ok(section.includes(token), `chat group is missing ${token}`);
+    }
+});
+
 if (failures.length) {
     console.log(`\n${failures.length} failing sidebar panel check${failures.length === 1 ? '' : 's'}`);
     process.exitCode = 1;

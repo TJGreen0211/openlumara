@@ -477,13 +477,42 @@ body:has(.sidebar-resizer:active) {
         }
 
         .chat-group-label {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            width: 100%;
             margin: 6px 0 -2px;
             padding: 0 12px;
+            border: 0;
+            background: none;
+            color: var(--text-muted);
             font-size: 11px;
             font-weight: 600;
             letter-spacing: 0.06em;
+            text-align: left;
             text-transform: uppercase;
-            color: var(--text-muted);
+            cursor: pointer;
+
+            &:hover {
+                color: var(--text-primary);
+            }
+        }
+
+        .chat-group-chevron {
+            width: 12px;
+            height: 12px;
+            flex: 0 0 auto;
+            transition: transform 0.15s ease;
+
+            &.collapsed {
+                transform: rotate(-90deg);
+            }
+        }
+
+        .chat-group-chats {
+            display: flex;
+            flex-direction: column;
+            gap: var(--gap);
         }
 
         .chat-group:first-child .chat-group-label {
@@ -1153,6 +1182,8 @@ body:has(.sidebar-resizer:active) {
     border-radius: var(--radius-sm);
     display: flex;
     flex-direction: column;
+    /* module lists are scrollable: shrinking cards clips their text to the action row */
+    flex-shrink: 0;
     gap: 4px;
     width: 100%;
     max-width: 100%;

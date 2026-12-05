@@ -77,6 +77,7 @@ test('sidebar.css defines the shared Chats card appearance', () => {
         ['background', 'var(--bg-tertiary)'],
         ['border', '1px solid transparent'],
         ['border-radius', 'var(--radius-sm)'],
+        ['flex-shrink', '0'],
     ];
     expected.forEach(([property, value]) => {
         assert.ok(hasDeclaration(declarations, property, value),

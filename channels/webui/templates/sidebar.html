@@ -245,7 +245,19 @@
                  headings (Today, Yesterday, ..., Last Week, then months) -->
             <template x-for="group in $store.chat.chatGroups(query)" :key="group.id">
             <section class="chat-group" :aria-label="group.label">
-                <h3 class="chat-group-label" x-text="group.label"></h3>
+                <button type="button" class="chat-group-label"
+                        @click="$store.chat.toggleChatGroup(group.key)"
+                        :aria-expanded="query || !$store.chat.isChatGroupCollapsed(group.key, query)"
+                        :aria-controls="`chat-group-${group.id}`">
+                    <svg class="chat-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                         :class="{ 'collapsed': $store.chat.isChatGroupCollapsed(group.key, query) }">
+                        <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                    <span x-text="group.label"></span>
+                </button>
+                <div class="chat-group-chats" :id="`chat-group-${group.id}`"
+                     x-show="!$store.chat.isChatGroupCollapsed(group.key, query)">
                 <template x-for="chat in group.chats" :key="chat.id">
                     <!-- give selected chats a nice border via the CSS class -->
                     <div
@@ -468,6 +480,7 @@
                         </template>
                     </div>
                 </template>
+                </div>
             </section>
             </template>
         </div>

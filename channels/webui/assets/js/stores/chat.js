@@ -11,6 +11,18 @@ const OLDER_TURNS_BATCH = 20;
 // the server also sends only that many newest turns; older ones are fetched a page
 // at a time when scrolled up to (see _loadOlderTurns and _page_turns in webui.py)
 const TAIL_QUERY = `tail=${INITIAL_RENDERED_TURNS}`;
+// collapsed date headings in the sidebar; a personal view preference, like the
+// sidebar tab and width, so it lives in this browser rather than the user's data
+const COLLAPSED_CHAT_GROUPS_KEY = 'collapsedChatGroups';
+
+function loadCollapsedChatGroups() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(COLLAPSED_CHAT_GROUPS_KEY) || '{}');
+        return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    } catch (e) {
+        return {};
+    }
+}
 
 function oldestTurnIndex(turns) {
     // message index the oldest turn shown starts at (command bubbles have string keys)
@@ -92,6 +104,7 @@ CHAT_STORE = {
     chatOffset: 0,
     chatLimit: 10,
     hasMoreChats: true,
+    collapsedChatGroups: loadCollapsedChatGroups(),
 
     categories: [],
     chat: {},
@@ -528,6 +541,22 @@ CHAT_STORE = {
             }
         }
         return groups;
+    },
+
+    isChatGroupCollapsed(key, query = '') {
+        // searches always show their matches, even inside a collapsed section
+        return !query && !!this.collapsedChatGroups[key];
+    },
+
+    toggleChatGroup(key) {
+        const collapsed = !this.isChatGroupCollapsed(key);
+        this.collapsedChatGroups = { ...this.collapsedChatGroups, [key]: collapsed };
+        try {
+            localStorage.setItem(COLLAPSED_CHAT_GROUPS_KEY, JSON.stringify(this.collapsedChatGroups));
+        } catch (e) {
+            // a full or blocked localStorage only loses the preference, not the toggle
+        }
+        return collapsed;
     },
 
     async reloadChats() {
