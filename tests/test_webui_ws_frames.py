@@ -12,6 +12,7 @@ The real create_fastapi() WebSocket endpoint is driven through a fake socket.
 Run:  venv\\Scripts\\python tests\\test_webui_ws_frames.py
 """
 import asyncio
+import importlib
 import json
 import os
 import shutil
@@ -22,6 +23,17 @@ import unittest
 from test_webui_concurrent_runs import (
     DATA_DIR, FakeChannel, webui_mod,
 )
+
+
+def _upload_size_error_target():
+    """Patch the canonical utils module after the split, or the old webui module."""
+    try:
+        utils = importlib.import_module("channels.webui.utils")
+        if hasattr(utils, "upload_size_error"):
+            return utils
+    except Exception:
+        pass
+    return webui_mod
 
 
 class FakeCommands:
@@ -215,15 +227,17 @@ class WebuiWsFramesTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(endpoint, timeout=2)
 
     async def test_rejected_upload_error_is_scoped_to_its_run(self):
-        original = webui_mod.upload_size_error
-        webui_mod.upload_size_error = lambda files: "Attachments are too large"
+        target = _upload_size_error_target()
+        original = target.upload_size_error
+        target.upload_size_error = lambda files: "Attachments are too large"
         try:
             await self._drive([{
                 "type": "user_message", "content": "see file", "chat_id": self.chat_b,
                 "run_id": "run-big", "files": [{"name": "a.bin", "data": "AAAA"}],
             }])
         finally:
-            webui_mod.upload_size_error = original
+            target.upload_size_error = original
+
         error = self._events("error")[-1]
         self.assertEqual(error["error"], "Attachments are too large")
         self.assertEqual(error["run_id"], "run-big")

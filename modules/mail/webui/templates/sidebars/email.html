@@ -40,7 +40,7 @@
 
     <div class="email-list">
         <template x-for="msg in messages" :key="msg.id">
-            <button type="button" class="email-card" :class="{ unread: !!msg.unread, important: !!msg.important }"
+            <button type="button" class="email-card sidebar-list-card" :class="{ unread: !!msg.unread, important: !!msg.important }"
                     @click="open(msg)" :aria-label="'Open email from ' + (msg.from || 'unknown sender')">
                 <span class="email-card-top">
                     <span class="email-from" x-text="msg.from || '(unknown sender)'"></span>

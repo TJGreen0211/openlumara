@@ -12,9 +12,9 @@ const sourcePath = path.join(__dirname, '..', 'modules', 'meetings', 'webui',
 function makeChats() {
     return [
         { id: 'meeting-1', category: 'Meetings', title: 'Standup',
-            metadata: { meeting_room: true } },
+            updated: new Date().toISOString(), metadata: { meeting_room: true } },
         { id: 'meeting-2', category: 'Meetings', title: 'Review',
-            metadata: { meeting_room: true } },
+            updated: new Date().toISOString(), metadata: { meeting_room: true } },
         { id: 'plain-1', category: 'Meetings', title: 'Not a room', metadata: {} },
         { id: 'checkin-room', category: 'Check-ins', title: 'Wrong category',
             metadata: { meeting_room: true } },
@@ -77,6 +77,9 @@ function makeEnv() {
         setTimeout, clearTimeout, setImmediate,
         JSON, Math, Date, Map, Set, Object, Array, Number, String, Proxy, Reflect, Symbol,
         URL, URLSearchParams,
+        chatListGroup(updated) {
+            return updated ? { key: 'today', label: 'TODAY' } : { key: 'unknown', label: 'UNKNOWN' };
+        },
         document: {
             addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
             getElementById: () => null,
@@ -212,6 +215,33 @@ test('meetingPanelComponent() returns the registered store', () => {
     } finally {
         delete stores.meetingPanel.__probe;
     }
+});
+
+test('groups() builds the same date-grouped rows the Chats sidebar uses', async () => {
+    const { panel } = makeEnv();
+    await panel.load();
+
+    const groups = panel.groups();
+    assert.ok(Array.isArray(groups) && groups.length > 0, 'groups() should return chat groups');
+    assert.equal(groups[0].label, 'TODAY');
+    assert.equal(JSON.stringify(idsOf(groups[0].chats)),
+        JSON.stringify(['meeting-1', 'meeting-2']));
+});
+
+test('meeting cards use Chats markup with a date and item menu', () => {
+    const templatePath = path.join(__dirname, '..', 'modules', 'meetings', 'webui',
+        'templates', 'sidebars', 'meetings.html');
+    const template = fs.readFileSync(templatePath, 'utf8');
+
+    for (const token of [
+        'sidebar-list-card', 'title-row', 'class="date"', 'item-menu-btn',
+        'Rename', 'Move to category', 'Delete', 'groups()'
+    ]) {
+        assert.ok(template.includes(token),
+            `meetings.html should use the Chats card markup: missing ${token}`);
+    }
+    assert.ok(!template.includes('meeting-panel-chat-title'),
+        'meeting cards should not use the old icon/title/arrow layout');
 });
 
 test('Start meeting button is disabled when voice input is off', () => {

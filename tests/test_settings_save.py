@@ -413,6 +413,28 @@ class RegularUserSaveTest(_SettingsTest):
         self.assertEqual(_user_configs["bob"]["appearance"], {"theme": "dark"})
         self.assertEqual(_config_mod.config, _global_config())
 
+    async def test_load_hides_global_secrets_from_regular_users(self):
+        webui = _config_mod.config["channels"]["settings"]["webui"]
+        webui.update({
+            "show_unsafe_settings": False,
+            "voice_preview_style": "strip",
+            "tts_server_url": "",
+            "stt_whisper_server_url": "",
+            "port": 3000,
+            "token": "secret",
+        })
+        _config_mod.config["modules"]["settings"]["coder"]["api_key"] = "secret"
+        _user_configs.setdefault("bob", {})["api"] = {"url": "http://mine"}
+        self._login("bob")
+
+        data = self.client.get("/api/settings/load").json()["data"]
+        self.assertNotIn("modules", data)
+        self.assertNotIn("token", data["channels"]["settings"]["webui"])
+        self.assertNotIn("port", data["channels"]["settings"]["webui"])
+        self.assertEqual(data["channels"]["settings"]["webui"]["show_unsafe_settings"], False)
+        self.assertEqual(data["core"], {})
+        self.assertEqual(data["api"], {"url": "http://mine"})
+
 
 class SingleUserSaveTest(_SettingsTest):
     require_login = False

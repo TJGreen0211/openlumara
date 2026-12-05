@@ -1,0 +1,76 @@
+"""
+System API routes: slash commands, misc data, version, logs and restart.
+
+Structure follows upstream channels/webui/routes/system.py at c1f5a135, with
+only the routes this fork actually registers. Fork adaptations are marked.
+"""
+
+import fastapi
+
+import core
+
+import channels.webui.security as security
+import channels.webui.utils as utils
+
+
+def register(app, channel):
+    @app.get("/api/commands")
+    async def list_commands(request: fastapi.Request):
+        """the slash commands this user may run, for the suggestions shown while typing
+        one: [{usage: "/chat rename <name>", name: "chat", description, group}]. a user
+        who can't run admin commands only gets the public ones (Commands.PUBLIC_COMMANDS)"""
+        # fork: channel.py used its _get_uctx() closure for this read-only route;
+        # only the username is needed here, and the middleware already set it.
+        username = request.session.get("username")
+        if username:
+            core.current_user.set(username)
+        prefix = (core.config.get("core") or {}).get("cmd_prefix", "/") or "/"
+        authorized = channel._commands_authorized_for(username)
+        public = core.commands.Commands.PUBLIC_COMMANDS
+        listed, seen = [], set()
+        for group, commands in core.commands.get_commands(channel.manager.modules).items():
+            for usage, description in commands.items():
+                # "" is a spacer in the /help listing
+                if not usage or usage in seen or not usage.startswith(prefix):
+                    continue
+                name = usage[len(prefix):].split(" ", 1)[0]
+                if not name or (not authorized and name not in public):
+                    continue
+                seen.add(usage)
+                listed.append({"usage": usage, "name": name,
+                               "description": description or "", "group": group})
+        return utils.api_result({"prefix": prefix, "commands": listed})
+
+    @app.get("/api/system/data")
+    async def get_data():
+        """returns any relevant data for the webUI to use"""
+        data = {
+            "max_context": core.config.get("api", "max_context"),
+            # fork: the settings modal only shows its email tab when mail is loaded
+            "mail_available": "mail" in channel.manager.modules,
+        }
+
+        return utils.api_result(data)
+
+    @app.get("/api/system/version")
+    async def system_version():
+        """returns the hash of the served WebUI files, so open tabs can detect an update"""
+        return fastapi.responses.JSONResponse(
+            content=utils.api_result({"version": channel._sw_version}),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/system/logs")
+    async def get_logs(request: fastapi.Request):
+        """returns the channel log history (admin only in multi-user mode,
+        since logs may contain other users' content)"""
+        if not security.system_authorize(channel, request):
+            return utils.api_result("Unauthorized", success=False)
+        return utils.api_result(list(channel.logs))
+
+    @app.post("/api/system/restart")
+    async def restart_server(request: fastapi.Request):
+        """restarts the server (admin only in multi-user mode)"""
+        if not security.system_authorize(channel, request):
+            return utils.api_result("Unauthorized", success=False)
+        await channel.manager.restart()

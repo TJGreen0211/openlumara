@@ -108,13 +108,6 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    width: 100%;
-    padding: 6px 7px;
-    box-sizing: border-box;
-    border: 1px solid transparent;
-    border-left: 2px solid transparent;
-    border-radius: 7px;
-    background: var(--bg-secondary, rgba(255, 255, 255, 0.04));
     color: var(--text-primary, #eee);
     font-family: inherit;
     text-align: left;
@@ -127,7 +120,7 @@
 }
 
 .email-panel .email-card.unread {
-    border-left-color: var(--accent, #00d4ff);
+    border-left: 2px solid var(--accent, #00d4ff);
 }
 
 .email-panel .email-card.important {

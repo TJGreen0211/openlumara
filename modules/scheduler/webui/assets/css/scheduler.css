@@ -73,35 +73,12 @@
 }
 
 .sched-panel .sched-card {
-    padding: 9px 10px;
-    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
-    border-radius: var(--radius-sm, 8px);
-    background: var(--bg-secondary, rgba(255, 255, 255, 0.03));
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
 }
 
-.sched-panel .sched-card:hover .sched-actions {
-    opacity: 1;
-}
-
-.sched-panel .sched-card-top {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.sched-panel .sched-when {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent, #00d4ff);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.sched-panel .sched-channel {
+.sched-panel .sched-kind {
     font-size: 10px;
     padding: 2px 6px;
     border-radius: 20px;
@@ -109,25 +86,6 @@
     border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
     color: var(--text-secondary, #999);
     flex: 0 0 auto;
-}
-
-.sched-panel .sched-actions {
-    margin-left: auto;
-    display: flex;
-    gap: 2px;
-    opacity: 0;
-    transition: opacity 0.15s ease;
-}
-
-/* fork: keep card actions visible without hover and when focused by keyboard */
-@media (hover: none), (pointer: coarse) {
-    .sched-panel .sched-card .sched-actions {
-        opacity: 1;
-    }
-}
-
-.sched-panel .sched-card:focus-within .sched-actions {
-    opacity: 1;
 }
 
 .sched-action {
@@ -159,38 +117,6 @@
 .sched-action.primary:disabled {
     opacity: 0.5;
     cursor: default;
-}
-
-.sched-panel .sched-action.icon {
-    padding: 4px;
-    border: none;
-    border-radius: 6px;
-    color: var(--text-secondary, #999);
-}
-
-.sched-panel .sched-action.icon:hover {
-    color: var(--text-primary, #eee);
-}
-
-.sched-panel .sched-action.icon.danger:hover {
-    color: #ff5f7a;
-    background: rgba(255, 95, 122, 0.12);
-}
-
-.sched-panel .sched-action.icon svg {
-    width: 14px;
-    height: 14px;
-}
-
-.sched-panel .sched-action-text {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-primary, #eee);
-    line-height: 1.4;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
 }
 
 .sched-panel .sched-next {
@@ -277,14 +203,10 @@
     text-align: center;
 }
 
-/* fork: the job's text under its title, the last run's error, the pause / run now / open
-   chat links, a paused card, the Check-ins welcome switch, and hints */
+/* fork: the job's text under its title, the last run's error, a paused card,
+   the Check-ins welcome switch, and hints */
 .sched-panel .sched-card.paused {
     opacity: 0.65;
-}
-
-.sched-panel .sched-action-text {
-    font-weight: 600;
 }
 
 .sched-panel .sched-detail {
@@ -301,12 +223,6 @@
 .sched-panel .sched-error {
     font-size: 11px;
     color: #ff5f7a;
-}
-
-.sched-panel .sched-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
 }
 
 .sched-link {
@@ -355,16 +271,7 @@
     color: var(--text-secondary, #999);
 }
 
-/* fork: unread dots on job cards and Earlier rows, plus the Earlier section */
-.sched-panel .sched-unread,
-.sched-panel .sched-earlier-dot {
-    flex: 0 0 auto;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent, #00d4ff);
-}
-
+/* fork: the Earlier section groups old Check-ins chats like the Chats sidebar */
 .sched-panel .sched-earlier {
     display: flex;
     flex-direction: column;
@@ -383,27 +290,9 @@
 }
 
 .sched-panel .sched-earlier-row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 5px 6px;
-    border: none;
-    border-radius: 6px;
-    background: none;
     color: var(--text-primary, #eee);
     font-size: 12px;
     font-family: inherit;
     text-align: left;
     cursor: pointer;
-}
-
-.sched-panel .sched-earlier-row:hover {
-    background: var(--bg-secondary, rgba(255, 255, 255, 0.06));
-}
-
-.sched-panel .sched-earlier-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }

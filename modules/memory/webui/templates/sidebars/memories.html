@@ -76,7 +76,7 @@
         </template>
 
         <template x-for="item in pinned" :key="item.id">
-            <article class="mem-card">
+            <article class="mem-card sidebar-list-card">
                 <div class="mem-card-top">
                     <span class="mem-date" x-text="formatDate(item.date_created)"></span>
                     <div class="mem-actions">
@@ -134,7 +134,7 @@
         </template>
 
         <template x-for="item in results" :key="item.id">
-            <article class="mem-card">
+            <article class="mem-card sidebar-list-card">
                 <div class="mem-card-top">
                     <span class="mem-score" x-show="item.score" x-text="'score ' + item.score"></span>
                     <div class="mem-actions">

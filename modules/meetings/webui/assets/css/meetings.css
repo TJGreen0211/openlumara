@@ -506,7 +506,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--gap, 6px);
     min-height: 0;
     overflow-y: auto;
 }
@@ -523,51 +523,5 @@
     color: var(--error);
 }
 
-.meeting-panel .meeting-panel-chat {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 8px;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    text-align: left;
-    cursor: pointer;
-}
-
-.meeting-panel .meeting-panel-chat:hover,
-.meeting-panel .meeting-panel-chat.selected {
-    background: var(--bg-tertiary);
-    border-color: var(--border-color);
-}
-
-.meeting-panel .meeting-panel-chat-icon,
-.meeting-panel .meeting-panel-chat-arrow {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    color: var(--text-muted);
-}
-
-.meeting-panel .meeting-panel-chat-icon svg,
-.meeting-panel .meeting-panel-chat-arrow svg {
-    width: 16px;
-    height: 16px;
-}
-
-.meeting-panel .meeting-panel-chat-title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12.5px;
-}
-
-.meeting-panel .meeting-panel-chat.selected .meeting-panel-chat-icon,
-.meeting-panel .meeting-panel-chat.selected .meeting-panel-chat-arrow {
-    color: var(--accent);
-}
+/* meeting chats now use the shared Chats card markup and classes;
+   the card shell, title, date, actions and menu are styled by core sidebar.css */

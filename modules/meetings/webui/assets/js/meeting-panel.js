@@ -40,6 +40,22 @@ const MEETING_PANEL = {
         await Alpine.store("chat").loadChat(chat.id);
     },
 
+    // same date groups the Chats sidebar uses, so meeting cards get the same
+    // TODAY / YESTERDAY headers and relative date line
+    groups() {
+        const groups = [];
+        for (const chat of this.chats) {
+            const { key, label } = _meetingPanelGroup(chat.updated);
+            const last = groups[groups.length - 1];
+            if (last && last.key === key) {
+                last.chats.push(chat);
+            } else {
+                groups.push({ id: `${key}#${groups.length}`, key, label, chats: [chat] });
+            }
+        }
+        return groups;
+    },
+
     async start() {
         await Alpine.store("meets").startMeeting();
         await this.load();
@@ -72,6 +88,13 @@ function _meetingPanelErrorText(e) {
         return e.message || e.error || String(e);
     }
     return String(e || "");
+}
+
+function _meetingPanelGroup(updated) {
+    if (typeof chatListGroup === "function") {
+        return chatListGroup(updated);
+    }
+    return { key: "today", label: "TODAY" };
 }
 
 document.addEventListener("alpine:init", () => {

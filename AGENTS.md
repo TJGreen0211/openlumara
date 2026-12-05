@@ -119,8 +119,15 @@ Known gaps, highest priority first:
 
 ## WebUI
 
-- `channels/webui/channel.py` is FastAPI + uvicorn + Jinja2 + WebSockets; its deps are
-  auto-installed with the channel. Frontend is Alpine.js + vanilla JS, no bundler.
+- The WebUI backend follows upstream's split: `channels/webui/server.py` builds the FastAPI
+  app (middleware, sessions, static files) and registers groups from `channels/webui/routes/`.
+  Route bodies live in `routes/pages.py`, `chats.py`, `settings.py`, `libraries.py`,
+  `system.py`, `themes.py`, `pwa.py`, `ws.py`, and the fork-only `ext.py`, `meetings.py`,
+  `schedule.py`, `voice.py`, `artifact.py`, `site_media.py`. Shared helpers are in
+  `channels/webui/utils.py`, `security.py` (fork-only auth/CSRF), `chat_ops.py`,
+  `chat_listing.py`, `settings_structure.py` and `ws_manager.py`. `channels/webui/channel.py`
+  keeps the `Webui` class and a lazy `create_fastapi()` wrapper for compatibility; its deps
+  are auto-installed with the channel. Frontend is Alpine.js + vanilla JS, no bundler.
 - `root()` auto-includes CSS, JS, utils, and stores from `channels/webui/assets/`;
   new stores must still be registered with `Alpine.store(...)` in `assets/js/init.js`.
   New partial templates must be included from a parent template manually.
@@ -169,10 +176,10 @@ Known gaps, highest priority first:
   `chat/header.html` and `chat/index.html` fill upstream's `right` and `above_input_bar`
   slots, its `assets/js/meets.js` registers the `meets` store on `alpine:init`, and its
   JSON session routes live at `/api/ext/meetings/session/*`. The multipart audio routes
-  stay in the WebUI channel; session ownership is shared through `core.stt`. With the
-  module or its WebUI extension off there is no `meets` store: core UI that touches
-  it uses `ui.meetingActive` or a `meetings_enabled` template flag. That flag and all
-  meeting routes check the same effective module/extension state.
+  stay in `channels/webui/routes/meetings.py`; session ownership is shared through
+  `core.stt`. With the module or its WebUI extension off there is no `meets` store: core UI
+  that touches it uses `ui.meetingActive` or a `meetings_enabled` template flag. That flag
+  and all meeting routes check the same effective module/extension state.
   The global "Record a meeting" header button is removed; start a meeting from the
   Meetings module panel (`meetings/meetings`), which has Start meeting and a list of
   past meeting chats. Start is disabled while `api.voice_enabled` is off, and the module
@@ -320,8 +327,10 @@ Known gaps, highest priority first:
   mic-only capture, failed-start chat cleanup) and
   `venv\Scripts\python tests\test_meeting_session_owner.py` (per-user sessions).
 - WebUI regression additions: `tests/test_settings_save.py` covers an extension toggle
-  refreshing the asset version, and `tests/test_webui_extensions.py` covers sidebar tab
-  order, versioned extension URLs, precache entries and service-worker coverage.
+  refreshing the asset version, `tests/test_webui_extensions.py` covers sidebar tab
+  order, versioned extension URLs, precache entries and service-worker coverage, and
+  `tests/test_webui_backend_split.py` covers the canonical file layout, route inventory,
+  `register(app, channel)` groups and the lazy compatibility wrapper.
 - `tests/test_diarization_host.py` is intended to boot `diarization_host/` in mock mode
   (`DIARIZE_MOCK=1`, no GPU/ffmpeg/models), but both that host and
   `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.

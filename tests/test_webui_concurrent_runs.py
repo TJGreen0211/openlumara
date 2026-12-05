@@ -76,6 +76,10 @@ sys.modules["core.api"] = _core.api
 
 webui_mod = _load("ol_webui_concurrent_under_test", "channels/webui/channel.py")
 _core.scheduler = types.SimpleNamespace(CHECKINS_CATEGORY="Check-ins")
+_ws_manager_path = os.path.join(ROOT, "channels", "webui", "ws_manager.py")
+if os.path.isfile(_ws_manager_path):
+    webui_mod.WebSocketManager = _load(
+        "ol_webui_ws_manager_under_test", "channels/webui/ws_manager.py").WebSocketManager
 
 
 class TestContext(_core.context.Context):

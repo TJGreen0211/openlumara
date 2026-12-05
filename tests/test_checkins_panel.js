@@ -20,14 +20,19 @@ function makeJobs() {
 function makeChats() {
     return [
         { id: 'chat-welcome', category: 'Check-ins', title: 'Welcome to Check-ins',
+            updated: new Date().toISOString(),
             metadata: { checkins_welcome: true, unread: true } },
         { id: 'chat-j1', category: 'Check-ins', title: 'Standup',
+            updated: new Date().toISOString(),
             metadata: { scheduled_job: 'j1', unread: true } },
         { id: 'chat-j2', category: 'Check-ins', title: 'Water',
+            updated: new Date().toISOString(),
             metadata: { scheduled_job: 'j2', unread: false } },
         { id: 'chat-orphan', category: 'Check-ins', title: 'Old job',
+            updated: new Date().toISOString(),
             metadata: { scheduled_job: 'deleted-job', unread: false } },
-        { id: 'chat-plain', category: 'Check-ins', title: 'Old check-in', metadata: {} },
+        { id: 'chat-plain', category: 'Check-ins', title: 'Old check-in',
+            updated: new Date().toISOString(), metadata: {} },
     ];
 }
 
@@ -78,6 +83,9 @@ function makeEnv(options = {}) {
         setTimeout, clearTimeout, setImmediate,
         JSON, Math, Date, Map, Set, Object, Array, Number, String, Proxy, Reflect, Symbol,
         URL, URLSearchParams,
+        chatListGroup(updated) {
+            return updated ? { key: 'today', label: 'TODAY' } : { key: 'undated', label: 'Undated' };
+        },
         document: {
             addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
             getElementById: () => null,
@@ -221,6 +229,47 @@ test('earlier lists welcome and orphan chats but not active job chats', async ()
         'earlier should exclude chats already represented by active jobs');
 });
 
+test('jobDate() fills the Chats card date line from the next run', () => {
+    const { panel } = makeEnv();
+    assert.equal(panel.jobDate({ next_run_text: 'Fri 05 Dec, 09:30', schedule: 'weekdays at 09:30' }),
+        'Fri 05 Dec, 09:30');
+    assert.equal(panel.jobDate({ paused: true, last_run_text: 'Thu 04 Dec, 09:30', schedule: 'daily at 09:30' }),
+        'Thu 04 Dec, 09:30');
+    assert.equal(panel.jobDate({ schedule: 'every hour' }), 'every hour');
+    assert.equal(panel.jobDate(null), 'No date known');
+});
+
+test('groups() puts Earlier chats under the same date headings as Chats', async () => {
+    const { panel } = makeEnv();
+    await panel.load();
+    const groups = panel.groups();
+
+    assert.ok(Array.isArray(groups) && groups.length > 0, 'groups() should return Earlier chat groups');
+    assert.equal(groups[0].label, 'TODAY');
+    assert.deepEqual([...idsOf(groups[0].chats)].sort(),
+        ['chat-orphan', 'chat-plain', 'chat-welcome']);
+});
+
+test('check-ins cards use the Chats card markup and item menu', () => {
+    const templatePath = path.join(__dirname, '..', 'modules', 'scheduler', 'webui',
+        'templates', 'sidebars', 'check-ins.html');
+    const template = fs.readFileSync(templatePath, 'utf8');
+    const js = fs.readFileSync(sourcePath, 'utf8');
+
+    for (const token of [
+        'sidebar-list-card', 'title-row', 'class="date"', 'item-menu-btn',
+        'unread-dot', 'Rename', 'Move to category', 'Delete', 'groups()', 'jobDate(job)'
+    ]) {
+        assert.ok(template.includes(token),
+            `check-ins.html should use the Chats card markup: missing ${token}`);
+    }
+    for (const token of ['function checkinJobView', 'function checkinChatView', 'jobDate(job)', 'groups()']) {
+        assert.ok(js.includes(token), `scheduler.js should provide ${token} for the card actions`);
+    }
+    assert.ok(!template.includes('sched-earlier-name'),
+        'Earlier chats should use the Chats title markup, not the old name span');
+});
+
 test('openChat(job) delegates to the schedule store and refreshes the panel', async () => {
     const { panel, calls } = makeEnv();
     const job = makeJobs()[0];
@@ -252,9 +301,19 @@ test('_act() preserves action errors after the panel refresh', async () => {
         `_act() should preserve the action error through load(); got ${JSON.stringify(panel.error)}`);
 });
 
-test('scheduler.css reveals job actions on touch devices and focus fallback', () => {
-    assertTouchActionStyles(path.join('modules', 'scheduler', 'webui', 'assets', 'css', 'scheduler.css'),
-        'sched-actions');
+test('shared card CSS reveals Check-ins item menus on touch devices and focus', () => {
+    const css = readCss('channels/webui/assets/css/sidebar.css');
+    const touchBlocks = [...css.matchAll(
+        /@media[^{]*(?:hover\s*:\s*none|pointer\s*:\s*coarse|any-pointer\s*:\s*coarse)[^{]*\{([\s\S]*?)\n\}/gi)]
+        .map(match => match[1]);
+    assert.ok(touchBlocks.length > 0,
+        'sidebar.css should include an @media (hover: none) or coarse-pointer touch fallback');
+    assert.ok(touchBlocks.some(block =>
+        /\.sidebar-list-card\s+\.item-actions[\s\S]*?opacity\s*:\s*1/i.test(block)),
+        'shared card touch fallback should reveal .item-actions');
+    assert.match(css,
+        /\.sidebar-list-card:focus-within\s+\.item-actions[\s\S]*?opacity\s*:\s*1/i,
+        'shared card should reveal .item-actions when focused by keyboard');
 });
 
 test('calendar.css reveals event actions on touch devices and focus fallback', () => {

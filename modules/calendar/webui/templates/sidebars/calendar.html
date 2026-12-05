@@ -35,7 +35,7 @@
             <div class="cal-day-group">
                 <div class="cal-day-label" x-text="group.label"></div>
                 <template x-for="ev in group.items" :key="ev.id">
-                    <article class="cal-card" :class="{ past: isPast(ev) }">
+                    <article class="cal-card sidebar-list-card" :class="{ past: isPast(ev) }">
                         <span class="cal-time" x-text="whenText(ev)"></span>
                         <div class="cal-card-body">
                             <span class="cal-card-title" x-text="ev.title"></span>

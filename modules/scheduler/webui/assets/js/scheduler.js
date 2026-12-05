@@ -79,10 +79,32 @@ const SCHEDULER_PANEL = {
         return job.handler ? job.handler.charAt(0).toUpperCase() + job.handler.slice(1) : "Job";
     },
 
+    // fork: the date line on a job card, in the same place Chats puts formatDate(updated).
+    // jobs don't have a chat timestamp, so show their next run (or last run when paused)
+    jobDate(job) {
+        if (!job) return "No date known";
+        return job.next_run_text || job.last_run_text || job.schedule || "No date known";
+    },
+
     // fork: "next: Fri 05 Dec, 09:30" / "paused"
     status(job) {
         if (job.paused) return "paused";
         return job.next_run_text ? `next: ${job.next_run_text}` : "";
+    },
+
+    // fork: Earlier chats use the Chats sidebar's date groups and card actions
+    groups() {
+        const groups = [];
+        for (const chat of this.earlier()) {
+            const { key, label } = _checkinPanelGroup(chat.updated);
+            const last = groups[groups.length - 1];
+            if (last && last.key === key) {
+                last.chats.push(chat);
+            } else {
+                groups.push({ id: `${key}#${groups.length}`, key, label, chats: [chat] });
+            }
+        }
+        return groups;
     },
 
     lastError(job) {
@@ -281,4 +303,118 @@ function schedulerPanelComponent() {
             return undefined;
         },
     });
+}
+
+function _checkinPanelGroup(updated) {
+    if (typeof chatListGroup === "function") {
+        return chatListGroup(updated);
+    }
+    return { key: "undated", label: "Undated" };
+}
+
+// fork: item-menu state shared by Check-in job cards and Earlier chat cards. The
+// menu is teleported to <body>, so its position comes from the card's kebab button.
+function checkinJobView(job) {
+    return {
+        menuOpen: false,
+        menuPos: { top: 0, left: 0 },
+        toggleMenu() {
+            if (!this.menuOpen) this.positionMenu();
+            this.menuOpen = !this.menuOpen;
+        },
+        closeMenu() {
+            this.menuOpen = false;
+        },
+        positionMenu() {
+            const rect = this.$refs.menuBtn?.getBoundingClientRect();
+            if (!rect) return;
+            const width = 210;
+            const height = this.$refs.chatMenu?.offsetHeight ||
+                (this.menuView === "categories" ? 280 : 210);
+            let top = rect.bottom + 6;
+            if (top + height > window.innerHeight - 8) {
+                top = Math.max(8, rect.top - height - 6);
+            }
+            this.menuPos = {
+                top: top,
+                left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
+            };
+        },
+        openEdit() {
+            this.closeMenu();
+            Alpine.store("schedulerPanel").openEdit(job);
+        },
+        async openChat() {
+            this.closeMenu();
+            await Alpine.store("schedulerPanel").openChat(job);
+        },
+        async setPaused(paused) {
+            this.closeMenu();
+            await Alpine.store("schedulerPanel").setPaused(job, paused);
+        },
+        async runNow() {
+            this.closeMenu();
+            await Alpine.store("schedulerPanel").runNow(job);
+        },
+        async remove() {
+            this.closeMenu();
+            await Alpine.store("schedulerPanel").remove(job);
+        }
+    };
+}
+
+function checkinChatView(chat) {
+    return {
+        ...checkinJobView(null),
+        renaming: false,
+        renameValue: "",
+        menuView: "actions",
+        toggleMenu() {
+            if (!this.menuOpen) {
+                this.menuView = "actions";
+                this.positionMenu();
+            }
+            this.menuOpen = !this.menuOpen;
+        },
+        closeMenu() {
+            this.menuOpen = false;
+            this.menuView = "actions";
+        },
+        showCategories() {
+            this.menuView = "categories";
+            this.$nextTick(() => this.positionMenu());
+        },
+        showActions() {
+            this.menuView = "actions";
+            this.$nextTick(() => this.positionMenu());
+        },
+        async moveTo(category) {
+            this.closeMenu();
+            await Alpine.store("chat").requestMove(chat.id, category, chat.category);
+            await Alpine.store("schedulerPanel").load();
+        },
+        async deleteChat() {
+            this.closeMenu();
+            await Alpine.store("chat").deleteChat(chat.id);
+            await Alpine.store("schedulerPanel").load();
+        },
+        startRename() {
+            this.closeMenu();
+            this.renaming = true;
+            this.renameValue = chat.title || "";
+            // the input is behind x-if, so $refs can't see it from here
+            this.$nextTick(() => {
+                const input = document.querySelector(`#checkin-chat-${chat.id} .rename-input`);
+                input?.focus();
+                input?.select();
+            });
+        },
+        async saveRename() {
+            const title = (this.renameValue || "").trim();
+            this.renaming = false;
+            if (!title) return;
+            await Alpine.store("chat").renameChat(chat.id, title);
+            await Alpine.store("schedulerPanel").load();
+        }
+    };
 }

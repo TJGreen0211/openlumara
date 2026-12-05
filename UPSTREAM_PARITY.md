@@ -120,6 +120,20 @@ Do these in order: each one is what the next builds on.
    - Kept from the fork: the chat list's contents (category menu, search, date
      headings, empty state and bottom actions) and the « collapse button.
 
+5. **WebUI backend split** (done). Upstream's single WebUI app was split into the
+   canonical layout: `channels/webui/server.py` builds FastAPI and registers route
+   groups; shared helpers are `channels/webui/utils.py`, `chat_ops.py`,
+   `chat_listing.py`, `settings_structure.py` and `ws_manager.py`; `security.py` is
+   fork-only auth/CSRF. Route bodies live in `channels/webui/routes/*.py`:
+   `pages.py`, `chats.py`, `settings.py`, `libraries.py`, `system.py`, `themes.py`,
+   `pwa.py`, `ws.py`, plus the fork-only `ext.py`, `meetings.py`, `schedule.py`,
+   `voice.py`, `artifact.py` and `site_media.py`. `channels/webui/channel.py` now
+   keeps the `Webui` class and a lazy `create_fastapi()` wrapper for compatibility;
+   route bodies are no longer defined there. Changes marked `fork:` keep multi-user
+   auth, CSRF and `current_user`, chat paging, reserved categories, meetings and
+   scheduler routes, settings diff/toggles and the content-hash asset version.
+   Covered by `tests/test_webui_backend_split.py`.
+
 After those:
 
 - **Module panels** (done). Copy upstream's `modules/<name>/webui/` for calendar,
@@ -237,9 +251,6 @@ After those:
 
 Later, decide when the time comes:
 
-- Split `channels/webui.py` the way upstream split it (`server.py`, `routes/`,
-  `chat_ops.py`, …). Large, but upstream's WebUI backend changes only apply once the
-  files match. Do it after steps 1–3.
 - Upstream's chats refactor on its `dev` branch (connections with their own selected
   chat, switching chats while streaming). It's still changing; wait until it lands in
   `main`.
@@ -295,3 +306,16 @@ upstream changes in around them.
 | `modules/calendar/webui/` (`calendar.js`, `calendar.css`, `sidebars/calendar.html`, `modals/calendar_event.html`) | `c1f5a135` | marked `fork:`: "New event" goes to the connected iCloud or Outlook calendar, otherwise a local event with a reminder in a Check-ins chat; no "notify via" select; all-day events stay all-day (empty time) and count as upcoming until the day ends; a provider badge on remote events; a connected-calendar line that opens the account modal. `refresh` loads the account instead of channels. The routes are the fork's (`modules/calendar/module.py`: `upcoming`, `create`, `update`, `delete` with upstream's names, calling `_new_event`/`_edit_event`/`add_reminder`; `account*` calling `_panel_*`) |
 | `modules/calendar/webui/assets/js/calendar_account.js`, `templates/modals/calendar_account.html` | fork | the fork's Settings > Calendar store and template, moved into the module (no upstream counterpart); URLs are `/api/ext/calendar/account*` |
 | `modules/scheduler/webui/` (`scheduler.js`, `scheduler.css`, `sidebars/check-ins.html`, `sidebars/check-ins.svg`, `modals/scheduler_job.html`) | `c1f5a135` | marked `fork:`: the Check-ins panel is `scheduler/check-ins`, with job cards (unread dots, open-chat actions), an Earlier list for welcome/deleted-job chats and the welcome switch at the bottom; jobs are the fork's (reminder or task, a title, per user, the owner's timezone); no channel select; the form adds kind, title, a date for one-offs and days (`parse_days` names) for repeating jobs, filled in from the server's `form`; a job keeps its kind; calendar reminders can't be edited; pause / resume, run now, reloads on the `schedule-updated` event. Not copied: `chat/tool_displays.html`, `custom_tool_views/` (need upstream's tool-display core). The routes are the fork's (`modules/scheduler/module.py`: `list`, `create`, `update`, `delete` with upstream's names, plus `pause`, `run`; through `core/scheduler.py`, not `admin_only`) |
+| `channels/webui/server.py` | `c1f5a135` | App builder only: `app.state.channel`, fork auth/`current_user` middleware, session secret, selective gzip, content-hash asset headers, static mount, then `register(app, channel)` for each route group |
+| `channels/webui/utils.py` | `c1f5a135` | Upstream helpers plus fork attachment helpers moved from `channel.py` (`upload_size_error`, `decode_upload_files`, `save_attachments_to_site`) and the `api_result` compatibility alias |
+| `channels/webui/chat_ops.py` | `c1f5a135` | `category_allowed()` keeps the fork's reserved Check-ins and Meetings categories |
+| `channels/webui/chat_listing.py` | `c1f5a135` | Fork `tail`/`from`/`/turns` paging helpers moved from `channel.py`; date headings, search projection and the current-chat helper kept |
+| `channels/webui/settings_structure.py` | `c1f5a135` | Fork save helpers replace/toggle settings so writes post only diffed values; per-user config merge stays in the route |
+| `channels/webui/ws_manager.py` | `c1f5a135` | Replaced by the fork's run queue, per-connection outboxes and `current_user` scoping from `channel.py`; origin guard, run ids and fork message cases kept |
+| `channels/webui/routes/pages.py` | `c1f5a135` | Upstream page/login/logout shape with fork login, per-user context, admin checks and asset hash (`?v=`) |
+| `channels/webui/routes/chats.py` | `c1f5a135` | Fork per-user contexts, `tail`/`from`/`/turns` paging, reserved categories, search/date headings and meeting-room metadata paths |
+| `channels/webui/routes/settings.py` | `c1f5a135` | Fork per-user config merge, admin role checks, CSRF, settings diff/toggles, re-read before save and detected timezone; upstream-style aliases added |
+| `channels/webui/routes/system.py` | `c1f5a135` | Only routes this fork registers; fork per-user command list, role checks and restart behaviour |
+| `channels/webui/routes/themes.py` | `c1f5a135` | Fork themes folder and test-friendly channel lookup; optional upstream user-theme and sidecar support kept |
+| `channels/webui/routes/pwa.py` | `c1f5a135` | Uses the channel's computed asset version and precache list instead of upstream's mtime scan |
+| `channels/webui/routes/ws.py` | `c1f5a135` | Fork origin guard, signed session/CSRF sid, per-frame `current_user`, run ids and message cases; shared helpers moved out of `channel.py` |

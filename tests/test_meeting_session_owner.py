@@ -133,11 +133,15 @@ sys.modules["core.chat"] = _chat_mod
 sys.modules["core.scheduler"] = _scheduler_mod
 sys.modules["core.module"] = _module_mod
 
-_spec = importlib.util.spec_from_file_location(
-    "ol_webui_meeting_owner_test",
-    os.environ.get("OL_WEBUI_CHANNEL_PY") or os.path.join(ROOT, "channels", "webui", "channel.py"))
+_WEBUI_PY = (os.environ.get("OL_WEBUI_SERVER_PY")
+             or os.path.join(ROOT, "channels", "webui", "channel.py"))
+_spec = importlib.util.spec_from_file_location("ol_webui_meeting_owner_test", _WEBUI_PY)
 webui_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webui_mod)
+
+_ui_extensions = getattr(webui_mod, "ui_extensions", None)
+if _ui_extensions is None:
+    import channels.webui.ui_extensions as _ui_extensions
 
 _module_spec = importlib.util.spec_from_file_location(
     "ol_meetings_module_under_test",
@@ -169,7 +173,7 @@ class _FakeUsers:
         return {"role": self.roles[username]} if username in self.roles else None
 
 
-class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
+class _FakeChannel(_ui_extensions.UiExtensionsMixin):
     def __init__(self, tmp):
         from fastapi.templating import Jinja2Templates
         self.name = "webui"

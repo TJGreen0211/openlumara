@@ -177,13 +177,6 @@
     padding: 2px;
 }
 
-.memory-panel .mem-card {
-    padding: 8px 10px;
-    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
-    border-radius: var(--radius-sm, 8px);
-    background: var(--bg-secondary, rgba(255, 255, 255, 0.03));
-}
-
 .memory-panel .mem-card-top {
     display: flex;
     align-items: center;

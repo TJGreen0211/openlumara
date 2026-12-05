@@ -31,44 +31,222 @@
             </div>
         </template>
 
+        {# fork: job cards keep the Chats card shape: title, date, unread dot and item menu #}
         <template x-for="job in jobs" :key="job.id">
-            <article class="sched-card" :class="{ paused: job.paused }">
-                <div class="sched-card-top">
-                    <span class="sched-unread" x-show="unread(job)" title="unread results" aria-label="unread results"></span>
-                    <span class="sched-when" x-text="job.schedule"></span>
-                    <span class="sched-channel" x-text="kindLabel(job)"></span>
-                    <div class="sched-actions">
-                        <button type="button" class="sched-action icon" title="Edit job" aria-label="Edit job"
-                                x-show="job.editable" @click="openEdit(job)">
-                            {% include 'svg/pencil.svg' %}
-                        </button>
-                        <button type="button" class="sched-action icon danger" title="Delete job" aria-label="Delete job" @click="remove(job)">
-                            {% include 'svg/trash.svg' %}
-                        </button>
+            <article class="sched-card sidebar-list-card chat-card"
+                     :class="{ paused: job.paused, 'is-active': job.chat_id && job.chat_id === $store.chat.selectedChat }"
+                     x-data="checkinJobView(job)"
+                     @click.outside="closeMenu()"
+                     @keydown.escape.window="if (menuOpen) closeMenu()"
+                     @click="
+                         if (job.chat_id) {
+                             await $store.schedulerPanel.openChat(job);
+                             if ($store.ui.isMobile) { $store.ui.closeSidebar(); }
+                         }
+                     ">
+                <div>
+                    <div class="title-row">
+                        <span class="unread-dot" x-show="unread(job)" title="New result" aria-label="New result"></span>
+                        <span class="title" x-text="job.title || job.text || 'Scheduled job'"></span>
+                        <span class="sched-kind" x-text="kindLabel(job)"></span>
+                        <div class="item-actions" @click.stop>
+                            <template x-if="job.chat_id && $store.runs.isBusy(job.chat_id)">
+                                <span class="run-badge" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding:1px 5px;border-radius:999px;background:rgba(99,102,241,.18);color:#a5b4fc;font-size:10px;line-height:1.4"
+                                      :title="$store.runs.activeRunIds(job.chat_id).length ? 'Generating in this chat' : 'Queued in this chat'">
+                                    <span x-text="$store.runs.activeRunIds(job.chat_id).length ? 'Running' : 'Queued'"></span>
+                                    <button type="button" @click.stop="await $store.chat.stopGenerationOnChat(job.chat_id)"
+                                            title="Stop this chat's run" aria-label="Stop this chat's run"
+                                            style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:#a5b4fc;color:#1e1b4b;cursor:pointer">
+                                        <svg viewBox="0 0 10 10" width="7" height="7" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>
+                                    </button>
+                                </span>
+                            </template>
+                            <button class="action-btn item-menu-btn" x-ref="menuBtn" aria-haspopup="true"
+                                    :class="{ 'active': menuOpen }" :aria-expanded="menuOpen"
+                                    @click.stop="toggleMenu()" title="Check-in actions" aria-label="Check-in actions">
+                                {% include 'svg/kebab.svg' %}
+                            </button>
+                        </div>
                     </div>
+
+                    <span class="date" x-text="jobDate(job)"></span>
+                    <p class="sched-detail" x-show="job.text && job.text !== job.title" x-text="job.text"></p>
+                    <div class="sched-next" x-show="job.schedule" x-text="job.schedule"></div>
+                    <div class="sched-error" x-show="lastError(job)" x-text="lastError(job)"></div>
                 </div>
-                <p class="sched-action-text" x-text="job.title"></p>
-                <p class="sched-detail" x-show="job.text && job.text !== job.title" x-text="job.text"></p>
-                <div class="sched-next" x-show="status(job)" x-text="status(job)"></div>
-                <div class="sched-error" x-show="lastError(job)" x-text="lastError(job)"></div>
-                <div class="sched-buttons">
-                    <button type="button" class="sched-link" :disabled="!!busy[job.id]" @click="runNow(job)">run now</button>
-                    <button type="button" class="sched-link" :disabled="!!busy[job.id]"
-                            @click="setPaused(job, !job.paused)" x-text="job.paused ? 'resume' : 'pause'"></button>
-                    <button type="button" class="sched-link" x-show="job.chat_id" @click="openChat(job)">open chat</button>
-                </div>
+
+                <template x-teleport="body">
+                    <div class="chat-item-menu-backdrop" x-show="menuOpen" x-cloak @click="closeMenu()"></div>
+                </template>
+                <template x-teleport="body">
+                    <div class="chat-item-menu" x-show="menuOpen" x-cloak x-ref="chatMenu"
+                         :style="{ top: menuPos.top + 'px', left: menuPos.left + 'px' }"
+                         @click.stop @keydown.escape="closeMenu()">
+                        <div class="chat-item-menu-actions">
+                            <button type="button" x-show="job.editable" @click="openEdit()">
+                                {% include 'svg/pencil.svg' %}
+                                <span>Edit job</span>
+                            </button>
+                            <button type="button" x-show="!!job.chat_id" @click="await openChat()">
+                                {% include 'svg/checkins.svg' %}
+                                <span>Open chat</span>
+                            </button>
+                            <button type="button" @click="await setPaused(!job.paused)">
+                                {% include 'svg/clock.svg' %}
+                                <span x-text="job.paused ? 'Resume' : 'Pause'"></span>
+                            </button>
+                            <button type="button" @click="await runNow()">
+                                {% include 'svg/reload.svg' %}
+                                <span>Run now</span>
+                            </button>
+                            <button type="button" class="delete" @click="await remove()">
+                                {% include 'svg/trash.svg' %}
+                                <span>Delete</span>
+                            </button>
+                        </div>
+                    </div>
+                </template>
             </article>
         </template>
 
-        {# fork: welcome and leftover Check-ins chats with no active job behind them #}
+        {# fork: welcome and leftover Check-ins chats use the same card, date group and
+           rename/move/delete menu as the Chats sidebar #}
         <div class="sched-earlier" x-show="earlier().length">
             <div class="sched-earlier-title">Earlier</div>
-            <template x-for="chat in earlier()" :key="chat.id">
-                <button type="button" class="sched-earlier-row" @click="openEarlier(chat)">
-                    <span class="sched-earlier-dot" x-show="chat.metadata && chat.metadata.unread"
-                          aria-label="unread results"></span>
-                    <span class="sched-earlier-name" x-text="chat.title || 'Check-in'"></span>
-                </button>
+            <template x-for="group in groups()" :key="group.id">
+                <section class="sidebar-list-group" :aria-label="group.label">
+                    <h3 class="sidebar-list-group-label" x-text="group.label"></h3>
+                    <template x-for="chat in group.chats" :key="chat.id">
+                        <div class="sched-earlier-row sidebar-list-card chat-card"
+                             :class="{ 'is-active': chat.id === $store.chat.selectedChat, 'renaming': renaming }"
+                             x-data="checkinChatView(chat)"
+                             :id="`checkin-chat-${chat.id}`"
+                             @click.outside="closeMenu()"
+                             @keydown.escape.window="if (menuOpen) closeMenu()"
+                             @click="
+                                 if (!renaming) {
+                                     $store.chat.loadChat(chat.id);
+                                     if ($store.ui.isMobile) { await $store.ui.closeSidebar(); }
+                                 }
+                             "
+                             x-init="
+                                 $nextTick(() => {
+                                     if (chat.id === $store.chat.selectedChat) {
+                                         $el.scrollIntoView({ behavior: 'smooth' });
+                                     }
+                                 })
+                             ">
+                            <div>
+                                <template x-if="!renaming">
+                                    <div class="title-row">
+                                        <span class="unread-dot" x-show="chat.metadata?.unread && chat.id !== $store.chat.selectedChat"
+                                              title="New result"></span>
+                                        <span class="title" x-text="chat.title || 'Check-in'"></span>
+                                        <div class="item-actions" @click.stop>
+                                            <template x-if="$store.runs.isBusy(chat.id)">
+                                                <span class="run-badge" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding:1px 5px;border-radius:999px;background:rgba(99,102,241,.18);color:#a5b4fc;font-size:10px;line-height:1.4"
+                                                      :title="$store.runs.activeRunIds(chat.id).length ? 'Generating in this chat' : 'Queued in this chat'">
+                                                    <span x-text="$store.runs.activeRunIds(chat.id).length ? 'Running' : 'Queued'"></span>
+                                                    <button type="button" @click.stop="await $store.chat.stopGenerationOnChat(chat.id)"
+                                                            title="Stop this chat's run" aria-label="Stop this chat's run"
+                                                            style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:#a5b4fc;color:#1e1b4b;cursor:pointer">
+                                                        <svg viewBox="0 0 10 10" width="7" height="7" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>
+                                                    </button>
+                                                </span>
+                                            </template>
+                                            <button class="action-btn item-menu-btn" x-ref="menuBtn" aria-haspopup="true"
+                                                    :class="{ 'active': menuOpen }" :aria-expanded="menuOpen"
+                                                    @click.stop="toggleMenu()" title="Chat actions" aria-label="Chat actions">
+                                                {% include 'svg/kebab.svg' %}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </template>
+
+                                <span class="date" x-show="!renaming" x-text="formatDate(chat.updated) || 'No date known'"></span>
+                                <template x-if="renaming">
+                                    <div class="rename-container">
+                                        <input x-ref="renameInput" type="text" x-model="renameValue" class="rename-input"
+                                               @keydown.enter="await saveRename()"
+                                               @keydown.escape="renaming = false; renameValue = ''"
+                                               @blur="setTimeout(() => { if (renaming) { renaming = false; renameValue = ''; } }, 150)">
+                                        <button type="button" @mousedown.prevent
+                                                @click.stop="await saveRename()" class="rename-action-btn save" title="Save">
+                                            {% include 'svg/checkmark.svg' %}
+                                        </button>
+                                        <button type="button" @mousedown.prevent
+                                                @click.stop="renaming = false; renameValue = ''"
+                                                class="rename-action-btn cancel" title="Cancel">
+                                            {% include 'svg/cross.svg' %}
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <template x-teleport="body">
+                                <div class="chat-item-menu-backdrop" x-show="menuOpen" x-cloak @click="closeMenu()"></div>
+                            </template>
+                            <template x-teleport="body">
+                                <div class="chat-item-menu" x-show="menuOpen" x-cloak x-ref="chatMenu"
+                                     :style="{ top: menuPos.top + 'px', left: menuPos.left + 'px' }"
+                                     @click.stop @keydown.escape="closeMenu()">
+                                    <template x-if="menuView === 'actions'">
+                                        <div class="chat-item-menu-actions">
+                                            <button type="button" @click="startRename()">
+                                                {% include 'svg/edit.svg' %}
+                                                <span>Rename</span>
+                                            </button>
+                                            <button type="button" @click="showCategories()">
+                                                {% include 'svg/folder.svg' %}
+                                                <span>Move to category</span>
+                                                <span class="menu-chevron">&gt;</span>
+                                            </button>
+                                            <button type="button" class="delete" @click="await deleteChat()">
+                                                {% include 'svg/trash.svg' %}
+                                                <span>Delete</span>
+                                            </button>
+                                        </div>
+                                    </template>
+                                    <template x-if="menuView === 'categories'">
+                                        <div class="chat-item-menu-categories">
+                                            <button type="button" class="menu-back" @click="showActions()">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                    <path d="M15 18l-6-6 6-6"/>
+                                                </svg>
+                                                <span>Move to category</span>
+                                            </button>
+                                            <div class="menu-hint">Choose a destination</div>
+                                            <template x-for="category in $store.chat.moveTargets(chat)" :key="category">
+                                                <button type="button" class="category-option"
+                                                        :class="{ 'current': category === chat.category }"
+                                                        :disabled="category === chat.category"
+                                                        @click="await moveTo(category)">
+                                                    <template x-if="category === 'general'">
+                                                        {% include 'svg/home.svg' %}
+                                                    </template>
+                                                    <template x-if="category === {{ checkins_category | tojson | forceescape }}">
+                                                        {% include 'svg/checkins.svg' %}
+                                                    </template>
+                                                    <template x-if="category === {{ meetings_category | tojson | forceescape }}">
+                                                        {% include 'svg/meetings.svg' %}
+                                                    </template>
+                                                    <template x-if="category !== 'general' && category !== {{ checkins_category | tojson | forceescape }} && category !== {{ meetings_category | tojson | forceescape }}">
+                                                        {% include 'svg/folder.svg' %}
+                                                    </template>
+                                                    <span x-text="$store.chat.categoryLabel(category)"></span>
+                                                    <template x-if="category === chat.category">
+                                                        <span class="current-label">Current</span>
+                                                    </template>
+                                                </button>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </section>
             </template>
         </div>
     </div>
