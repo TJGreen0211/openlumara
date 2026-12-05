@@ -143,7 +143,12 @@ Known gaps, highest priority first:
   fork's, under upstream's route names, calling the fork's per-user code; none are
   `admin_only`. They replaced Settings > Memories, Calendar and Schedule; don't add those
   back as Settings sections. Route tests: `tests/test_memory_module.py`,
-  `tests/test_scheduler.py` (calendar and Jobs), `tests/test_docs_module.py`.
+  `tests/test_scheduler.py` (calendar and Jobs), `tests/test_docs_module.py`,
+  `tests/test_mail_panel_routes.py`.
+- The mail module's Email panel lives in `modules/mail/webui/`: a sidebar panel and
+  message modal with the `mailPanel` store, served by `GET /api/ext/mail/accounts`,
+  `GET /api/ext/mail/recent` and `GET /api/ext/mail/message`. Settings > Email stays the
+  place for account setup and OAuth; the panel reads and opens mail.
 - The meetings module (`modules/meetings/`) uses the same extension system: its
   `chat/header.html` and `chat/index.html` fill upstream's `right` and `above_input_bar`
   slots, its `assets/js/meets.js` registers the `meets` store on `alpine:init`, and its
@@ -152,6 +157,9 @@ Known gaps, highest priority first:
   module or its WebUI extension is off there is no `meets` store: core UI that touches
   it uses `ui.meetingActive` or a `meetings_enabled` template flag. That flag and all
   meeting routes check the same effective module/extension state.
+  The global "Record a meeting" header button is removed; start a meeting from the
+  Meetings sidebar tab. The header's "Start new meeting" button inside a meeting room
+  remains.
 - Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
   routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
   does.
@@ -253,12 +261,16 @@ Known gaps, highest priority first:
   granted `scopes`. Outlook message ids are `{account}|outlook|{graph immutable id}`.
   Tokens only go to `login.microsoftonline.com` and `graph.microsoft.com`
   (`_microsoft_url`); tests replace `mail._microsoft_send`.
+- The Email panel calls thin GET wrappers around `_panel_accounts`, `check_inbox` and
+  `read_email`, never raw account, token or Graph helpers.
 - A task's `last_status` is `error: ...` when the AI run fails (WebUI: the run entry's
   `error`; other channels: `send()` replies flagged `_error`).
 - Stored times are always UTC (`_parse_time`): jobs are ordered by their `next_run` text.
 
 ## Tests
 
+- Module-panel route tests: `tests/test_memory_module.py`, `tests/test_scheduler.py`
+  (calendar and Jobs), `tests/test_docs_module.py`, `tests/test_mail_panel_routes.py`.
 - stdlib `unittest`; run each Python test file in its own process, e.g.
   `venv\Scripts\python tests\test_stt.py`. Do not use `unittest discover`: files inject
   fake `core` modules into `sys.modules` at import time and collide across files.

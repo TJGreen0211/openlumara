@@ -155,11 +155,13 @@ After those:
   system. Upstream has no meetings feature, so nothing was copied; this is the fork's
   own code at upstream's module layout. Moved: `meets.js` (now a module script that
   registers its store on `alpine:init`), `recording-store.js`, `meet_attendees.html`,
-  the header record/new-meeting buttons and the live bar/completion card (both in
-  upstream's `extension_slot` regions), their CSS, and the JSON session routes
+  the header new-meeting button inside meeting rooms and the live bar/completion card
+  (both in upstream's `extension_slot` regions), their CSS, and the JSON session routes
   (`session/start`, `session/finish`, `session/discard`, with the id in the body because
   `/api/ext/` routes match exact paths). The module is on by default; with it off,
-  existing meeting chats stay in the Meetings tab as ordinary chats.
+  existing meeting chats stay in the Meetings tab as ordinary chats. The global
+  "Record a meeting" header button was removed because Start meeting lives in the
+  Meetings sidebar tab; the room header keeps its "Start new meeting" button.
   Decisions (user, 2026-12-04): the two audio-upload routes (`/api/meeting/diarize`,
   `/api/meeting/session/{id}/audio`) stay in core, since `/api/ext/` takes JSON only and
   changing that would fork upstream's route code. The pieces with no extension slot stay
@@ -176,8 +178,19 @@ After those:
   moves old values before the schema sync prunes them. Regression tests for the stop
   latch, recorder flush before mic release, mic-only capture, failed-start chat cleanup
   and session ownership were added before the move.
-- **Email panel**: accounts and recent messages, opening a message in a modal. Panels are
-  always a list in the sidebar column, with modals for anything bigger.
+- **Email panel** (done): accounts and recent messages, opening a message in a modal.
+  Panels are always a list in the sidebar column, with modals for anything bigger.
+  Upstream has no mail panel at `c1f5a135` or on any local upstream ref, so nothing was
+  copied and no ledger row is needed. Added `modules/mail/webui/` with the sidebar panel
+  `templates/sidebars/email.html` + `email.svg`, the modal
+  `templates/modals/email_message.html`, the JS store `mailPanel` in `assets/js/mail.js`
+  (registered on `alpine:init`), and `assets/css/email.css`. Routes are fork code at
+  `GET /api/ext/mail/accounts`, `GET /api/ext/mail/recent` and
+  `GET /api/ext/mail/message`. Decisions (user, 2026-12-05): Settings > Email remains for
+  account setup and OAuth; the panel lists accounts and recent messages and opens a
+  message modal. The routes use the fork's per-user mail helpers and are gated on the
+  effective mail module / WebUI extension state. No secrets are returned. Route tests
+  were added in `tests/test_mail_panel_routes.py`.
 
 Later, decide when the time comes:
 

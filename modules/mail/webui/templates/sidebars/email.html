@@ -1,0 +1,59 @@
+{# Email sidebar panel. Logic lives in assets/js/mail.js (MAIL_PANEL store). #}
+<div class="email-panel" x-data="mailPanelComponent()" x-intersect.enter="refresh()">
+
+    <div class="email-header">
+        <span class="email-title">Email</span>
+        <div class="email-header-actions">
+            <button type="button" class="email-action" @click="refresh(true)" :disabled="!!loading">Refresh</button>
+            <button type="button" class="email-action" @click="$store.ui.openSettings('mail')">Manage accounts</button>
+        </div>
+    </div>
+
+    <div class="email-account-row">
+        <span class="email-account-icon" aria-hidden="true">{% include 'svg/mail.svg' %}</span>
+        <select class="email-select" aria-label="Email account" x-model="account" @change="setAccount($event.target.value)">
+            <option value="">all accounts</option>
+            <template x-for="acct in accounts" :key="acct.id">
+                <option :value="acct.email" x-text="acct.email"></option>
+            </template>
+        </select>
+    </div>
+
+    <template x-if="error">
+        <div class="email-error" x-text="error" role="alert"></div>
+    </template>
+
+    <template x-if="!loading && !error && accounts.length === 0">
+        <div class="email-empty">
+            <p>No email accounts connected.</p>
+            <button type="button" class="email-action" @click="$store.ui.openSettings('mail')">Add an account</button>
+        </div>
+    </template>
+
+    <template x-if="loading && messages.length === 0">
+        <div class="email-empty">loading messages..</div>
+    </template>
+
+    <template x-if="!loading && !error && accounts.length && messages.length === 0">
+        <div class="email-empty">no recent messages</div>
+    </template>
+
+    <div class="email-list">
+        <template x-for="msg in messages" :key="msg.id">
+            <button type="button" class="email-card" :class="{ unread: !!msg.unread, important: !!msg.important }"
+                    @click="open(msg)" :aria-label="'Open email from ' + (msg.from || 'unknown sender')">
+                <span class="email-card-top">
+                    <span class="email-from" x-text="msg.from || '(unknown sender)'"></span>
+                    <time class="email-date" x-text="formatDate(msg.date)"></time>
+                </span>
+                <span class="email-subject-row">
+                    <span class="email-marker unread" x-show="!!msg.unread" title="Unread">new</span>
+                    <span class="email-marker important" x-show="!!msg.important" title="Important">!</span>
+                    <span class="email-subject" x-text="msg.subject || '(no subject)'"></span>
+                </span>
+                <span class="email-preview" x-text="msg.preview || ''"></span>
+                <span class="email-card-account" x-show="msg.mailAccount" x-text="msg.mailAccount"></span>
+            </button>
+        </template>
+    </div>
+</div>

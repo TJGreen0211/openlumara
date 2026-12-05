@@ -7,12 +7,6 @@
     white-space: normal;
 }
 
-#record-meet-btn.has-error {
-    border-color: color-mix(in srgb, var(--error) 45%, var(--border-color));
-    color: var(--error);
-}
-
-#record-meet-btn svg,
 #new-meet-btn svg {
     width: 19px;
     height: 19px;

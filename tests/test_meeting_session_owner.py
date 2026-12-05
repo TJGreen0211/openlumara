@@ -305,6 +305,29 @@ class MeetingSessionOwnerTest(unittest.IsolatedAsyncioTestCase):
             _CONFIG["modules"]["enabled"] = enabled
             self._session_action("discard", session_id, alice)
 
+    async def test_header_record_button_is_absent_while_module_is_enabled(self):
+        self._login("alice")
+        previous = {key: _CONFIG.get(key) for key in ("enable_chat_header", "enable_sidebar")}
+        _CONFIG["enable_chat_header"] = True
+        _CONFIG["enable_sidebar"] = True
+        try:
+            page = self.client.get("/")
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    _CONFIG.pop(key, None)
+                else:
+                    _CONFIG[key] = value
+        self.assertEqual(page.status_code, 200, page.text[:500])
+        self.assertNotIn('id="record-meet-btn"', page.text)
+        self.assertNotIn(":title=\"$store.meets.error || 'Record a meeting'\"", page.text)
+        self.assertIn('id="new-meet-btn"', page.text)
+        # Only the sidebar's Start meeting control keeps this tooltip.
+        self.assertEqual(page.text.count('title="Record a meeting"'), 1)
+        sidebar = page.text.split('title="Record a meeting"', 1)[1]
+        self.assertIn("await $store.meets.startMeeting()", sidebar[:2000])
+        self.assertIn("'Start meeting'", sidebar[:2000])
+
     async def test_routes_are_off_when_the_webui_extension_is_disabled(self):
         alice = self._login("alice")
         module = self.channel.manager.modules["meetings"]

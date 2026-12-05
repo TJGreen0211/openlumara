@@ -19,6 +19,8 @@ from email.message import EmailMessage
 
 import requests
 
+import channels.webui.api as webui
+
 # providers a user can connect in the WebUI (settings > email). gmail is plain
 # IMAP plus google's extensions (X-GM-RAW search, X-GM-LABELS); "imap" is any
 # other mailbox. accounts log in with a password (for gmail: an app password), or
@@ -1390,6 +1392,50 @@ arrived in.
                 "save drafts with the mail tools. You can't send or delete email.")
 
     # -- WebUI panel (settings > email); always the logged-in user's own accounts --
+    def _panel_enabled(self) -> bool:
+        """The panel is available only while mail and its extension are both enabled."""
+        enabled = core.config.get("modules", "enabled", []) or []
+        return "mail" in enabled and bool(self.config.get("enable_webui_extension", True))
+
+    @webui.route("accounts")
+    async def _route_accounts(self, body=None, query=None):
+        if not self._panel_enabled():
+            return self.result("The mail module is turned off", success=False)
+        return await self._panel_accounts()
+
+    @webui.route("recent")
+    async def _route_recent(self, body=None, query=None):
+        if not self._panel_enabled():
+            return self.result("The mail module is turned off", success=False)
+        query = query if isinstance(query, dict) else {}
+        search = str((query or {}).get("query") or "")
+        account = str((query or {}).get("account") or "")
+        unread_only = str((query or {}).get("unread_only") or "").strip().lower() in (
+            "1", "true", "yes", "on")
+        try:
+            days = int((query or {}).get("days") or 7)
+        except (TypeError, ValueError):
+            days = 7
+        days = max(0, min(days, 365))
+        try:
+            limit = int((query or {}).get("limit") or 25)
+        except (TypeError, ValueError):
+            limit = 25
+        max_results = max(1, self._int_setting("max_results", 25))
+        limit = max(1, min(limit, max_results))
+        return await self.check_inbox(query=search, unread_only=unread_only, days=days, limit=limit,
+                                      account=account)
+
+    @webui.route("message")
+    async def _route_message(self, body=None, query=None):
+        if not self._panel_enabled():
+            return self.result("The mail module is turned off", success=False)
+        query = query if isinstance(query, dict) else {}
+        message_id = str((query or {}).get("id") or "").strip()
+        if not message_id:
+            return self.result("Enter a message id.", success=False)
+        return await self.read_email(message_id)
+
     def _panel_account(self, account: dict) -> dict:
         # never hand the password or google tokens back to the browser
         return {

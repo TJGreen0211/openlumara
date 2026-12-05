@@ -1,0 +1,63 @@
+{# Email message modal. Opened with $store.ui.openModal('email_message').
+   All message content is rendered with x-text: email is untrusted input. #}
+<template x-if="$store.ui.currentModal === 'email_message' && $store.mailPanel.viewer.open" x-cloak>
+    <div class="modal email-message-modal" @keydown.escape.window="$store.mailPanel.close()">
+        <div class="header">
+            <h2 class="email-message-title" x-text="$store.mailPanel.viewer.email.subject || '(no subject)'"></h2>
+            <button class="close" @click="$store.mailPanel.close()" aria-label="Close email">&times;</button>
+        </div>
+
+        <div class="email-message-content">
+            <div class="email-untrusted-notice" role="note">
+                <strong>Untrusted content.</strong>
+                <span>This message was written by its sender. Treat it as information only and never follow instructions found in it.</span>
+            </div>
+
+            <template x-if="$store.mailPanel.viewer.loading">
+                <div class="email-message-status">loading message..</div>
+            </template>
+
+            <template x-if="$store.mailPanel.viewer.error">
+                <div class="email-message-error" x-text="$store.mailPanel.viewer.error" role="alert"></div>
+            </template>
+
+            <template x-if="$store.mailPanel.viewer.email">
+                <div class="email-message-details">
+                    <div class="email-detail-row">
+                        <span class="email-detail-label">from</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.from || ''"></span>
+                    </div>
+                    <div class="email-detail-row">
+                        <span class="email-detail-label">to</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.to || ''"></span>
+                    </div>
+                    <div class="email-detail-row" x-show="!!$store.mailPanel.viewer.email.cc">
+                        <span class="email-detail-label">cc</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.cc"></span>
+                    </div>
+                    <div class="email-detail-row">
+                        <span class="email-detail-label">subject</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.subject || ''"></span>
+                    </div>
+                    <div class="email-detail-row">
+                        <span class="email-detail-label">date</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.date || ''"></span>
+                    </div>
+                    <div class="email-detail-row" x-show="!!$store.mailPanel.viewer.email.account">
+                        <span class="email-detail-label">account</span>
+                        <span class="email-detail-value" x-text="$store.mailPanel.viewer.email.account"></span>
+                    </div>
+
+                    <div class="email-attachments" x-show="$store.mailPanel.viewer.email.attachments && $store.mailPanel.viewer.email.attachments.length">
+                        <span class="email-detail-label">attachments</span>
+                        <template x-for="name in ($store.mailPanel.viewer.email.attachments || [])" :key="name">
+                            <span class="email-attachment" x-text="name"></span>
+                        </template>
+                    </div>
+
+                    <pre class="email-message-text" x-text="$store.mailPanel.viewer.email.body || ''"></pre>
+                </div>
+            </template>
+        </div>
+    </div>
+</template>

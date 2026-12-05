@@ -1,0 +1,340 @@
+/* Email panel styles. Scoped away from the Settings > Email .mail-panel rules. */
+
+.email-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 7px;
+    gap: 6px;
+    overflow: hidden;
+}
+
+.email-panel .email-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 2px 3px;
+}
+
+.email-panel .email-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary, #999);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.email-panel .email-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.email-panel .email-action {
+    padding: 4px 7px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
+    border-radius: 6px;
+    background: var(--bg-secondary, rgba(255, 255, 255, 0.05));
+    color: var(--text-secondary, #bbb);
+    font-family: inherit;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.email-panel .email-action:hover:not(:disabled) {
+    color: var(--text-primary, #eee);
+    border-color: var(--accent, #00d4ff);
+}
+
+.email-panel .email-action:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.email-panel .email-account-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 0 2px;
+}
+
+.email-panel .email-account-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--text-secondary, #999);
+}
+
+.email-panel .email-account-icon svg {
+    width: 14px;
+    height: 14px;
+}
+
+.email-panel .email-select {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 6px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    border-radius: 6px;
+    background: var(--bg-primary, rgba(0, 0, 0, 0.2));
+    color: var(--text-primary, #eee);
+    font-family: inherit;
+    font-size: 11px;
+}
+
+.email-panel .email-select:focus {
+    outline: none;
+    border-color: var(--accent, #00d4ff);
+}
+
+.email-panel .email-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 2px 4px;
+}
+
+.email-panel .email-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 6px 7px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-left: 2px solid transparent;
+    border-radius: 7px;
+    background: var(--bg-secondary, rgba(255, 255, 255, 0.04));
+    color: var(--text-primary, #eee);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.email-panel .email-card:hover {
+    background: var(--bg-tertiary, rgba(255, 255, 255, 0.09));
+    border-color: var(--border-color, rgba(255, 255, 255, 0.12));
+}
+
+.email-panel .email-card.unread {
+    border-left-color: var(--accent, #00d4ff);
+}
+
+.email-panel .email-card.important {
+    background: rgba(255, 190, 60, 0.06);
+}
+
+.email-panel .email-card-top,
+.email-panel .email-subject-row {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+}
+
+.email-panel .email-from,
+.email-panel .email-subject,
+.email-panel .email-preview,
+.email-panel .email-card-account {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.email-panel .email-from {
+    flex: 1;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.email-card.unread .email-from,
+.email-card.unread .email-subject {
+    font-weight: 700;
+}
+
+.email-panel .email-date {
+    flex: 0 0 auto;
+    font-size: 10px;
+    color: var(--text-muted, #888);
+}
+
+.email-panel .email-subject {
+    flex: 1;
+    font-size: 11px;
+    color: var(--text-primary, #eee);
+}
+
+.email-panel .email-marker {
+    flex: 0 0 auto;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 9px;
+    line-height: 1.5;
+    text-transform: uppercase;
+}
+
+.email-panel .email-marker.unread {
+    background: rgba(0, 212, 255, 0.15);
+    color: var(--accent, #00d4ff);
+}
+
+.email-panel .email-marker.important {
+    background: rgba(255, 190, 60, 0.18);
+    color: #ffbe3c;
+}
+
+.email-panel .email-preview {
+    font-size: 10.5px;
+    color: var(--text-secondary, #999);
+}
+
+.email-panel .email-card-account {
+    font-size: 9.5px;
+    color: var(--text-muted, #777);
+}
+
+.email-panel .email-empty,
+.email-panel .email-error {
+    padding: 10px 8px;
+    font-size: 11px;
+    line-height: 1.45;
+    text-align: center;
+}
+
+.email-panel .email-empty {
+    color: var(--text-secondary, #999);
+}
+
+.email-panel .email-empty p {
+    margin: 0 0 8px 0;
+}
+
+.email-panel .email-error {
+    color: #ff6b81;
+    overflow-wrap: anywhere;
+}
+
+/* ---- message modal ---- */
+
+.email-message-modal {
+    max-width: 760px;
+}
+
+.email-message-modal .email-message-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+}
+
+.email-message-modal .email-message-content {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    overflow-y: auto;
+    max-height: calc(90vh - 48px);
+    box-sizing: border-box;
+}
+
+.email-message-modal .email-untrusted-notice {
+    padding: 9px 11px;
+    border: 1px solid rgba(255, 190, 60, 0.35);
+    border-radius: 8px;
+    background: rgba(255, 190, 60, 0.09);
+    color: #ffd58a;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.email-message-modal .email-message-status,
+.email-message-modal .email-message-error {
+    padding: 14px 0;
+    font-size: 13px;
+    text-align: center;
+}
+
+.email-message-modal .email-message-status {
+    color: var(--text-secondary, #999);
+}
+
+.email-message-modal .email-message-error {
+    color: #ff6b81;
+    overflow-wrap: anywhere;
+}
+
+.email-message-modal .email-message-details {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.email-message-modal .email-detail-row {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+
+.email-message-modal .email-detail-label {
+    color: var(--text-secondary, #999);
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    padding-top: 2px;
+}
+
+.email-message-modal .email-detail-value {
+    color: var(--text-primary, #eee);
+    overflow-wrap: anywhere;
+}
+
+.email-message-modal .email-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+}
+
+.email-message-modal .email-attachment {
+    padding: 3px 7px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.15));
+    border-radius: 6px;
+    background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.email-message-modal .email-message-text {
+    margin: 4px 0 0 0;
+    padding: 12px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    background: var(--bg-primary, rgba(0, 0, 0, 0.2));
+    color: var(--text-primary, #eee);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+    .email-message-modal .email-detail-row {
+        grid-template-columns: 52px minmax(0, 1fr);
+    }
+}

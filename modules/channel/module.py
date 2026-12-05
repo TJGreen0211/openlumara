@@ -36,7 +36,7 @@ class Channel(core.module.Module):
         - Each message has buttons to copy, edit, regenerate, delete, and read aloud.
         - Sidebar: categories on the left, chats on the right. Click a category to switch to it, "+" creates one, and dragging a chat onto a category moves it. The search box searches chat titles in the current category. Ctrl+B hides the sidebar.
         - Ctrl+Space opens Global Search across all chats, with an option to search message content.
-        - With the Meetings module on, "Record a meeting" in the chat header writes notes.
+        - With the Meetings module on, the Meetings sidebar tab's Start meeting button writes notes.
         - When the AI builds a website, a preview panel opens next to the chat.
         - Mobile: the ☰ button opens the chat list; tap its header to see categories.
         - The user can ask the AI to rename, tag, or categorize the current chat.

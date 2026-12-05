@@ -26,6 +26,7 @@ from email.message import EmailMessage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)  # the module imports channels.webui.api
 
 DATA_DIR = {"path": None}
 LOGS = []
