@@ -22,7 +22,7 @@ const MEETINGS_CATEGORY = 'Meetings';
 // The tab bar is rendered server-side; this is the approved order its DOM must have.
 const TAB_ORDER = [
     '', CHECKINS_TAB, MEETINGS_TAB,
-    'calendar/calendar', 'mail/email', 'memory/memories', 'docs/docs', 'settings',
+    'calendar/calendar', 'mail/email', 'memory/memories', 'docs/docs', 'shell/terminal', 'settings',
 ];
 
 function fakeTabButtons(tabs = TAB_ORDER) {

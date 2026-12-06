@@ -43,7 +43,7 @@ CHECKINS_CATEGORY = "Check-ins"
 WELCOME_FILE = "checkins"
 # a scheduled AI run nobody is watching can't use these modules: an email or web
 # page it reads could otherwise talk it into running commands or writing files
-DEFAULT_BLOCKED_MODULES = ["unsafe_shell", "sandboxed_shell", "file_manager", "http", "scheduler"]
+DEFAULT_BLOCKED_MODULES = ["host_shell", "shell", "file_manager", "http", "scheduler"]
 # how long the scheduler waits on one AI task before moving on (the run continues)
 RUN_WAIT_SECONDS = 1800
 # the loop re-checks at least this often, to pick up clock changes and new owners

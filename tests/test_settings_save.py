@@ -404,7 +404,7 @@ class RegularUserSaveTest(_SettingsTest):
 
     async def test_cannot_toggle_modules(self):
         self._login("bob")
-        self._save({"toggles": {"modules": {"enable": ["unsafe_shell"], "disable": ["coder"]}}})
+        self._save({"toggles": {"modules": {"enable": ["host_shell"], "disable": ["coder"]}}})
         self.assertEqual(_config_mod.config, _global_config())
 
     async def test_can_still_save_their_own_settings(self):

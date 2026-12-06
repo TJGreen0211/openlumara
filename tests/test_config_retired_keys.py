@@ -122,6 +122,44 @@ class RetiredKeysTest(unittest.TestCase):
         for broken in ({}, {"modules": None}, {"modules": {"settings": None}}, None):
             core.config.rename_setting_values(broken)
 
+    def test_shell_module_ids_are_renamed_everywhere(self):
+        cfg = {
+            "model": {"preloaded_modules": ["sandboxed_shell", "web_search"]},
+            "modules": {
+                "enabled": ["unsafe_shell", "sandboxed_shell", "docs"],
+                "disabled": ["unsafe_shell"],
+                "disabled_prompts": ["unsafe_shell", "sandboxed_shell"],
+                "settings": {
+                    "unsafe_shell": {"read-only": True},
+                    "sandboxed_shell": {
+                        "execution_timeout": 5,
+                        "dockerfile_path": "modules/sandboxed_shell/Dockerfile",
+                    },
+                    "scheduler": {"blocked_modules": ["unsafe_shell", "sandboxed_shell", "http"]},
+                },
+            }
+        }
+        core.config.rename_module_names(cfg)
+        modules = cfg["modules"]
+        self.assertEqual(modules["enabled"], ["host_shell", "shell", "docs"])
+        self.assertEqual(modules["disabled"], ["host_shell"])
+        self.assertEqual(modules["disabled_prompts"], ["host_shell", "shell"])
+        self.assertEqual(modules["settings"]["host_shell"], {"read-only": True})
+        self.assertEqual(modules["settings"]["shell"], {
+            "execution_timeout": 5,
+            "dockerfile_path": "modules/shell/Dockerfile",
+        })
+        self.assertEqual(modules["settings"]["scheduler"]["blocked_modules"],
+                         ["host_shell", "shell", "http"])
+        self.assertEqual(cfg["model"]["preloaded_modules"], ["shell", "web_search"])
+
+        # an existing value at the new name wins, and broken sections are ignored
+        cfg = {"modules": {"settings": {"unsafe_shell": {"a": 1}, "host_shell": {"a": 2}}}}
+        core.config.rename_module_names(cfg)
+        self.assertEqual(cfg["modules"]["settings"]["host_shell"], {"a": 2})
+        for broken in ({}, {"modules": None}, {"modules": {"settings": None}}, None):
+            core.config.rename_module_names(broken)
+
     def test_meeting_diarize_setting_moves_to_the_meetings_module(self):
         # sync_module_settings prunes settings that are no longer in a module's
         # schema, and the old channel key has no schema at all: without this move

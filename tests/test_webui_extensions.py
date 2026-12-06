@@ -310,6 +310,7 @@ class SidebarTabOrderTest(unittest.TestCase):
         ("mail", "email"),
         ("memory", "memories"),
         ("docs", "docs"),
+        ("shell", "terminal"),
     )
 
     @classmethod
@@ -340,11 +341,12 @@ class SidebarTabOrderTest(unittest.TestCase):
             self.addCleanup(os.remove, path)
 
     def test_known_sidebar_tabs_use_approved_order(self):
-        channel = self._channel(["docs", "memory", "mail", "calendar", "meetings", "scheduler"])
+        channel = self._channel(["docs", "memory", "mail", "calendar", "meetings", "scheduler", "shell"])
         self.assertEqual(self._keys(self._tabs(channel)), list(self.KNOWN_ORDER))
 
     def test_unknown_sidebar_tabs_sort_after_known_tabs_alphabetically(self):
-        channel = self._channel(["zeta", "docs", "memory", "alpha", "mail", "calendar", "meetings", "scheduler"])
+        channel = self._channel(
+            ["zeta", "docs", "memory", "alpha", "mail", "calendar", "meetings", "scheduler", "shell"])
         expected = list(self.KNOWN_ORDER) + [("alpha", "extra"), ("zeta", "extra")]
         self.assertEqual(self._keys(self._tabs(channel)), expected)
 
@@ -356,7 +358,7 @@ class SidebarTabOrderTest(unittest.TestCase):
 
     def test_scheduler_jobs_is_not_in_known_order_and_falls_back_after_known_tabs(self):
         self._add_jobs_tab()
-        channel = self._channel(["scheduler", "docs", "memory", "mail", "calendar", "meetings"])
+        channel = self._channel(["scheduler", "docs", "memory", "mail", "calendar", "meetings", "shell"])
         expected = list(self.KNOWN_ORDER) + [("scheduler", "jobs")]
         self.assertEqual(self._keys(self._tabs(channel)), expected)
 

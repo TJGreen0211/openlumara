@@ -53,7 +53,7 @@ Do these in order: each one is what the next builds on.
    fork's own tools that upstream doesn't have (`calendar_add_reminder`, `lists_index`,
    `memory_remember`/`update`/`forget`/`list`, `scheduler_list_jobs`/`pause_job`/
    `resume_job`, `characters_set_user_persona`, `coder_open_preview`/`media_*`, and all of
-   `mail`, `config`, `unsafe_shell`, `sandboxed_shell`). Modules in `user_modules/` need
+   `mail`, `config`, `host_shell`, `shell`). Modules in `user_modules/` need
    the decorator too.
 3. **The WebUI extension system** (done). A module ships WebUI pieces from
    `<module>/webui/`: `templates/sidebars/*.html` (+ same-named `.svg`) become module sidebar tabs,
@@ -97,8 +97,9 @@ Do these in order: each one is what the next builds on.
    - Chats (`''`) is the only core chat-list tab; there are no built-in Check-ins or
      Meetings tabs and `#chat-list` belongs only to Chats. Check-ins
      (`scheduler/check-ins`) and Meetings (`meetings/meetings`) are ordinary module tabs
-     registered from `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins,
-     Meetings, Calendar, Email, Memories, Docs, Settings, with Settings in the footer.
+      registered from `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins,
+      Meetings, Calendar, Email, Memories, Docs, Terminal (`shell/terminal`), Settings,
+      with Settings in the footer.
      With the scheduler or meetings module (or its WebUI extension) off, its tab is
      absent and old chats remain search-only. `ui.followChatPanel` follows explicitly
      opened or reapplied chats only to tabs that are rendered; a reserved-category chat
@@ -258,8 +259,9 @@ Later, decide when the time comes:
 - Upstream's chats refactor on its `dev` branch (connections with their own selected
   chat, switching chats while streaming). It's still changing; wait until it lands in
   `main`.
-- Coder, git and terminal panels: they reach the host machine, and those tools are
-  shared between users here (see "Known gaps" in AGENTS.md).
+- Coder and git panels: they reach the host machine, and those tools are shared
+  between users here (see "Known gaps" in AGENTS.md). The shell terminal panel is
+  copied with the shell module; its commands go through the sandboxed run() path.
 - Upstream's search box that creates chats, and its Today / This week / Older tabs: this
   fork uses date headings instead.
 
@@ -340,3 +342,6 @@ upstream changes in around them.
 | `channels/webui/routes/themes.py` | `c1f5a135` | Fork themes folder and test-friendly channel lookup; optional upstream user-theme and sidecar support kept |
 | `channels/webui/routes/pwa.py` | `c1f5a135` | Uses the channel's computed asset version and precache list instead of upstream's mtime scan |
 | `channels/webui/routes/ws.py` | `c1f5a135` | Fork origin guard, signed session/CSRF sid, per-frame `current_user`, run ids and message cases; shared helpers moved out of `channel.py` |
+| `modules/host_shell/module.py` | `c1f5a135` | Renamed from the fork's `unsafe_shell`; config ids are migrated in `core/config.py` |
+| `modules/skills/module.py` | `c1f5a135` | Wrapped long descriptions/comments for flake8; disk scan runs in a thread; `/skill` accepts multi-word names |
+| `modules/shell/module.py`, `modules/shell/webui/`, `modules/shell/Dockerfile` | `c1f5a135` | Fork defaults (`internet_access: true`, `~/sandbox`), read-only Dockerfile mount and the fork's Dockerfile are kept; container passthrough and upstream's unused tool-display files are not copied; run route is not `admin_only` because `shell_run` is already available to module users; prompt return, Windows UID/GID fallback and early gVisor init are fork fixes |

@@ -71,7 +71,7 @@ timezone, coder sandboxes (`per_user_sandboxes`, default on), and config in
 Known gaps, highest priority first:
 
 - **Machine-access tools are shared.** `file_manager` reaches the whole filesystem with
-  no per-user root. `unsafe_shell` is the host shell. `sandboxed_shell` runs one container
+  no per-user root. `host_shell` is the host shell. `shell` runs one container
   (`openlumara_shell`) with one workspace for everyone, so users see each other's files.
 - **Non-WebUI channels have no user.** Telegram, Discord, Matrix, ntfy and CLI always use
   the global `data/` root, so their chats, memories and lists belong to no one. ntfy has
@@ -156,8 +156,8 @@ Known gaps, highest priority first:
   mail (Email), memory and docs, with the fork's changes marked `fork:`. Chats is the
   only core chat-list tab; Check-ins (`scheduler/check-ins`) and Meetings
   (`meetings/meetings`) are module tabs, not built-in tabs. Tab order is Chats,
-  Check-ins, Meetings, Calendar, Email, Memories, Docs, Settings, with Settings in the
-  footer. With the scheduler or meetings module (or its WebUI extension) off, its tab
+  Check-ins, Meetings, Calendar, Email, Memories, Docs, Terminal, Settings, with Settings in
+  the footer. With the scheduler or meetings module (or its WebUI extension) off, its tab
   is absent and its category is listed in the Chats menu instead. Their routes are the
   fork's, under upstream's route names where applicable, calling the fork's per-user
   code; none are `admin_only`. They replaced Settings > Memories, Calendar and
@@ -257,9 +257,9 @@ Known gaps, highest priority first:
   `.sidebar-tabbar` of `.sidebar-tab`s with Settings at the bottom, and the active tab's
   panel; see UPSTREAM_PARITY.md step 4). Chats (`ui.sidebarTab === ''`) is the only core
   chat-list tab; Check-ins (`scheduler/check-ins`), Meetings (`meetings/meetings`),
-  Calendar, Email, Memories and Docs are module tabs from
+  Calendar, Email, Memories, Docs and Terminal (`shell/terminal`) are module tabs from
   `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins, Meetings,
-  Calendar, Email, Memories, Docs, Settings; Settings remains the footer. Chats lists
+  Calendar, Email, Memories, Docs, Terminal, Settings; Settings remains the footer. Chats lists
   General and the user's categories, picked from the menu at its top. A reserved
   category is a panel only while its tab is rendered (`chat._panelShown`,
   `ui.hasChatPanel`). With the scheduler or meetings module (or its WebUI extension)

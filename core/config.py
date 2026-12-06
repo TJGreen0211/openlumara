@@ -104,6 +104,58 @@ def rename_setting_values(config_dict):
         elif isinstance(value, str) and value.rstrip("/\\") == old:
             settings[key] = new
 
+
+# module ids renamed to match upstream. reconcile_lists() rebuilds enabled and
+# disabled from the folders on disk, so an upgrading config would otherwise
+# silently forget whether the user had enabled the module.
+RENAMED_MODULE_NAMES = (
+    ("unsafe_shell", "host_shell"),
+    ("sandboxed_shell", "shell"),
+)
+RENAMED_MODULE_NAME_MAP = dict(RENAMED_MODULE_NAMES)
+
+
+def _rename_module_values(values):
+    if not isinstance(values, list):
+        return values
+    return core.remove_duplicates([RENAMED_MODULE_NAME_MAP.get(value, value) for value in values])
+
+
+def rename_module_names(config_dict):
+    """rewrite old module ids in lists, settings keys and blocked-module lists"""
+    if not isinstance(config_dict, dict):
+        return
+    for section_name in ("modules", "user_modules"):
+        section = config_dict.get(section_name)
+        if not isinstance(section, dict):
+            continue
+        for key in ("enabled", "disabled"):
+            section[key] = _rename_module_values(section.get(key, []))
+        if "disabled_prompts" in section:
+            section["disabled_prompts"] = _rename_module_values(section["disabled_prompts"])
+
+        settings = section.get("settings")
+        if not isinstance(settings, dict):
+            continue
+        for old, new in RENAMED_MODULE_NAMES:
+            if old in settings:
+                value = settings.pop(old)
+                if new not in settings:
+                    settings[new] = value
+            if new == "shell":
+                shell_settings = settings.get(new)
+                if (isinstance(shell_settings, dict)
+                        and shell_settings.get("dockerfile_path") == "modules/sandboxed_shell/Dockerfile"):
+                    shell_settings["dockerfile_path"] = "modules/shell/Dockerfile"
+
+        scheduler = settings.get("scheduler")
+        if isinstance(scheduler, dict) and "blocked_modules" in scheduler:
+            scheduler["blocked_modules"] = _rename_module_values(scheduler["blocked_modules"])
+
+    model = config_dict.get("model")
+    if isinstance(model, dict) and "preloaded_modules" in model:
+        model["preloaded_modules"] = _rename_module_values(model["preloaded_modules"])
+
 core_settings_schema = {
     "core": {
         "data_folder": {
@@ -968,6 +1020,10 @@ def load(file_path=None):
     # raw_config itself is no longer trustworthy for the changed? comparison
     # below
     original_config = copy.deepcopy(raw_config)
+
+    # fork: rename module ids before the registry is built, so a saved enabled
+    # or disabled choice survives the folder rename
+    rename_module_names(raw_config)
 
     enabled_channels = raw_config.get("channels", {}).get("enabled", [])
     if not enabled_channels and new_config:

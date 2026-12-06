@@ -347,7 +347,7 @@ class EngineTests(unittest.TestCase):
 
     def test_a_task_runs_as_a_marked_message_without_blocked_tools(self):
         async def go():
-            CONFIG["modules"]["settings"]["scheduler"] = {"blocked_modules": ["unsafe_shell", "http"]}
+            CONFIG["modules"]["settings"]["scheduler"] = {"blocked_modules": ["host_shell", "http"]}
             job = self._once("alice", kind="task", text="Check my inbox", title="Inbox check")
             self.clock.advance(minutes=10)
             await self._tick()
@@ -357,11 +357,12 @@ class EngineTests(unittest.TestCase):
             self.assertIn("Check my inbox", message["content"])
             self.assertIn("isn't watching", message["content"])
             self.assertEqual(message["_metadata"]["scheduled"], {"job_id": job["id"], "title": "Inbox check"})
-            self.assertEqual(blocked, ["unsafe_shell", "http"])
+            self.assertEqual(blocked, ["host_shell", "http"])
         run(go())
 
     def test_default_blocked_modules(self):
-        self.assertIn("unsafe_shell", self.engine.blocked_modules())
+        self.assertIn("host_shell", self.engine.blocked_modules())
+        self.assertIn("shell", self.engine.blocked_modules())
         self.assertIn("file_manager", self.engine.blocked_modules())
 
     def test_module_handlers(self):

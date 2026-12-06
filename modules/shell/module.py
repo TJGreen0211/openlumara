@@ -1,18 +1,19 @@
 import asyncio
 import hashlib
-import json
 import os
 import shutil
 import signal
 import sys
 
 import core
+import channels.webui.api as webui
 
 
-class SandboxedShell(core.module.Module):
+class Shell(core.module.Module):
     """
     Lets your AI safely run shell commands in a persistent sandboxed docker/podman container
     """
+
     category = "system"
 
     header = "Shell"
@@ -24,11 +25,18 @@ class SandboxedShell(core.module.Module):
         },
         "persistent_data": {
             "default": True,
-            "description": "When on, the home folder inside the sandbox is persistent and mapped to the folder you specify. When off, it's a temporary folder in RAM (tmpfs)"
+            "description": (
+                "When on, the home folder inside the sandbox is persistent and mapped "
+                "to the folder you specify. When off, it's a temporary folder in RAM "
+                "(tmpfs)"
+            )
         },
         "sandbox_path": {
             "default": "~/sandbox",
-            "description": "The path to the folder your shell will be limited to. It can't access anything outside this folder!",
+            "description": (
+                "The path to the folder your shell will be limited to. It can't "
+                "access anything outside this folder!"
+            ),
             "depends": {"persistent_data": True}
         },
         "temporary_filesystem_size_limit": {
@@ -42,12 +50,19 @@ class SandboxedShell(core.module.Module):
         },
         "output_limit": {
             "default": 2000,
-            "description": "Maximum amount of characters before output gets truncated. Prevents resource exhaustion attacks that overflow the application using too much output"
+            "description": (
+                "Maximum amount of characters before output gets truncated. Prevents "
+                "resource exhaustion attacks that overflow the application using too "
+                "much output"
+            )
         },
         "cpu_limit": {
             "default": 0.5,
             "type": "percentage",
-            "description": "The percentage of CPU use to limit processes inside the sandbox to. They will be prevented from exceeding this limit"
+            "description": (
+                "The percentage of CPU use to limit processes inside the sandbox to. "
+                "They will be prevented from exceeding this limit"
+            )
         },
         "memory_limit": {
             "default": "512m",
@@ -61,12 +76,16 @@ class SandboxedShell(core.module.Module):
             "default": "dockerfile",
             "type": "select",
             "options": {
-                "dockerfile": "Use a dockerfile to set up your container. A default dockerfile is provided, but you can point this at any dockerfile on your filesystem",
+                "dockerfile": (
+                    "Use a dockerfile to set up your container. A default dockerfile "
+                    "is provided, but you can point this at any dockerfile on your "
+                    "filesystem"
+                ),
                 "image": "Use a docker container image (such as from https://hub.docker.com/)"
             }
         },
         "dockerfile_path": {
-            "default": "modules/sandboxed_shell/Dockerfile",
+            "default": "modules/shell/Dockerfile",
             "description": "Path to a Dockerfile to build a custom image from.",
             "depends": {"method": "dockerfile"}
         },
@@ -77,7 +96,10 @@ class SandboxedShell(core.module.Module):
         },
         "run_as_user": {
             "default": "",
-            "description": "User ID to run the container processes as. Defaults to your current host user's uid for safe file ownership."
+            "description": (
+                "User ID to run the container processes as. Defaults to your current "
+                "host user's uid for safe file ownership."
+            )
         }
     }
 
@@ -159,11 +181,40 @@ class SandboxedShell(core.module.Module):
         return bytes(stdout_buf), bytes(stderr_buf), return_code, timed_out
 
     async def on_system_prompt(self):
-        return "".join(self._get_setup())
+        prompt = "".join(self._get_setup())
+
+        if (
+            "coder" in self.manager.modules
+            and self.config.get("sandbox_path")
+            not in self.manager.modules["coder"].config.get("sandbox_paths")
+        ):
+            prompt += "\nNOTE: shell sandbox is NOT coder sandbox. they are seperate."
+        return prompt
+
+    def _resolve_dockerfile_path(self, dockerfile_path):
+        if not dockerfile_path:
+            return None
+
+        expanded = os.path.expanduser(dockerfile_path)
+
+        if os.path.isabs(expanded):
+            return expanded
+
+        module_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates = [
+            os.path.abspath(expanded),
+            os.path.abspath(core.get_path(expanded)),
+            os.path.abspath(os.path.join(module_dir, '..', expanded)),
+        ]
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+
+        return os.path.abspath(expanded)
 
     async def _build_image(self, force=False):
         """Builds a Docker image from the configured Dockerfile.
-        
+
         Args:
             force: If True, always build regardless of hash match.
         """
@@ -180,16 +231,7 @@ class SandboxedShell(core.module.Module):
         img_tag = "latest"
         full_image = f"{img_name}:{img_tag}"
 
-        # expand user home dir if present
-        dockerfile_path = os.path.expanduser(dockerfile_path)
-
-        # if path is relative to openlumara root, find the root
-        if not os.path.isabs(dockerfile_path):
-            # try to find openlumara root by checking if it's relative to this module
-            module_dir = os.path.dirname(os.path.abspath(__file__))
-            candidate = os.path.join(module_dir, '..', '..', dockerfile_path)
-            if os.path.isfile(candidate):
-                dockerfile_path = os.path.abspath(candidate)
+        dockerfile_path = self._resolve_dockerfile_path(dockerfile_path)
 
         if not os.path.isfile(dockerfile_path):
             self.log("sandbox_shell", f"Dockerfile not found at {dockerfile_path}, skipping build.")
@@ -228,19 +270,22 @@ class SandboxedShell(core.module.Module):
             build_env = os.environ.copy()
 
         uid = self.config.get("run_as_user") or self.host_user_uid
-        gid = self.config.get("run_as_user") or self.host_user_gid
 
         try:
             if sys.platform == "win32":
                 process = await asyncio.create_subprocess_exec(
-                    self.runtime, 'build', '--build-arg', f"UID={uid}", '--build-arg', f"GID={uid}", '-t', full_image, '-f', dockerfile_path, '.',
+                    self.runtime, 'build', '--build-arg', f"UID={uid}",
+                    '--build-arg', f"GID={uid}", '-t', full_image,
+                    '-f', dockerfile_path, '.',
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     env=build_env
                 )
             else:
                 process = await asyncio.create_subprocess_exec(
-                    self.runtime, 'build', '--build-arg', f"UID={uid}", '--build-arg', f"GID={uid}", '-t', full_image, '-f', dockerfile_path, '.',
+                    self.runtime, 'build', '--build-arg', f"UID={uid}",
+                    '--build-arg', f"GID={uid}", '-t', full_image,
+                    '-f', dockerfile_path, '.',
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     preexec_fn=os.setsid,
@@ -248,7 +293,6 @@ class SandboxedShell(core.module.Module):
                 )
 
             stdout_lines = []
-            timed_out = False
             try:
                 while True:
                     line = await process.stdout.readline()
@@ -259,7 +303,6 @@ class SandboxedShell(core.module.Module):
                         stdout_lines.append(line_text)
                         self.log("sandbox_shell", f"[build] {line_text}")
             except asyncio.TimeoutError:
-                timed_out = True
                 await self._kill_process_tree(process)
 
             await process.wait()
@@ -328,10 +371,6 @@ class SandboxedShell(core.module.Module):
         uid = self.config.get("run_as_user") or self.host_user_uid
         gid = self.config.get("run_as_user") or self.host_user_gid
 
-        # --rm: if the container ever dies (e.g. OOM from a resource exhaustion attack),
-        # docker removes it automatically so we can cleanly start a fresh one.
-        # Persistence is unaffected: installed packages live in the image, and files
-        # live in the sandbox folder mount.
         cmd = [self.runtime, 'run', '-d', '--rm', '--init', '--name', self.container_name]
 
         if self.use_gvisor:
@@ -364,10 +403,7 @@ class SandboxedShell(core.module.Module):
 
         # mount dockerfile read-only if using dockerfile method
         if method == "dockerfile" and dockerfile_path:
-            expanded_path = os.path.expanduser(dockerfile_path)
-            if not os.path.isabs(expanded_path):
-                module_dir = os.path.dirname(os.path.abspath(__file__))
-                expanded_path = os.path.abspath(os.path.join(module_dir, '..', '..', expanded_path))
+            expanded_path = self._resolve_dockerfile_path(dockerfile_path)
             if os.path.isfile(expanded_path):
                 cmd.extend(['-v', f"{expanded_path}:{dockerfile_mount}:ro"])
                 self.log("sandbox_shell", f"Mounted Dockerfile read-only at {dockerfile_mount}")
@@ -383,7 +419,9 @@ class SandboxedShell(core.module.Module):
                 self.container_name = None
                 return
 
-            self.log("sandbox_shell", f"Container {self.container_name} started (UID: {uid}, Image: {img}, method: {method}).")
+            self.log("sandbox_shell",
+                     f"Container {self.container_name} started "
+                     f"(UID: {uid}, Image: {img}, method: {method}).")
         except Exception as e:
             self.log("sandbox_shell", f"Error starting container: {e}")
             self.container_name = None
@@ -424,7 +462,7 @@ class SandboxedShell(core.module.Module):
             'G': 1024**3,
             'T': 1024**4
         }
-        
+
         for suffix, mult in multipliers.items():
             if mem_str.endswith(suffix + 'B') or mem_str.endswith(suffix):
                 try:
@@ -464,12 +502,11 @@ class SandboxedShell(core.module.Module):
     async def on_ready(self):
         """Starts the persistent container when the module is ready."""
         self.runtime = None
-        self.container_name = None
         self.use_gvisor = False
         self.container_name = "openlumara_shell"
 
         # hash tracking file location
-        self.image_hash_path = core.get_data_path(os.path.join("sandboxed_shell", "docker_image_hash"))
+        self.image_hash_path = core.get_data_path(os.path.join("shell", "docker_image_hash"))
 
         if shutil.which("podman"):
             self.runtime = "podman"
@@ -485,9 +522,13 @@ class SandboxedShell(core.module.Module):
         )
         os.makedirs(self.host_workspace, exist_ok=True)
 
-        # resolve host user uid for safe file ownership
-        self.host_user_uid = os.getuid()
-        self.host_user_gid = os.getgid()
+        # resolve host user uid for safe file ownership (POSIX only)
+        if hasattr(os, "getuid"):
+            self.host_user_uid = os.getuid()
+            self.host_user_gid = os.getgid()
+        else:
+            self.host_user_uid = 1000
+            self.host_user_gid = 1000
 
         if shutil.which("runsc"):
             self.use_gvisor = True
@@ -555,17 +596,24 @@ class SandboxedShell(core.module.Module):
             if timed_out:
                 errors.append(f"Command execution timed out after {timeout_val}s")
 
+            truncated_note = None
             if truncated:
-                errors.append(f"Output truncated - limit: {output_limit} chars")
+                # -- AI GENERATED CODE (Qwen3.8-Flash-Next) :: (2026-10-01)
+                # truncation is informational, not a failure: the command
+                # ran fine, we just capped how much output came back
+                truncated_note = f"Output truncated - limit: {output_limit} chars"
 
             if exit_code == 137:
-                errors.append(f"Process forcibly killed")
+                errors.append("Process forcibly killed")
 
             results = {
                 "stdout": stdout_text,
                 "stderr": stderr_text,
                 "exit_code": exit_code
             }
+
+            if truncated_note:
+                results["truncation_note"] = truncated_note
 
             if errors:
                 success = False
@@ -594,12 +642,16 @@ class SandboxedShell(core.module.Module):
             stdout = content.get("stdout")
             stderr = content.get("stderr")
             errors = content.get("errors")
+            truncation_note = content.get("truncation_note")
 
             output = []
             if stdout:
                 output.append(stdout)
             if stderr:
                 output.append(stderr)
+
+            if truncation_note:
+                output.append(truncation_note)
 
             if errors:
                 output.append("errors:\n"+"\n".join(errors))
@@ -608,23 +660,20 @@ class SandboxedShell(core.module.Module):
         return str(result)
 
     def _get_setup(self):
-        gid = self.config.get('run_as_user') or self.host_user_gid
         method = self.config.get('method', default='dockerfile')
         lines = [
             f"Runtime: {self.runtime or 'Not available'}",
             f"Container Name: {self.container_name or 'Not running'}",
             f"method: {method}",
-            f"Internet Access: {'enabled' if self.config.get('internet_access') else 'disabled'}",
+            ("Internet Access: "
+             f"{'enabled' if self.config.get('internet_access') else 'disabled'}"),
             f"Persistent Data: {self.config.get('persistent_data', default=True)}",
             f"gVisor Enabled: {self.use_gvisor}"
         ]
         if method == "dockerfile":
             dockerfile_path = self.config.get('dockerfile_path')
             if dockerfile_path:
-                expanded = os.path.expanduser(dockerfile_path)
-                if not os.path.isabs(expanded):
-                    module_dir = os.path.dirname(os.path.abspath(__file__))
-                    expanded = os.path.abspath(os.path.join(module_dir, '..', '..', expanded))
+                expanded = self._resolve_dockerfile_path(dockerfile_path)
                 exists = "exists" if os.path.isfile(expanded) else "NOT FOUND"
                 lines.append(f"Dockerfile: {dockerfile_path} ({exists})")
             else:
@@ -662,3 +711,53 @@ class SandboxedShell(core.module.Module):
             return "Image rebuilt successfully. Container restarted with new image."
         else:
             return "Image build failed. Check logs for details."
+
+    # -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
+    # webui extension routes for the terminal sidebar panel / modal.
+    # commands run through the exact same sandboxed run() path the AI
+    # uses, so timeouts, output limits and container isolation all apply.
+
+    # fork: shell_run is already a tool for every user with this module enabled,
+    # so the terminal panel must work for those users too.
+    @webui.route("run", method="POST")
+    async def _route_run(self, body=None, query=None):
+        command = str((body or {}).get("command", "")).strip()
+        if not command:
+            return self.result("no command given", success=False)
+
+        return await self.run(command)
+
+    @webui.route("status")
+    async def _route_status(self, body=None, query=None):
+        """human-readable sandbox setup info, shown as the terminal banner"""
+        try:
+            return self._get_setup()
+        except Exception as e:
+            return f"sandbox not initialized: {core.detail_error(e)}"
+
+    # -- AI GENERATED CODE (qwen3.8-flash-next) :: (2026-10-25) harness:openlumara
+    # one-line RESULT hint for the webui tool header (port of the old JS
+    # summary callback). private by naming convention (the loader only
+    # registers @core.module.tool methods). called by
+    # turns.TurnCollector.on_result_summary once a response exists; crashes
+    # are swallowed by the caller and output is flattened/capped there.
+    def on_tool_summary(self, name, args, response):
+        match name:
+            case "shell_run":
+                # silent non-zero exits deserve a hint; the terminal view
+                # already shows (exit code N) when the output is empty
+                if not isinstance(response, dict):
+                    return ""
+                content = response.get("content")
+                if not isinstance(content, dict):
+                    return ""
+                code = content.get("exit_code")
+                # bool is an int subclass - exclude it explicitly
+                if isinstance(code, bool) or not isinstance(code, (int, float)):
+                    return ""
+                if code == 0:
+                    return ""
+                if isinstance(code, float) and code.is_integer():
+                    code = int(code)
+                return f"exit {code}"
+        return ""

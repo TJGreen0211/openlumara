@@ -24,6 +24,7 @@ SIDEBAR_TAB_ORDER = {
     ("mail", "email"): 3,
     ("memory", "memories"): 4,
     ("docs", "docs"): 5,
+    ("shell", "terminal"): 6,
 }
 SIDEBAR_TAB_LABELS = {
     ("scheduler", "check-ins"): "Check-ins",
