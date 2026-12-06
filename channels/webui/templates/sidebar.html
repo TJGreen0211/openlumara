@@ -247,6 +247,7 @@
             <section class="chat-group" :aria-label="group.label">
                 <button type="button" class="chat-group-label"
                         @click="$store.chat.toggleChatGroup(group.key)"
+                        :aria-label="`${group.label}, ${group.chats.length} ${group.chats.length === 1 ? 'chat' : 'chats'}`"
                         :aria-expanded="query || !$store.chat.isChatGroupCollapsed(group.key, query)"
                         :aria-controls="`chat-group-${group.id}`">
                     <svg class="chat-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -254,7 +255,8 @@
                          :class="{ 'collapsed': $store.chat.isChatGroupCollapsed(group.key, query) }">
                         <path d="m6 9 6 6 6-6"/>
                     </svg>
-                    <span x-text="group.label"></span>
+                    <span class="chat-group-title" x-text="group.label"></span>
+                    <span class="chat-group-count" x-text="group.chats.length" aria-hidden="true"></span>
                 </button>
                 <div class="chat-group-chats" :id="`chat-group-${group.id}`"
                      x-show="!$store.chat.isChatGroupCollapsed(group.key, query)">

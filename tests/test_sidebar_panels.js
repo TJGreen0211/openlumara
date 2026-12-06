@@ -492,6 +492,7 @@ await check('date group headers toggle their chat rows', () => {
         'class="chat-group-label"',
         '@click="$store.chat.toggleChatGroup(group.key)"',
         'chat-group-chevron',
+        'class="chat-group-count"',
         'x-show="!$store.chat.isChatGroupCollapsed(group.key, query)"',
     ]) {
         assert.ok(section.includes(token), `chat group is missing ${token}`);
