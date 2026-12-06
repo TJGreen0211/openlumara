@@ -6,6 +6,17 @@
    Earlier section for welcome and old Check-ins chats, the Check-ins welcome switch (the
    core `schedule` store), calendar reminders that can only be paused or deleted, and
    reloading when the schedule changes elsewhere (`schedule-updated`). */
+const COLLAPSED_CHECKIN_GROUPS_KEY = "collapsedCheckinGroups";
+
+function loadCollapsedCheckinGroups() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(COLLAPSED_CHECKIN_GROUPS_KEY) || "{}");
+        return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    } catch (e) {
+        return {};
+    }
+}
+
 const SCHEDULER_PANEL = {
     jobs: [],
     chats: [],
@@ -14,6 +25,8 @@ const SCHEDULER_PANEL = {
     error: "",
     editing: null,
     saving: false,
+    // fork: Earlier's date groups fold independently of the Chats sidebar
+    collapsedGroups: loadCollapsedCheckinGroups(),
     // fork: job id -> true while a request for it is in flight
     busy: {},
     form: {},
@@ -113,6 +126,21 @@ const SCHEDULER_PANEL = {
             }
         }
         return groups;
+    },
+
+    isGroupCollapsed(key) {
+        return !!this.collapsedGroups[key];
+    },
+
+    toggleGroup(key) {
+        const collapsed = !this.isGroupCollapsed(key);
+        this.collapsedGroups = { ...this.collapsedGroups, [key]: collapsed };
+        try {
+            localStorage.setItem(COLLAPSED_CHECKIN_GROUPS_KEY, JSON.stringify(this.collapsedGroups));
+        } catch (e) {
+            // a full or blocked localStorage only loses the preference, not the toggle
+        }
+        return collapsed;
     },
 
     lastError(job) {

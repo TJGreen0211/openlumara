@@ -3,6 +3,16 @@
  * a new meeting. Logic is shared through the meetingPanel store.
  */
 const MEETING_PANEL_PAGE = 50;
+const COLLAPSED_MEETING_GROUPS_KEY = "collapsedMeetingGroups";
+
+function loadCollapsedMeetingGroups() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(COLLAPSED_MEETING_GROUPS_KEY) || "{}");
+        return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    } catch (e) {
+        return {};
+    }
+}
 
 const MEETING_PANEL = {
     chats: [],
@@ -10,6 +20,8 @@ const MEETING_PANEL = {
     loadingMore: false,
     hasMore: false,
     error: "",
+    // fork: date groups fold independently of the Chats and Check-ins sidebars
+    collapsedGroups: loadCollapsedMeetingGroups(),
     _seq: 0,
 
     async refresh() {
@@ -111,6 +123,21 @@ const MEETING_PANEL = {
             }
         }
         return groups;
+    },
+
+    isGroupCollapsed(key) {
+        return !!this.collapsedGroups[key];
+    },
+
+    toggleGroup(key) {
+        const collapsed = !this.isGroupCollapsed(key);
+        this.collapsedGroups = { ...this.collapsedGroups, [key]: collapsed };
+        try {
+            localStorage.setItem(COLLAPSED_MEETING_GROUPS_KEY, JSON.stringify(this.collapsedGroups));
+        } catch (e) {
+            // a full or blocked localStorage only loses the preference, not the toggle
+        }
+        return collapsed;
     },
 
     async start() {

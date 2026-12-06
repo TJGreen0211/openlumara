@@ -117,7 +117,21 @@
             <div class="sched-earlier-title">Earlier</div>
             <template x-for="group in groups()" :key="group.id">
                 <section class="sidebar-list-group" :aria-label="group.label">
-                    <h3 class="sidebar-list-group-label" x-text="group.label"></h3>
+                    <button type="button" class="sidebar-list-group-label"
+                            @click="toggleGroup(group.key)"
+                            :aria-label="`${group.label}, ${group.chats.length} ${group.chats.length === 1 ? 'chat' : 'chats'}`"
+                            :aria-expanded="!isGroupCollapsed(group.key)"
+                            :aria-controls="`sidebar-group-${group.id}`">
+                        <svg class="sidebar-list-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                             :class="{ 'collapsed': isGroupCollapsed(group.key) }">
+                            <path d="m6 9 6 6 6-6"/>
+                        </svg>
+                        <span class="sidebar-list-group-title" x-text="group.label"></span>
+                        <span class="sidebar-list-group-count" x-text="group.chats.length" aria-hidden="true"></span>
+                    </button>
+                    <div class="sidebar-list-group-chats" :id="`sidebar-group-${group.id}`"
+                         x-show="!isGroupCollapsed(group.key)">
                     <template x-for="chat in group.chats" :key="chat.id">
                         <div class="sched-earlier-row sidebar-list-card chat-card"
                              :class="{ 'is-active': chat.id === $store.chat.selectedChat, 'renaming': renaming }"
@@ -248,6 +262,7 @@
                             </template>
                         </div>
                     </template>
+                    </div>
                 </section>
             </template>
         </div>

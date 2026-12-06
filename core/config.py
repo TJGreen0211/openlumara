@@ -580,30 +580,36 @@ def _get_module_schema_cache():
                 sections_to_refresh.add(section_key)
                 continue
 
-            # Find the file path to check checksum
-            found_file = None
-            for sub_path in package.__path__:
-                # Try module.py
-                f1 = os.path.join(sub_path, f"{name}.py")
-                if os.path.exists(f1):
-                    found_file = f1
-                    break
-                # Try module/__init__.py
-                f2 = os.path.join(sub_path, name, "__init__.py")
-                if os.path.exists(f2):
-                    found_file = f2
-                    break
-
-            if found_file:
-                if cache[section_key][name].get("checksum") != _get_file_checksum(found_file):
-                    sections_to_refresh.add(section_key)
-            else:
+            # Use the same folder-entry lookup as discovery and loading: the entry
+            # file is <name>/module.py or <name>/channel.py, not <name>.py.
+            found_file = core.modules._get_module_file_path(package, name)
+            if not found_file:
                 sections_to_refresh.add(section_key)
+                continue
+
+            if cache[section_key][name].get("checksum") == _get_file_checksum(found_file):
+                continue
+
+            # The loader skips entries with missing dependencies, so it cannot
+            # refresh their schema or checksum. Leave the cached copy alone until
+            # the dependencies are installed; the checksum check then applies.
+            deps = core.modules._extract_deps_from_file(found_file)
+            if deps and core.modules._check_missing_deps(deps):
+                continue
+
+            sections_to_refresh.add(section_key)
 
         # 2. Check for new modules
         if section_key not in sections_to_refresh:
             for name in available_names:
                 if name not in cache[section_key]:
+                    # A module whose dependencies are missing is deliberately skipped
+                    # by loader.load(), so it cannot get a schema entry. Don't treat it
+                    # as new on every read; once its deps are installed it becomes new.
+                    entry_file = core.modules._get_module_file_path(package, name)
+                    deps = core.modules._extract_deps_from_file(entry_file) if entry_file else []
+                    if deps and core.modules._check_missing_deps(deps):
+                        continue
                     sections_to_refresh.add(section_key)
                     break
 

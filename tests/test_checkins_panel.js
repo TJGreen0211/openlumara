@@ -66,7 +66,7 @@ function makeEnv(options = {}) {
     const fetched = [];
     const calls = [];
     const listeners = {};
-    const values = new Map();
+    const values = options.storage || new Map();
     const stores = {};
 
     function dataFor(url) {
@@ -160,7 +160,7 @@ function makeEnv(options = {}) {
 
     return {
         panel: context.__PANEL || stores.schedulerPanel,
-        stores, jobs, chats, fetched, calls, listeners, fire,
+        stores, jobs, chats, fetched, calls, listeners, fire, values,
     };
 }
 
@@ -287,6 +287,19 @@ test('groups() puts Earlier chats under the same date headings as Chats', async 
         ['chat-orphan', 'chat-plain', 'chat-welcome']);
 });
 
+test('date group collapse is a persisted view preference', () => {
+    const { panel, values } = makeEnv();
+    assert.equal(panel.isGroupCollapsed('today'), false);
+    assert.equal(panel.toggleGroup('today'), true);
+    assert.equal(panel.isGroupCollapsed('today'), true);
+    assert.equal(JSON.parse(values.get('collapsedCheckinGroups')).today, true);
+
+    const reloaded = makeEnv({ storage: values });
+    assert.equal(reloaded.panel.isGroupCollapsed('today'), true);
+    reloaded.panel.toggleGroup('today');
+    assert.equal(reloaded.panel.isGroupCollapsed('today'), false);
+});
+
 test('check-ins cards use the Chats card markup and item menu', () => {
     const templatePath = path.join(__dirname, '..', 'modules', 'scheduler', 'webui',
         'templates', 'sidebars', 'check-ins.html');
@@ -295,7 +308,9 @@ test('check-ins cards use the Chats card markup and item menu', () => {
 
     for (const token of [
         'sidebar-list-card', 'title-row', 'class="date"', 'item-menu-btn',
-        'unread-dot', 'Rename', 'Move to category', 'Delete', 'groups()', 'jobDate(job)'
+        'unread-dot', 'Rename', 'Move to category', 'Delete', 'groups()', 'jobDate(job)',
+        'sidebar-list-group-count', '@click="toggleGroup(group.key)"',
+        'sidebar-list-group-chevron', 'x-show="!isGroupCollapsed(group.key)"'
     ]) {
         assert.ok(template.includes(token),
             `check-ins.html should use the Chats card markup: missing ${token}`);

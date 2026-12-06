@@ -47,7 +47,7 @@ function idsOf(value) {
     return value.map(item => (typeof item === 'string' ? item : item && item.id));
 }
 
-function makeEnv({ chats: chatList = null, delays = null } = {}) {
+function makeEnv({ chats: chatList = null, delays = null, storage = null } = {}) {
     let source;
     try {
         source = fs.readFileSync(sourcePath, 'utf8');
@@ -59,7 +59,7 @@ function makeEnv({ chats: chatList = null, delays = null } = {}) {
     const fetched = [];
     const calls = [];
     const listeners = {};
-    const values = new Map();
+    const values = storage || new Map();
     const stores = {};
     const started = [];
     const opened = [];
@@ -153,7 +153,7 @@ function makeEnv({ chats: chatList = null, delays = null } = {}) {
     return {
         panel: context.__PANEL || stores.meetingPanel,
         component: context.__COMPONENT,
-        stores, chats, fetched, calls, started, opened, listeners,
+        stores, chats, fetched, calls, started, opened, listeners, values,
     };
 }
 
@@ -293,6 +293,19 @@ test('groups() builds the same date-grouped rows the Chats sidebar uses', async 
     assert.equal(JSON.stringify(idsOf(groups[1].chats)), JSON.stringify(['plain-1']));
 });
 
+test('date group collapse is a persisted view preference', () => {
+    const { panel, values } = makeEnv();
+    assert.equal(panel.isGroupCollapsed('today'), false);
+    assert.equal(panel.toggleGroup('today'), true);
+    assert.equal(panel.isGroupCollapsed('today'), true);
+    assert.equal(JSON.parse(values.get('collapsedMeetingGroups')).today, true);
+
+    const reloaded = makeEnv({ storage: values });
+    assert.equal(reloaded.panel.isGroupCollapsed('today'), true);
+    reloaded.panel.toggleGroup('today');
+    assert.equal(reloaded.panel.isGroupCollapsed('today'), false);
+});
+
 test('meeting cards use Chats markup with a date and item menu', () => {
     const templatePath = path.join(__dirname, '..', 'modules', 'meetings', 'webui',
         'templates', 'sidebars', 'meetings.html');
@@ -300,7 +313,9 @@ test('meeting cards use Chats markup with a date and item menu', () => {
 
     for (const token of [
         'sidebar-list-card', 'title-row', 'class="date"', 'item-menu-btn',
-        'Rename', 'Move to category', 'Delete', 'groups()'
+        'Rename', 'Move to category', 'Delete', 'groups()', 'sidebar-list-group-count',
+        '@click="toggleGroup(group.key)"', 'sidebar-list-group-chevron',
+        'x-show="!isGroupCollapsed(group.key)"'
     ]) {
         assert.ok(template.includes(token),
             `meetings.html should use the Chats card markup: missing ${token}`);
