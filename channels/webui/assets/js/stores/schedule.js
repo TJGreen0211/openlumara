@@ -1,7 +1,7 @@
 /*
  * the user's scheduled reminders and tasks (core/scheduler.py), for the strip on a
  * repeating job's own chat (paused, run and deleted there), and the Check-ins welcome
- * chat. The scheduler module's Jobs tab (modules/scheduler/webui/) lists and edits jobs
+ * chat. The scheduler module's Check-ins panel (modules/scheduler/webui/) lists and edits jobs
  */
 const SCHEDULE_STORE = {
     jobs: [],
@@ -12,7 +12,7 @@ const SCHEDULE_STORE = {
     busy: {},
     // the job whose delete is waiting for a second click
     confirmDelete: null,
-    // the Check-ins welcome chat (the switch in the Jobs tab)
+    // the Check-ins welcome chat (the switch in the Check-ins panel)
     welcome: { available: false, enabled: true, chat_id: null },
     welcomeSaving: false,
 
@@ -36,12 +36,15 @@ const SCHEDULE_STORE = {
         if (data.welcome) this.welcome = data.welcome;
     },
 
+    // returns whether the switch changed; the caller puts the checkbox back if not
     async setWelcome(enabled) {
-        if (this.welcomeSaving) return;
-        this.welcomeSaving = true;
-        this.error = null;
+        if (this.welcomeSaving) return false;
         const chat = Alpine.store('chat');
         const removing = !enabled && this.welcome.chat_id;
+        // fork: turning it off deletes the chat, so ask first like any chat delete
+        if (removing && !window.confirm('Turn off the welcome chat? This deletes it.')) return false;
+        this.welcomeSaving = true;
+        this.error = null;
         const wasOpen = removing && chat.selectedChat === this.welcome.chat_id;
         try {
             this._apply(await this._send('POST', '/api/schedule/welcome', { enabled }));
@@ -49,10 +52,26 @@ const SCHEDULE_STORE = {
             // the backend moved off the deleted chat: follow it
             if (wasOpen) await chat.reloadCurrent();
             await chat.reloadChats();
+            // the Check-ins panel lists the welcome chat under Earlier
+            window.dispatchEvent(new CustomEvent('schedule-updated'));
+            return true;
         } catch (e) {
             this.error = e.message;
+            return false;
         } finally {
             this.welcomeSaving = false;
+        }
+    },
+
+    // fork: deleting the welcome chat dismisses it for good. the server only records
+    // that on the next welcome request: make it now, so the switch turns off and its
+    // "open" link doesn't open a chat that's gone
+    async chatDeleted(chatId) {
+        if (!chatId || chatId !== this.welcome.chat_id) return;
+        try {
+            this._apply(await this._send('POST', '/api/schedule/welcome', {}));
+        } catch (e) {
+            this.welcome = { ...this.welcome, chat_id: null };
         }
     },
 

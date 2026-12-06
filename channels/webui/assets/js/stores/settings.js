@@ -249,6 +249,9 @@ SETTINGS_STORE = {
 
             // re-fetch system prompt
             this.systemPrompt = await simpleApiFetch("/api/chat/prompt");
+            // the chat UI reads the instance's voice setup from system data: refresh it so
+            // a changed speech server or diarization switch applies without a page reload
+            Alpine.store('system')?.loadData?.()?.catch?.(() => {});
             return true;
         } catch (err) {
             // simpleApiPost throws the server's message as a plain string

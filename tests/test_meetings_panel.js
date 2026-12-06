@@ -1,6 +1,7 @@
 // standalone: node tests/test_meetings_panel.js
 // planned Meetings sidebar panel: modules/meetings/webui/assets/js/meeting-panel.js
-// lists meeting-room chats, opens them, and starts a meeting from the panel.
+// lists every chat in the Meetings category (older meetings have no meeting_room
+// flag), pages past 50, opens them, and starts a meeting from the panel.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -46,7 +47,7 @@ function idsOf(value) {
     return value.map(item => (typeof item === 'string' ? item : item && item.id));
 }
 
-function makeEnv() {
+function makeEnv({ chats: chatList = null, delays = null } = {}) {
     let source;
     try {
         source = fs.readFileSync(sourcePath, 'utf8');
@@ -54,7 +55,7 @@ function makeEnv() {
         throw new Error(`cannot load ${path.relative(process.cwd(), sourcePath)}: ${e.message}`);
     }
 
-    const chats = makeChats();
+    const chats = chatList || makeChats();
     const fetched = [];
     const calls = [];
     const listeners = {};
@@ -69,7 +70,9 @@ function makeEnv() {
         const visible = params.get('category') === 'Meetings'
             ? chats.filter(chat => chat.category === 'Meetings')
             : chats;
-        return { messages: visible, has_more: false };
+        const offset = Number(params.get('offset') || 0);
+        const limit = Number(params.get('limit') || 50);
+        return { messages: visible.slice(offset, offset + limit), has_more: offset + limit < visible.length };
     }
 
     const context = {
@@ -100,7 +103,10 @@ function makeEnv() {
         simpleApiFetch: async (url) => {
             fetched.push(url);
             calls.push({ at: calls.length, kind: 'fetch', url });
-            return dataFor(url);
+            const data = dataFor(url);  // the data as it was when the request was made
+            const wait = delays && delays.shift();
+            if (wait) { await new Promise(resolve => setTimeout(resolve, wait)); }
+            return data;
         },
         fetch: async (url) => {
             fetched.push(url);
@@ -163,7 +169,7 @@ test('defines MEETING_PANEL and registers meetingPanel on alpine:init', () => {
         'alpine:init should register MEETING_PANEL as meetingPanel');
 });
 
-test('load() fetches Meetings chats and keeps only meeting rooms', async () => {
+test('load() lists every chat in the Meetings category', async () => {
     const { panel, fetched } = makeEnv();
     await panel.load();
 
@@ -171,8 +177,65 @@ test('load() fetches Meetings chats and keeps only meeting rooms', async () => {
         `load() should fetch /api/chats with offset=0, limit=50 and category=Meetings; got ${JSON.stringify(fetched)}`);
     const ids = idsOf(listFrom(panel));
     assert.ok(ids, 'load() should expose a list of meeting chats');
-    assert.deepEqual(ids.sort(), ['meeting-1', 'meeting-2'],
-        'load() should keep only chats whose metadata.meeting_room is set');
+    // meetings recorded before the meeting_room flag existed have no metadata, but
+    // the category only holds meetings: filtering on the flag hid them
+    assert.deepEqual(ids.sort(), ['meeting-1', 'meeting-2', 'plain-1'],
+        'load() should list Meetings chats with or without metadata.meeting_room');
+});
+
+function manyMeetings(n) {
+    return Array.from({ length: n }, (_, i) => ({
+        id: `m-${i}`, category: 'Meetings', title: `Meeting ${i}`, metadata: {},
+        updated: new Date().toISOString(),
+    }));
+}
+
+test('the list pages past 50 meetings without duplicates', async () => {
+    const chats = manyMeetings(120);
+    const { panel, fetched } = makeEnv({ chats });
+    await panel.load();
+    assert.equal(panel.chats.length, 50);
+    assert.equal(panel.hasMore, true);
+
+    await panel.loadMore();
+    assert.ok(fetched.some(url => paramsOf(url).get('offset') === '50'),
+        `loadMore() should ask for the next page; got ${JSON.stringify(fetched)}`);
+    assert.equal(panel.chats.length, 100);
+
+    // a meeting deleted elsewhere shifts the pages up: the overlap is listed once
+    chats.splice(0, 1);
+    await panel.loadMore();
+    const ids = panel.chats.map(chat => chat.id);
+    assert.equal(new Set(ids).size, ids.length, 'no meeting may be listed twice');
+    assert.equal(ids.length, 119);
+    assert.equal(panel.hasMore, false);
+    await panel.loadMore();
+    assert.equal(fetched.length, 3, 'no request once every page is in');
+});
+
+test('a load during another load is not dropped; the latest wins', async () => {
+    // the first (slow) request still has the old list; the second sees a new meeting
+    const chats = makeChats();
+    const { panel } = makeEnv({ chats, delays: [40, 5] });
+    const first = panel.load();
+    chats.unshift({ id: 'meeting-new', category: 'Meetings', title: 'Just started', metadata: { meeting_room: true } });
+    const second = panel.load();
+    await Promise.all([first, second]);
+    assert.ok(panel.chats.some(chat => chat.id === 'meeting-new'),
+        'the refresh after starting a meeting must show the new meeting');
+    assert.equal(panel.loading, false);
+});
+
+test('delete and rename wait for the change, then reload the list', async () => {
+    const order = [];
+    const { panel, stores, fetched } = makeEnv();
+    stores.chat.deleteChat = async (id) => { await null; order.push(`delete ${id}`); };
+    stores.chat.renameChat = async (id, title) => { await null; order.push(`rename ${id} ${title}`); };
+    const before = fetched.length;
+    await panel.remove({ id: 'meeting-1' });
+    await panel.rename({ id: 'meeting-2' }, 'Retro');
+    assert.deepEqual(order, ['delete meeting-1', 'rename meeting-2 Retro']);
+    assert.equal(fetched.length - before, 2, 'each action reloads the panel after it finishes');
 });
 
 test('open(chat) loads the selected chat by id', async () => {
@@ -226,6 +289,8 @@ test('groups() builds the same date-grouped rows the Chats sidebar uses', async 
     assert.equal(groups[0].label, 'TODAY');
     assert.equal(JSON.stringify(idsOf(groups[0].chats)),
         JSON.stringify(['meeting-1', 'meeting-2']));
+    // plain-1 has no date, so it gets its own group after TODAY
+    assert.equal(JSON.stringify(idsOf(groups[1].chats)), JSON.stringify(['plain-1']));
 });
 
 test('meeting cards use Chats markup with a date and item menu', () => {

@@ -41,9 +41,8 @@ function makeEnv({ dataGate = null } = {}) {
                 if (dataGate) { await dataGate; }
                 return {
                     voice_enabled: true, voice_output: 'button', voice_auto_stop: 3,
-                    tts_server_url: 'http://tts.test', voice_preview_style: 'strip',
-                    stt_whisper_server_url: 'http://speech.test/v1/audio/transcriptions',
-                    stt_diarize_meetings: true,
+                    tts_available: true, voice_preview_style: 'strip',
+                    stt_available: true, stt_diarize_meetings: true,
                 };
             }
             if (url === '/api/system/version') { return { version: 'v1' }; }
@@ -71,7 +70,7 @@ function makeEnv({ dataGate = null } = {}) {
     stores.settings = { settings: {} };
 
     const count = url => fetched.filter(item => item === url).length;
-    return { fetched, count, stores, system: stores.system, update: stores.update,
+    return { fetched, count, stores, context, system: stores.system, update: stores.update,
         ready: () => context.handleWebSocketMessage({ type: 'ready' }) };
 }
 
@@ -88,13 +87,12 @@ async function check(name, fn) {
         assert.equal(env.count('/api/system/data'), 1);
         assert.equal(env.stores.settings.settings.api.voice_enabled, true,
             'chat UI flags must be available before Settings opens');
-        assert.equal(
-            env.stores.settings.settings.channels.settings.webui.stt_whisper_server_url,
-            'http://speech.test/v1/audio/transcriptions',
-            'meetings need the STT URL before Settings opens');
-        assert.equal(
-            env.stores.settings.settings.modules.settings.meetings.stt_diarize_meetings, true,
-            'meeting diarization flag must be available before Settings opens');
+        // the instance's voice setup stays in system data: a regular user's settings
+        // load has no channels/modules, so seeding it there was lost when Settings opened
+        assert.equal(env.stores.settings.settings.channels, undefined);
+        assert.equal(env.stores.settings.settings.modules, undefined);
+        assert.equal(env.system.data.stt_available, true);
+        assert.equal(env.system.data.stt_diarize_meetings, true);
     });
 
     await check('the first ready does not refetch startup data; a reconnect does', async () => {
@@ -135,5 +133,64 @@ async function check(name, fn) {
         await env.ready();
         assert.equal(env.count('/api/system/data'), 2);
         assert.equal(env.count('/api/system/version'), 2);
+    });
+
+    await check('a failed version check does not hold off the next one', async () => {
+        const env = makeEnv();
+        const fetchVersion = env.context.simpleApiFetch;
+        env.context.simpleApiFetch = async (url) => {
+            if (url === '/api/system/version') { env.fetched.push(url); throw new Error('restarting'); }
+            return fetchVersion(url);
+        };
+        await env.update.check();
+        env.context.simpleApiFetch = fetchVersion;
+        await env.update.check(); // the reconnect's `ready`, a moment later
+        assert.equal(env.count('/api/system/version'), 2);
+        assert.equal(env.update.serverVersion, 'v1');
+    });
+
+    await check('page load runs each store init() once', async () => {
+        // the real init.js, with a stand-in Alpine that runs a store's init() when it is
+        // registered, as Alpine.store() does
+        const initSource = fs.readFileSync(path.join(__dirname, '..', 'channels', 'webui',
+            'assets', 'js', 'init.js'), 'utf8');
+        const runs = {};
+        const store = (name, extra = {}) => ({
+            ...extra,
+            init() { runs[name] = (runs[name] || 0) + 1; return Promise.resolve(); },
+        });
+        const names = ['SYSTEM', 'UI', 'SETTINGS', 'RUNS', 'THEME', 'AUDIO', 'UPLOAD', 'VOICE',
+            'SPEECH', 'ARTIFACT', 'MAIL', 'SCHEDULE', 'COMMANDS', 'UPDATE', 'NOTIFY', 'USERS'];
+        const listeners = {};
+        const registered = {};
+        const context = {
+            console: { log() {}, warn() {}, error() {} },
+            Promise, setTimeout, Object, Array,
+            marked: { setOptions() {} }, hljs: { configure() {} },
+            document: { addEventListener(type, fn) { listeners[type] = fn; } },
+            window: { addEventListener() {}, innerWidth: 1280 },
+            navigator: {},
+            requestAnimationFrame() {},
+            connectWebSocket: async () => {}, reportDetectedTimezone: async () => {},
+            registerPlainCopy() {}, autoScroll() {}, copyCode() {}, registerKeyboardShortcuts: async () => {},
+            CHAT_STORE: { ...store('CHAT'), activateReactivity() {}, load: async () => {} },
+            Alpine: {
+                store(name, value) {
+                    if (value === undefined) { return registered[name]; }
+                    registered[name] = value;
+                    if (Object.prototype.hasOwnProperty.call(value, 'init')) { value.init(); }
+                    return value;
+                },
+                directive() {},
+            },
+        };
+        for (const name of names) { context[`${name}_STORE`] = store(name); }
+        context.SYSTEM_STORE.loadData = async () => {};
+        context.UI_STORE.loadGreetingName = async () => {};
+        vm.runInNewContext(initSource, context);
+        await listeners['alpine:init']();
+        for (const name of ['UI', 'ARTIFACT', 'SCHEDULE', 'UPDATE', 'NOTIFY', 'USERS']) {
+            assert.equal(runs[name], 1, `${name}_STORE.init() ran ${runs[name]} times`);
+        }
     });
 })().catch(err => { console.error(err); process.exitCode = 1; });

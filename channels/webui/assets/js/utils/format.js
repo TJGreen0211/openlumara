@@ -81,7 +81,8 @@ function chatListGroup(updated) {
     const weekStart = new Date(today);
     weekStart.setDate(today.getDate() - ((today.getDay() + 6) % 7));
     if (day >= weekStart) {
-        return { key: `day-${daysAgo}`, label: date.toLocaleDateString([], { weekday: 'long' }) };
+        // keyed by the date, not days ago: a collapsed Wednesday stays Wednesday tomorrow
+        return { key: `day-${_localDayKey(day)}`, label: date.toLocaleDateString([], { weekday: 'long' }) };
     }
     const lastWeekStart = new Date(weekStart);
     lastWeekStart.setDate(weekStart.getDate() - 7);

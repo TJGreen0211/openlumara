@@ -280,7 +280,7 @@ alert, so their phone or Outlook reminds them."""
         self._caldav_send = None
 
         # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
-        # survive restarts and show up in the Jobs tab. events from before that
+        # survive restarts and show up in the Check-ins panel. events from before that
         # get one now, across all owners
         self.manager.scheduler.register(REMINDER_HANDLER, self._reminder_due)
         for owner in self._list_owners():
@@ -292,7 +292,7 @@ alert, so their phone or Outlook reminds them."""
                 job_id = event.get("reminder_job")
                 if job_id:
                     if self.manager.scheduler.get(owner, job_id) is None:
-                        # the user deleted the reminder in the Jobs tab: keep it off
+                        # the user deleted the reminder in the Check-ins panel: keep it off
                         event["notify"] = False
                         event.pop("reminder_job", None)
                         changed = True

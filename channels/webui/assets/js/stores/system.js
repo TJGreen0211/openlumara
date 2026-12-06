@@ -35,8 +35,11 @@ SYSTEM_STORE = {
         this.data = data.value;
 
         // Until Settings is opened, the full settings store is empty. Seed just
-        // the values the chat UI reads (mic button, voice preview, speech mode)
+        // the user's own voice values the chat UI reads (mic button, speech mode)
         // so they work without loading the settings schema and TTS voice list.
+        // The instance's voice setup (tts_available, stt_available,
+        // voice_preview_style, stt_diarize_meetings) is read from this.data: a
+        // regular user's settings have no channels/modules, so it can't live there.
         const settings = Alpine.store('settings');
         if (settings && !(settings.settings?.api && 'voice_enabled' in settings.settings.api)) {
             settings.settings = {
@@ -45,14 +48,6 @@ SYSTEM_STORE = {
                     voice_output: this.data.voice_output,
                     voice_auto_stop: this.data.voice_auto_stop,
                 },
-                channels: { settings: { webui: {
-                    tts_server_url: this.data.tts_server_url,
-                    voice_preview_style: this.data.voice_preview_style,
-                    stt_whisper_server_url: this.data.stt_whisper_server_url,
-                } } },
-                modules: { settings: { meetings: {
-                    stt_diarize_meetings: this.data.stt_diarize_meetings,
-                } } },
             };
         }
         this.loaded = true;

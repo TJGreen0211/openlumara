@@ -217,14 +217,12 @@ const VOICE_STORE = {
         return /iPhone|iPod/i.test(navigator.userAgent);
     },
 
-    // the webui channel settings are global (not per-user); the default is
-    // "strip", which also covers a settings store that hasn't loaded yet
+    // the webui channel settings are global (not per-user), so they come from system
+    // data; the default is "strip", which also covers data that hasn't loaded yet
     _previewStyle() {
         try {
-            const settings = Alpine.store("settings");
-            const webui = settings && settings.settings && settings.settings.channels
-                && settings.settings.channels.settings && settings.settings.channels.settings.webui;
-            return (webui && webui.voice_preview_style) || "strip";
+            const system = Alpine.store("system");
+            return (system && system.data && system.data.voice_preview_style) || "strip";
         } catch (err) {
             return "strip";
         }

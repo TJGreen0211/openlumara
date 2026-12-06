@@ -52,7 +52,10 @@ def _setting_section(config_dict, path, create=False):
     for name in path:
         if not isinstance(section, dict):
             return None
-        section = section.setdefault(name, {}) if create else section.get(name)
+        if create and section.get(name) is None:
+            # an empty YAML section (`meetings:`) loads as None
+            section[name] = {}
+        section = section.get(name)
         if not isinstance(section, dict):
             return None
     return section
@@ -66,10 +69,14 @@ def move_setting_keys(config_dict):
         old = _setting_section(config_dict, old_path)
         if not isinstance(old, dict) or old_key not in old:
             continue
-        value = old.pop(old_key)
         new = _setting_section(config_dict, new_path, create=True)
+        if new is None:
+            # nowhere to put it (a section that isn't a mapping): keep the old key, so
+            # the value isn't lost; the schema sync reports the broken section
+            continue
+        value = old.pop(old_key)
         # a value already set at the new location wins; it is the more recent edit
-        if new is not None and new_key not in new:
+        if new_key not in new:
             new[new_key] = value
 
 

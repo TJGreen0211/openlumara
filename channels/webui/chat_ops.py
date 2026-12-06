@@ -3,27 +3,13 @@ functions/operations that affect chats
 
 Copied from upstream channels/webui/chat_ops.py at c1f5a135; this fork's
 reserved-category check is marked "fork:".
+
+fork: upstream's op_chat_switch, op_chat_delete and op_chat_rename are left out.
+they act on the global context and tell every user's clients; the routes here
+work on the requesting user's context instead (routes/chats.py).
 """
 
 import core
-
-
-async def op_chat_switch(channel, chat_id):
-    """loads a chat, cancels any stream, notifies all clients"""
-    ws_mgr = channel.websocket_manager
-    if ws_mgr.active_stream_task and not ws_mgr.active_stream_task.done():
-        ws_mgr.active_stream_task.cancel()
-
-    try:
-        success = await channel.context.chat.load(chat_id)
-    except Exception:
-        return False
-
-    if success:
-        ws_mgr.active_chat_id = chat_id
-        await ws_mgr.broadcast({"type": "chat_switched", "id": chat_id})
-
-    return True
 
 
 async def op_chat_new(uctx, ws_mgr, username, category="general", title=None, tags=None):
@@ -42,15 +28,6 @@ async def op_chat_new(uctx, ws_mgr, username, category="general", title=None, ta
         await ws_mgr.broadcast({"type": "chat_switched", "id": new_id}, username=username)
 
     return new_id
-
-
-async def op_chat_delete(channel, chat_id):
-    """deletes a chat and points all clients at whatever is loaded now"""
-    await channel.context.chat.delete(chat_id)
-    await channel.websocket_manager.broadcast({
-        "type": "chat_switched",
-        "id": channel.context.chat.get("id"),
-    })
 
 
 def validate_category_format(name):
@@ -78,30 +55,6 @@ def validate_category_name(name, chat_store):
         return f"'{name}' already exists", None
 
     return None, name
-
-
-async def op_chat_rename(channel, title, chat_id=None):
-    """renames a chat (current chat when no id given), saves, notifies"""
-    chat_store = channel.context.chat
-
-    if chat_id:
-        index = chat_store._find_index(chat_id)
-        if index is None:
-            return False
-        await chat_store.set("title", title, index=index)
-        tags = chat_store.data[index].get("tags") or []
-    else:
-        await chat_store.set("title", title)
-        tags = chat_store.get("tags") or []
-
-    chat_store.data.save()
-
-    await channel.websocket_manager.broadcast({
-        "type": "chat_metadata_updated",
-        "title": title,
-        "tags": tags,
-    })
-    return True
 
 
 def category_allowed(category, metadata=None):

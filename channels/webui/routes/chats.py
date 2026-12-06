@@ -93,7 +93,10 @@ async def _get_prompt(uctx):
 async def _set_category(uctx, chat_id, data):
     """fork: shared by /api/chat/category/* and the upstream set-category alias."""
     try:
-        category = str(data.get("category") or "").strip() or "general"
+        # an empty name is refused, as upstream does, rather than meaning General
+        category = str(data.get("category") or "").strip()
+        if not category:
+            return utils.api_result("Category cannot be empty", success=False)
         index = uctx.chat._find_index(chat_id)
         if index is None:
             return utils.api_result("Chat not found", success=False)
@@ -417,10 +420,9 @@ def register(app, channel):
         """Best name to use in the new-chat greeting, from the user's memories"""
         return await _memory_call(request, "_panel_greeting_name")
 
-    @app.get("/api/input_history")
-    async def input_history_get():
-        """Returns the saved input history, oldest first."""
-        return utils.api_result(list(channel.input_history), True)
+    # fork: upstream's /api/input_history routes are left out. upstream keeps one
+    # global list, which would share each user's typed messages with every user, and
+    # this WebUI doesn't call them. a per-user version would use user_storage().
 
     @app.get("/api/chat/seen/{chat_id}")
     async def chat_seen_get(chat_id: str, request: fastapi.Request):
@@ -459,7 +461,8 @@ def register(app, channel):
         uctx, username = await _get_uctx(channel, request)
         data = await request.json()
         name = str(data.get("name") or "").strip()
-        if _reserved_name(name):
+        # fork: no other capitalisation of General, Check-ins or Meetings either
+        if _reserved_name(name) or (name and not chat_ops.category_allowed(name)):
             return utils.api_result(f"'{name}' is a built-in category", success=False)
 
         error, name = chat_ops.validate_category_name(name, uctx.chat)
@@ -558,25 +561,6 @@ def register(app, channel):
         """Changes the category of a chat by its ID."""
         uctx, _ = await _get_uctx(channel, request)
         return await _set_category(uctx, chat_id, await request.json())
-
-    @app.post("/api/input_history")
-    async def input_history_add(request: fastapi.Request):
-        """Appends to the input history, deduping against its last entry."""
-        data = await request.json()
-        message = str(data.get("message") or "").strip()
-        if not message:
-            return utils.api_result(success=True)
-
-        history = channel.input_history
-        history.load()
-        if history and history[-1] == message:
-            return utils.api_result(list(history), True)
-
-        history.append(message)
-        while len(history) > 100:
-            history.pop(0)
-        history.save()
-        return utils.api_result(list(history), True)
 
     @app.post("/api/chat/seen/{chat_id}")
     async def chat_seen(chat_id: str, request: fastapi.Request):

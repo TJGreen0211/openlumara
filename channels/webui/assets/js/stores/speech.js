@@ -109,8 +109,9 @@ const SPEECH_STORE = {
     /* --------------------------- settings ----------------------------- */
     mode() {
         const s = Alpine.store("settings").settings || {};
-        const webui = s.channels && s.channels.settings && s.channels.settings.webui;
-        if (!webui || !String(webui.tts_server_url || "").trim()) {
+        // the instance's TTS server (admin-set): from system data, never the user's settings
+        const system = Alpine.store("system");
+        if (!(system && system.data && system.data.tts_available)) {
             return "off";
         }
         return (s.api && s.api.voice_output) || "button";

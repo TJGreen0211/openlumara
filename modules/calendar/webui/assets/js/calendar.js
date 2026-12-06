@@ -2,7 +2,6 @@
    calendar sidebar panel + event modal logic. Talks to /api/ext/calendar/. */
 const CALENDAR_PANEL = {
     events: [],
-    channels: [],
     loading: false,
     loaded: false,
     error: "",
@@ -15,8 +14,9 @@ const CALENDAR_PANEL = {
         if (force || !this.loaded) {
             await this.load();
         }
-        // fork: no "notify via" channels (a WebUI user's reminders come to the WebUI); the
-        // connected calendar instead, shown at the top of the tab
+        // fork: no "notify via" channels (a WebUI user's reminders come to the WebUI), so
+        // upstream's loadChannels() and its /channels route are left out; the connected
+        // calendar instead, shown at the top of the tab
         await Alpine.store("calendar")?.load?.();
     },
 
@@ -31,14 +31,6 @@ const CALENDAR_PANEL = {
             this.error = this.errorText(e);
         } finally {
             this.loading = false;
-        }
-    },
-
-    async loadChannels() {
-        try {
-            this.channels = await simpleApiFetch("/api/ext/calendar/channels") || [];
-        } catch (e) {
-            this.channels = [];
         }
     },
 

@@ -16,7 +16,7 @@ import core
 
 # module tabs that replace the fork's old built-in chat panels come first, then the
 # other known module panels; anything else sorts after them by module and file name.
-# (calendar/agenda, mail/email, memory/memories and docs/docs are single-panel modules.)
+# (calendar/calendar, mail/email, memory/memories and docs/docs are single-panel modules.)
 SIDEBAR_TAB_ORDER = {
     ("scheduler", "check-ins"): 0,
     ("meetings", "meetings"): 1,
@@ -165,18 +165,29 @@ class UiExtensionsMixin:
                 found.append(template_name)
             return found
 
-        @functools.lru_cache(maxsize=1)
+        # fork: the file discovery below is cached, but each module's settings are
+        # read on every render (_with_config): a cached snapshot kept showing the
+        # values from the first page load after a module's settings were saved
+        def _with_config(entries):
+            out = []
+            for entry in entries:
+                module = self.manager.modules.get(entry["module"])
+                out.append({**entry, "config": self._ext_module_config(module) if module else {}})
+            return out
+
         def extension_modals():
             """auto-discovers modal templates: every .html file directly in
             <module>/webui/templates/modals/ is included by the core modal area."""
+            return _with_config(_discover_modals())
+
+        @functools.lru_cache(maxsize=1)
+        def _discover_modals():
             found = []
             for module_name in sorted(dirs):
                 modal_root = os.path.join(dirs[module_name], "modals")
                 if not os.path.isdir(modal_root):
                     continue
-                    
-                module = self.manager.modules.get(module_name)
-                module_config = self._ext_module_config(module) if module else {}
+
                 for filename in sorted(os.listdir(modal_root)):
                     filepath = os.path.join(modal_root, filename)
                     
@@ -193,10 +204,9 @@ class UiExtensionsMixin:
                         self.log("webui", f"skipping UI modal '{template_name}': {core.detail_error(e)}")
                         continue
                         
-                    found.append({"template": template_name, "config": module_config})
+                    found.append({"module": module_name, "template": template_name})
             return found
 
-        @functools.lru_cache(maxsize=1)
         def extension_sidebars():
             """
             auto-discovers sidebar tab panels: every .html file directly in
@@ -206,14 +216,16 @@ class UiExtensionsMixin:
 
 			templates can access module config using var `module_config`
             """
+            return _with_config(_discover_sidebars())
+
+        @functools.lru_cache(maxsize=1)
+        def _discover_sidebars():
             found = []
             for module_name in sorted(dirs):
                 sidebar_root = os.path.join(dirs[module_name], "sidebars")
                 if not os.path.isdir(sidebar_root):
                     continue
-                    
-                module = self.manager.modules.get(module_name)
-                module_config = self._ext_module_config(module) if module else {}
+
                 for filename in sorted(os.listdir(sidebar_root)):
                     filepath = os.path.join(sidebar_root, filename)
                     
@@ -247,7 +259,6 @@ class UiExtensionsMixin:
                         "label": label,
                         "template": template_name,
                         "icon": icon,
-                        "config": module_config,
                     })
             found.sort(key=lambda tab: (
                 SIDEBAR_TAB_ORDER.get((tab["module"], tab["name"]), len(SIDEBAR_TAB_ORDER)),

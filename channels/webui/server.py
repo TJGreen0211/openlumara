@@ -117,7 +117,11 @@ async def create_fastapi(channel):
         response = await call_next(request)
         path = request.url.path
         if path.startswith("/assets/") or path.startswith("/ext-assets/"):
-            if request.query_params.get("v"):
+            if response.status_code not in (200, 304):
+                # fork: a missing file (eg. a module turned off) must not be kept for a
+                # year under a url that works again once it's back on
+                response.headers["Cache-Control"] = "no-store"
+            elif request.query_params.get("v"):
                 # both core and module assets are linked as ?v=<content hash>,
                 # so a versioned url never changes content: keep it instead of
                 # re-checking ~70 files on every page load

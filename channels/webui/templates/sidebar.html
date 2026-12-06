@@ -141,7 +141,10 @@
                     :class="{ 'open': menuOpen }" aria-haspopup="true" :aria-expanded="menuOpen"
                     title="Choose a category" @click="toggleMenu()">
                 <span class="panel-title-icon" x-show="$store.chat.selectedCategory === 'general'">{% include 'svg/home.svg' %}</span>
-                <span class="panel-title-icon" x-show="$store.chat.selectedCategory !== 'general'">{% include 'svg/folder.svg' %}</span>
+                {# fork: Check-ins and Meetings are listed here while their module is off #}
+                <span class="panel-title-icon" x-show="$store.chat.selectedCategory === {{ checkins_category | tojson | forceescape }}">{% include 'svg/checkins.svg' %}</span>
+                <span class="panel-title-icon" x-show="$store.chat.selectedCategory === {{ meetings_category | tojson | forceescape }}">{% include 'svg/meetings.svg' %}</span>
+                <span class="panel-title-icon" x-show="$store.chat.selectedCategory !== 'general' && $store.chat.selectedCategory !== {{ checkins_category | tojson | forceescape }} && $store.chat.selectedCategory !== {{ meetings_category | tojson | forceescape }}">{% include 'svg/folder.svg' %}</span>
                 <span class="panel-title-text" x-text="$store.chat.categoryLabel($store.chat.selectedCategory)"></span>
                 <!-- a scheduled result waits in another category -->
                 <span class="unread-dot" x-cloak title="New results in another category"
@@ -175,7 +178,13 @@
                     <template x-if="category === 'general'">
                         {% include 'svg/home.svg' %}
                     </template>
-                    <template x-if="category !== 'general'">
+                    <template x-if="category === {{ checkins_category | tojson | forceescape }}">
+                        {% include 'svg/checkins.svg' %}
+                    </template>
+                    <template x-if="category === {{ meetings_category | tojson | forceescape }}">
+                        {% include 'svg/meetings.svg' %}
+                    </template>
+                    <template x-if="category !== 'general' && category !== {{ checkins_category | tojson | forceescape }} && category !== {{ meetings_category | tojson | forceescape }}">
                         {% include 'svg/folder.svg' %}
                     </template>
                     <span class="option-name" x-text="$store.chat.categoryLabel(category)"></span>
@@ -258,8 +267,9 @@
                     <span class="chat-group-title" x-text="group.label"></span>
                     <span class="chat-group-count" x-text="group.chats.length" aria-hidden="true"></span>
                 </button>
+                {# fork: a collapsed section keeps the open chat and unread results in view #}
                 <div class="chat-group-chats" :id="`chat-group-${group.id}`"
-                     x-show="!$store.chat.isChatGroupCollapsed(group.key, query)">
+                     x-show="$store.chat.groupShowsChats(group, query)">
                 <template x-for="chat in group.chats" :key="chat.id">
                     <!-- give selected chats a nice border via the CSS class -->
                     <div
@@ -323,6 +333,7 @@
                         @click.outside="menuOpen = false"
                         @keydown.escape.window="if (menuOpen) closeMenu()"
                         :id="`chat-${chat.id}`"
+                        x-show="$store.chat.chatShownInGroup(group, chat, query)"
                         class="item"
                         :class="{
                             'active': chat.id === $store.chat.selectedChat,

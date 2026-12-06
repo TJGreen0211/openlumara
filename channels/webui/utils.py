@@ -79,9 +79,12 @@ def trusted_client_ip(conn):
     if peer in ("127.0.0.1", "::1"):
         forwarded = conn.headers.get("x-forwarded-for")
         if forwarded:
-            first = forwarded.split(",")[0].strip()
-            if first:
-                return first
+            # fork: the last entry, which the local proxy added. upstream takes the first,
+            # but that is whatever the client sent (proxies append), so a client could
+            # name a new address on every try and never hit the login rate limit
+            last = forwarded.split(",")[-1].strip()
+            if last:
+                return last
     return peer
 
 

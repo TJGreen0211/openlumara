@@ -192,11 +192,11 @@
     <template x-if="!$store.voice.recording">
         <span class="voice-live-text" x-text="$store.voice.preview || 'transcribing…'"></span>
     </template>
-    <template x-if="$store.voice.recording && $store.settings.settings?.channels?.settings?.webui?.voice_preview_style !== 'off'">
+    <template x-if="$store.voice.recording && $store.voice._previewStyle() !== 'off'">
         <span class="voice-live-text"
             x-text="$store.voice.preview || 'listening…'"></span>
     </template>
-    <template x-if="$store.voice.recording && $store.settings.settings?.channels?.settings?.webui?.voice_preview_style === 'off'">
+    <template x-if="$store.voice.recording && $store.voice._previewStyle() === 'off'">
         <span>Listening&hellip; <span class="voice-live-timer" x-text="$store.voice.elapsedLabel()"></span></span>
     </template>
     <template x-if="$store.voice.recording && $store.voice.error">

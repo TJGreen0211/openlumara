@@ -66,7 +66,10 @@ const BUILT_IN_CATEGORIES = {
 };
 
 // the sidebar panels that each show one built-in category; every other category is
-// shown in the Chats panel, picked from its category menu
+// shown in the Chats panel, picked from its category menu. a panel only counts while
+// its module's tab is rendered (_panelShown): with the scheduler or meetings module
+// (or its WebUI extension) off, its category is listed in the Chats panel instead, so
+// scheduled results and old meetings stay reachable
 const SIDEBAR_PANEL_CATEGORIES = {
     checkins: 'Check-ins',
     meetings: 'Meetings',
@@ -124,23 +127,33 @@ CHAT_STORE = {
     _moveToastTimer: null,
 
     get selectedCategory() { return this._selectedCategory; },
-    set selectedCategory(value) {
+    set selectedCategory(value) { this._setCategory(value); },
+
+    _setCategory(value, { followTab = true } = {}) {
         this._selectedCategory = value;
         if (!this.isPanelCategory(value)) { this.chatsCategory = value; }
-        // the sidebar's tab follows (ui.followChatPanel)
-        Alpine.store('ui')?.followChatPanel?.(this.panel);
+        // the sidebar's tab follows (ui.followChatPanel), except on page load while
+        // the user's saved tab is a module panel such as Calendar
+        if (followTab) { Alpine.store('ui')?.followChatPanel?.(this.panel); }
     },
 
     // which sidebar panel lists the selected category: 'chats', 'checkins' or 'meetings'
     get panel() {
         for (const [panel, category] of Object.entries(SIDEBAR_PANEL_CATEGORIES)) {
-            if (this.selectedCategory === category) { return panel; }
+            if (this.selectedCategory === category && this._panelShown(panel)) { return panel; }
         }
         return 'chats';
     },
 
+    // whether a reserved category's panel exists: its module tab is rendered
+    _panelShown(panel) {
+        const ui = Alpine.store('ui');
+        return typeof ui?.hasChatPanel !== 'function' || ui.hasChatPanel(panel);
+    },
+
     isPanelCategory(category) {
-        return Object.values(SIDEBAR_PANEL_CATEGORIES).includes(category);
+        return Object.entries(SIDEBAR_PANEL_CATEGORIES)
+            .some(([panel, name]) => name === category && this._panelShown(panel));
     },
 
     // the categories the Chats panel's menu offers (General and the user's own)
@@ -167,9 +180,12 @@ CHAT_STORE = {
     },
 
     // a new chat goes in the Chats panel's category: Check-ins and Meetings only
-    // take their own kind of chat. a method so stale callers can't cache a category
+    // take their own kind of chat (listed in Chats while their module is off), so
+    // a plain chat falls back to General. a method so stale callers can't cache it
     newChatCategory() {
-        return this.isPanelCategory(this.selectedCategory) ? this.chatsCategory : this.selectedCategory;
+        const takesPlainChats = c => !BUILT_IN_CATEGORIES[c] || BUILT_IN_CATEGORIES[c]({});
+        if (takesPlainChats(this.selectedCategory)) { return this.selectedCategory; }
+        return takesPlainChats(this.chatsCategory) ? this.chatsCategory : 'general';
     },
 
     // visible-view aliases: the data itself lives in CHAT_STATE[selectedChat]
@@ -211,15 +227,24 @@ CHAT_STORE = {
         // called by Alpine.init: the chat is what the user is waiting for, so
         // ask for it first. The sidebar is fetched once after _showChat has
         // settled the active category (the old flow often listed twice).
-        const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
-        if (!result) { return }
+        let result = null;
+        try {
+            result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
+        } catch (e) {
+            // the sidebar must still load: without it the user sees no chats at all
+            console.error('failed to load the current chat:', e);
+        }
 
-        this._showChat(result);
+        if (result) {
+            // a page load is not a switch: a saved module tab (Calendar, Email...) stays
+            const followTab = Alpine.store('ui')?.showsChatList?.() ?? true;
+            this._showChat(result, { followTab });
+        }
         await this.reloadChats();
 
         // ensure the chat exists in the visible sidebar list before scrolling
         // (only possible when it belongs to the currently selected category)
-        if (result.category === this.selectedCategory) {
+        if (result && result.category === this.selectedCategory) {
             await this.ensureChatVisible(this.selectedChat);
         }
     },
@@ -289,8 +314,11 @@ CHAT_STORE = {
         const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result || seq !== this._loadSeq) { return; }
 
+        const moved = result.category !== this.selectedCategory;
         this.selectedCategory = result.category;
         this._showChat(result);
+        // the list only holds the old category's chats: without this it reads "no chats"
+        if (moved) { await this.reloadChats(); }
     },
 
     _supersedeLoads() {
@@ -310,7 +338,7 @@ CHAT_STORE = {
         return oldest === null ? TAIL_QUERY : `from=${oldest}`;
     },
 
-    _showChat(result, { view = true, follow = true } = {}) {
+    _showChat(result, { view = true, follow = true, followTab = true } = {}) {
         /*
          * puts a chat payload from the server on screen. reloading the chat
          * that's already showing keeps every turn that didn't change as the
@@ -354,10 +382,10 @@ CHAT_STORE = {
 
         if (view) {
             this.selectedChat = chatId;
-            // an explicit switch or reload follows the chat's category, so a
-            // check-in or meeting chat selects its module-backed sidebar tab;
-            // a background reload leaves the user's current panel alone
-            if (follow) { this.selectedCategory = result.category; }
+            // an explicit switch follows the chat's category, so a check-in or
+            // meeting chat selects its module-backed sidebar tab; a background
+            // reload (reloadChat's default) leaves the user's current panel alone
+            if (follow) { this._setCategory(result.category, { followTab }); }
         }
         if (returning) { this._restoreScroll(chatId); }
 
@@ -538,6 +566,17 @@ CHAT_STORE = {
         return !query && !!this.collapsedChatGroups[key];
     },
 
+    // a collapsed section still shows the open chat and chats with an unread result,
+    // so neither is hidden from the list (the open chat's row is also scrolled to)
+    chatShownInGroup(group, chat, query = '') {
+        return !this.isChatGroupCollapsed(group.key, query)
+            || chat.id === this.selectedChat || !!chat.metadata?.unread;
+    },
+
+    groupShowsChats(group, query = '') {
+        return group.chats.some(chat => this.chatShownInGroup(group, chat, query));
+    },
+
     toggleChatGroup(key) {
         const collapsed = !this.isChatGroupCollapsed(key);
         this.collapsedChatGroups = { ...this.collapsedChatGroups, [key]: collapsed };
@@ -592,12 +631,20 @@ CHAT_STORE = {
     },
 
     async ensureChatVisible(chatId) {
-        const exists = this.visibleChats.some(c => c.id === chatId);
-        if (exists) { return; }
-        
-        // keep loading more chats until the target chat appears
-        while (this.hasMoreChats && !this.visibleChats.some(c => c.id === chatId)) {
-            await this.loadMoreChats();
+        // keep loading more chats until the target chat appears. a reload or page
+        // already in flight makes loadMoreChats return at once: wait on a real timer
+        // for it to land, since awaiting only microtasks never lets its reply in and
+        // froze the page. stop when a page brings nothing new, or after a while
+        const shown = () => this.visibleChats.some(c => c.id === chatId);
+        const deadline = Date.now() + 15000;
+        while (!shown() && this.hasMoreChats && Date.now() < deadline) {
+            if (this._chatsLoading || this._loadingMoreChats) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+                continue;
+            }
+            const before = this.chatOffset;
+            await this._fetchChats();
+            if (this.chatOffset === before && !this._chatsLoading) { break; }
         }
     },
 
@@ -626,17 +673,25 @@ CHAT_STORE = {
         const seq = this._chatsSeq;
         const offset = this.chatOffset;
         this._loadingMoreChats = true;
+        let landed = false;
         try {
             const result = await this._fetchChatsPage(offset, this.chatLimit);
             // a reload replaced the list meanwhile; this page would duplicate or misplace chats
             if (!result || seq !== this._chatsSeq || offset !== this.chatOffset) { return; }
 
-            this.visibleChats.push(...result.messages);
+            // the server orders by last update, so a chat touched since the last page
+            // can come back again at the next offset: never list it twice
+            const known = new Set(this.visibleChats.map(c => c.id));
+            this.visibleChats.push(...result.messages.filter(c => !known.has(c.id)));
             this.chatOffset += result.messages.length;
             this.hasMoreChats = result.has_more;
+            landed = result.messages.length > 0;
         } finally {
             this._loadingMoreChats = false;
         }
+        // the scroll loader only fires when it comes into view: if it is still in view
+        // (a short list, or a page this request had to drop), ask for the next page here
+        if (landed || this._chatsSeq !== seq) { await this.ensureMoreChats(); }
     },
 
     async _fetchChatsPage(offset, limit) {
@@ -649,7 +704,15 @@ CHAT_STORE = {
         return await simpleApiFetch(`/api/chats/summary?offset=${offset}&limit=${limit}${catParam}`);
     },
 
+    // fork: a double click (or the shortcut pressed twice) makes one chat: a call while
+    // another is in flight waits for that one instead of posting a second new chat
     async newChat() {
+        if (this._newChatInFlight) { return this._newChatInFlight; }
+        this._newChatInFlight = this._newChat().finally(() => { this._newChatInFlight = null; });
+        return this._newChatInFlight;
+    },
+
+    async _newChat() {
         // memory may have changed since page load; refresh the greeting name
         Alpine.store('ui').loadGreetingName(true);
         // the open chat is already a blank one in this category: reuse it
@@ -721,6 +784,8 @@ CHAT_STORE = {
         }
 
         await this.reloadChats();
+        // fork: it may have been the Check-ins welcome chat
+        await Alpine.store('schedule')?.chatDeleted?.(chat_id);
     },
 
     async moveChatToCategory(chatId, targetCategory) {
@@ -809,7 +874,9 @@ CHAT_STORE = {
     // beforeShow runs right before the fetched chat goes on screen (same tick), so a
     // caller can retire a live stream bubble exactly when its saved turn replaces it.
     // returns true if this reload was the one that landed
-    async reloadChat(chatId = this.selectedChat, { beforeShow = null, follow = true } = {}) {
+    // reloads come from the websocket (reconnect, push, sync, errors, finished runs):
+    // by default they never move the sidebar; a caller that switches chats passes follow
+    async reloadChat(chatId = this.selectedChat, { beforeShow = null, follow = false } = {}) {
         if (!chatId) {
             console.log("tried to reload a chat, but no chat id was given!");
             return false;

@@ -451,6 +451,8 @@ class CheckinsWelcomeTest(unittest.IsolatedAsyncioTestCase):
                 scheduler=types.SimpleNamespace(welcome_state=lambda owner: self.state)),
             websocket_manager=types.SimpleNamespace(broadcast=broadcast, cancel_chat_runs=cancel_chat_runs))
         self.webui._welcome_available = lambda: webui_mod.Webui._welcome_available(self.webui)
+        self.webui._checkins_welcome = (
+            lambda owner, uctx, enable: webui_mod.Webui._checkins_welcome(self.webui, owner, uctx, enable))
 
     async def asyncTearDown(self):
         shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
@@ -475,6 +477,19 @@ class CheckinsWelcomeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self._ensure())
         self.assertEqual(len(self.uctx.chat.data), 2)  # the user's first chat and the welcome
         self.assertEqual(self._view(), {"available": True, "enabled": True, "chat_id": chat_id})
+
+    async def test_two_tabs_loading_at_once_make_one_welcome(self):
+        # creating a chat waits on storage; let the requests interleave there
+        create = self.uctx.chat.create
+
+        async def slow_create(**kwargs):
+            await asyncio.sleep(0.01)
+            return await create(**kwargs)
+        self.uctx.chat.create = slow_create
+        made = await asyncio.gather(self._ensure(), self._ensure(), self._ensure())
+        self.assertEqual(sorted(made), [False, False, True])
+        welcomes = [c for c in self.uctx.chat.data if (c.get("metadata") or {}).get("checkins_welcome")]
+        self.assertEqual(len(welcomes), 1)
 
     async def test_check_ins_then_meetings_are_pinned_under_general(self):
         await self.uctx.chat.create(category="Work")

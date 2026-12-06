@@ -34,7 +34,9 @@ UPDATE_STORE = {
                 }
                 this.available = version !== pageVersion && version !== this.dismissedVersion;
             } catch (_) {
-                // the backend may be restarting; the next ready/poll will retry
+                // the backend may be restarting; the next ready/poll will retry. a failed
+                // check doesn't count, so the reconnect right after a restart still asks
+                if (seq === this._checkSeq) this._lastCheckAt = 0;
             }
         })().finally(() => { this._inFlight = null; });
         return this._inFlight;

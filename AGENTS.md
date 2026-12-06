@@ -23,7 +23,13 @@ row whenever you copy from upstream.
   Set `channels.settings.webui.require_login` for multi-user; admin bootstrap uses
   `webui.username/password` if present, otherwise admin/admin.
 - Flags in `main.py`: `--cli`, `--tmp`, `--pure`, `--coder`, `--quiet`, `--debug`,
-  `--insecure_tls`, `--disable_auto_installer`. Enabling modules/channels can pip
+  `--insecure_tls`, `--disable_auto_installer`. `--tmp` stops chat, memory and job
+  storage, but some writes still reach `data/`: a WebUI login updates `last_login` in
+  `data/users.json`, and the detected timezone and each chat store's `current` pointer
+  are rewritten. It also logs in with the real `users.json`. Before a browser check,
+  copy `config.yml` and note what is in `data/`. Settings like
+  `--channels.settings.webui.port 3017` and `--channels.settings.webui.network_mode local`
+  change the running config without editing `config.yml`. Enabling modules/channels can pip
   install/uninstall packages unless auto-install is disabled.
 - `update.bat` / `update.sh` are end-user git auto-updaters, not dev commands.
 - Browser QA: use `.kilo/skills/webui-verify`; ad hoc playwright-cli calls hang on this
@@ -70,10 +76,6 @@ Known gaps, highest priority first:
 - **Non-WebUI channels have no user.** Telegram, Discord, Matrix, ntfy and CLI always use
   the global `data/` root, so their chats, memories and lists belong to no one. ntfy has
   one global topic, so a notification can't target one user.
-- **`/api/settings/load` returns the full config to non-admins**, channel tokens and
-  module API keys included. The frontend hides those categories and the save path drops
-  non-admin global writes, but the GET doesn't filter. Strip global sections for
-  non-admins on the server.
 - **Characters are global.** `modules/characters/module.py` builds its `StorageDict`s in
   `on_ready()` with no user set, so `data/characters.json`, the user profile and the
   active character are shared. The feature may be removed instead of fixed.
@@ -156,11 +158,12 @@ Known gaps, highest priority first:
   (`meetings/meetings`) are module tabs, not built-in tabs. Tab order is Chats,
   Check-ins, Meetings, Calendar, Email, Memories, Docs, Settings, with Settings in the
   footer. With the scheduler or meetings module (or its WebUI extension) off, its tab
-  is absent and old chats remain search-only. Their routes are the fork's, under
-  upstream's route names where applicable, calling the fork's per-user code; none are
-  `admin_only`. They replaced Settings > Memories, Calendar and Schedule; don't add those
-  back as Settings sections. Route tests: `tests/test_memory_module.py`,
-  `tests/test_scheduler.py` (calendar and Check-ins), `tests/test_docs_module.py`,
+  is absent and its category is listed in the Chats menu instead. Their routes are the
+  fork's, under upstream's route names where applicable, calling the fork's per-user
+  code; none are `admin_only`. They replaced Settings > Memories, Calendar and
+  Schedule; don't add those back as Settings sections. Route tests:
+  `tests/test_memory_module.py`, `tests/test_scheduler.py` (calendar and Check-ins),
+  `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
 - Check-ins and Calendar card actions stay visible on touch/coarse-pointer devices and
   with keyboard focus (`:focus-within`), rather than only on hover. A Check-ins action
@@ -182,14 +185,27 @@ Known gaps, highest priority first:
   and all meeting routes check the same effective module/extension state.
   The global "Record a meeting" header button is removed; start a meeting from the
   Meetings module panel (`meetings/meetings`), which has Start meeting and a list of
-  past meeting chats. Start is disabled while `api.voice_enabled` is off, and the module
-  docstring points to that panel. This reverses the earlier 2026-12-04 decision to keep
-  a Meetings tab in core. The header's "Start new meeting" button inside a meeting room
-  remains.
+  past meeting chats: every chat in the Meetings category, paged 50 at a time, including
+  meetings from before the `meeting_room` flag existed (they have no metadata). A load
+  started during another wins over it. Start is disabled while `api.voice_enabled` is
+  off, and the module docstring points to that panel. This reverses the earlier
+  2026-12-04 decision to keep a Meetings tab in core. The header's "Start new meeting"
+  button inside a meeting room remains.
 - Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
   routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
   does.
 - Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
+- Alpine runs a store's `init()` when `Alpine.store()` registers it, and `init.js`
+  calls several again in the order it needs. `initOnce` in `init.js` makes each run
+  once: later calls get the first call's promise.
+- The instance's voice setup is the same for every user. The chat UI reads it from
+  `/api/system/data`: `tts_available`, `stt_available`, `voice_preview_style` and
+  `stt_diarize_meetings`. Never read it from `$store.settings`: a non-admin's
+  `/api/settings/load` has no `modules` and only `show_unsafe_settings` and
+  `voice_preview_style` from `channels` (`_WEBUI_PUBLIC_KEYS`). Reading it there
+  turned meeting diarization off for regular users. The speech server URLs never reach
+  the browser; only whether they are set. `system.js` seeds only the user's own `api`
+  voice values into the settings store, and a settings save reloads system data.
 - Settings saves post only the values changed since the panel loaded (`diffForBackend` in
   `js/processors/settings_flatten.js`), and module/channel on/off changes as `toggles`
   (enable/disable names), never whole lists. `/api/settings/save` re-reads `config.yml`,
@@ -221,12 +237,20 @@ Known gaps, highest priority first:
   chat it was asked in. Saving without changing the schedule keeps its timing. A job
   keeps its kind; `handler` jobs (calendar reminders) can only be paused, run or deleted.
   The core sends `schedule_updated` over the websocket, and `websockets.js` passes it on
-  as a `schedule-updated` window event for the panel.
+  as a `schedule-updated` window event for the panel. It also sends
+  `chat-unread-updated` when a chat's unread state changes or a job makes a chat. The
+  panel reloads on both, and each time its tab is shown. It lists every Check-ins chat
+  (all pages), so a job's dot doesn't depend on its chat being among the newest. The
+  open chat never shows a dot.
 - Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
   (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
   `modules/scheduler/module.py` `_welcome_text()` based on the enabled modules. State is
   `data/{owner}/checkins.json`; deleting the chat or the Check-ins panel's switch
-  dismisses it for good (until switched back on). Categories only exist while they have
+  dismisses it for good (until switched back on). The switch asks before it deletes
+  the chat. Deleting the welcome chat calls `schedule.chatDeleted()`, which makes the
+  welcome request at once, so the switch shows off and "open" never opens a deleted
+  chat. `checkins_welcome` holds a per-user lock, so two tabs loading at once make one
+  welcome chat. Categories only exist while they have
   chats, so a new repeating job brings Check-ins back without the welcome. Admins can
   turn it off for everyone with the scheduler module's `checkins_welcome` setting.
 - The WebUI sidebar is upstream's shell (`templates/sidebar.html`: `.sidebar-shell`, a
@@ -236,14 +260,22 @@ Known gaps, highest priority first:
   Calendar, Email, Memories and Docs are module tabs from
   `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins, Meetings,
   Calendar, Email, Memories, Docs, Settings; Settings remains the footer. Chats lists
-  General and the user's categories, picked from the menu at its top. With the scheduler
-  or meetings module (or its WebUI extension) off, its tab is absent and old chats are
-  search-only. `ui.followChatPanel()` ignores a module-backed tab that is not rendered:
-  opening a reserved-category chat with its module off cannot select the missing tab, so
-  from Chats the sidebar stays on Chats and the chat remains search-only. Explicit opens
-  and manual reloads follow the chat's rendered tab; background reloads from
-  `stream_complete` and `user_message_added` pass `follow: false` and leave the sidebar
-  where the user put it.
+  General and the user's categories, picked from the menu at its top. A reserved
+  category is a panel only while its tab is rendered (`chat._panelShown`,
+  `ui.hasChatPanel`). With the scheduler or meetings module (or its WebUI extension)
+  off, its tab is absent and Check-ins or Meetings is listed in the Chats menu like
+  any category, with its own icon. Its unread results count on the Chats tab, and a
+  new chat started there goes to General (`newChatCategory`). `ui.followChatPanel()`
+  never selects a tab that isn't rendered. Explicit opens follow the chat's rendered
+  tab. `reloadChat()` defaults to `follow: false`, because all its callers are
+  websocket background reloads (reconnect, sync, `stream_complete`,
+  `user_message_added`), so they leave the sidebar where the user put it. On page load
+  the current chat moves the sidebar only while a chat list is showing
+  (`ui.showsChatList()`), so a saved Calendar or Email tab stays. A failed
+  `/api/chat/current` still loads the list.
+  Date headings in Chats can be folded. A folded heading still shows the open chat and
+  chats with an unread result (`chatShownInGroup`). Weekday headings are keyed by date
+  (`day-<date>`), so a folded Wednesday stays folded on the following days.
   Check-ins and Meetings remain reserved storage categories: `core.chat.MEETINGS_CATEGORY`
   must match `MEETINGS_CATEGORY` in the meetings module's `webui/assets/js/meets.js`,
   and `category_allowed()` in `channels/webui/channel.py` plus `BUILT_IN_CATEGORIES` in
@@ -253,6 +285,10 @@ Known gaps, highest priority first:
   capitalisation, can't be used for a user's category. A chat can leave its reserved
   category and come back: the move menu offers it even while it's empty.
   Ending a meeting room makes it a plain chat that can't go back into Meetings.
+  `/api/chats/categories/create` refuses any capitalisation of General, Check-ins or
+  Meetings, and `/api/chat/category/*` refuses an empty name rather than reading it as
+  General (`tests/test_chat_categories.py`). A double click on new chat makes one chat:
+  a call while one is in flight waits for it.
   Meetings has no welcome chat. A meeting that fails to start deletes the empty chat it
   made (`meets.js` `_madeChatId`), and moving the last chat out of the category you're
   viewing follows the chat to its new category. Clicking the active tab folds the panel
@@ -317,13 +353,19 @@ Known gaps, highest priority first:
   which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
-  `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js` and
-  `node tests\test_mail_panel.js` and `node tests\test_startup_requests.js`.
+  `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
+  `node tests\test_mail_panel.js`, `node tests\test_startup_requests.js`,
+  `node tests\test_checkins_welcome.js` and `node tests\test_service_worker_cache.js`.
   The sidebar suite covers rendered-tab following, background reloads, mobile close,
-  viewport height and the single initial chat-summary request; Check-ins covers unread
-  dots, Earlier rows, touch/focus actions and action errors; Meetings covers the panel
-  list, voice-off Start button and docstring; Mail covers error text; Startup covers
-  deduped system/version fetches.
+  viewport height, the single initial chat-summary request, the page-load freeze with
+  overlapping reloads, module-off categories, folded date groups and the new-chat
+  double click. Check-ins covers unread dots across pages, the open chat, Earlier
+  rows, touch/focus actions, action errors and reloads. The welcome test covers the
+  switch's confirm and a deleted welcome chat. Meetings covers the full category list,
+  paging, overlapping loads, the voice-off Start button and the docstring. Mail covers
+  error text and keeping "all accounts". Startup covers deduped system/version fetches,
+  voice values kept in system data, a failed version check and one `init()` per store.
+  The service worker test covers never caching a redirect to the login page.
   Meeting regressions:
   `node tests\test_meeting_recording.js` (stop latch, recorder flush before mic release,
   mic-only capture, failed-start chat cleanup) and

@@ -31,31 +31,39 @@ const SCHEDULER_PANEL = {
         }
     },
 
+    // fork: a load started while another runs supersedes it (latest wins)
+    _seq: 0,
+
     async load() {
+        const seq = ++this._seq;
         this.loading = !this.loaded;
         this.error = "";
 
         try {
             // fork: jobs plus the Check-ins chats they report to, for unread dots and Earlier
-            const [jobs, listed] = await Promise.all([
+            const [jobs, chats] = await Promise.all([
                 simpleApiFetch("/api/ext/scheduler/list"),
-                simpleApiFetch("/api/chats?offset=0&limit=50&category=Check-ins"),
+                _checkinPanelChats(),
             ]);
+            if (seq !== this._seq) return;
             this.jobs = jobs || [];
-            this.chats = Array.isArray(listed) ? listed : ((listed && listed.messages) || []);
+            this.chats = chats;
             this.loaded = true;
         } catch (e) {
-            this.error = this.errorText(e);
+            if (seq === this._seq) this.error = this.errorText(e);
         } finally {
-            this.loading = false;
+            if (seq === this._seq) this.loading = false;
         }
     },
 
-    // fork: an unread dot for a job whose Check-ins chat has new results
+    // fork: an unread dot for a job whose Check-ins chat has new results; the chat
+    // that is open is being read, like the Earlier rows and Chats
     unread(job) {
         if (!job) return false;
+        const open = Alpine.store("chat")?.selectedChat;
         return this.chats.some(chat => {
             if (!chat || !chat.metadata || !chat.metadata.unread) return false;
+            if (open && chat.id === open) return false;
             return (!!job.chat_id && chat.id === job.chat_id)
                 || (!!job.id && chat.metadata.scheduled_job === job.id);
         });
@@ -261,8 +269,39 @@ document.addEventListener("alpine:init", () => {
     Alpine.store("schedulerPanel", SCHEDULER_PANEL);
 });
 
+// fork: every Check-ins chat, page by page: a job's chat past the first page still
+// gets its unread dot. the category holds one chat per repeating job plus the
+// welcome and old job chats, so this stays small; the cap only guards a runaway
+const CHECKIN_PANEL_PAGE = 50;
+const CHECKIN_PANEL_MAX_PAGES = 20;
+
+async function _checkinPanelChats() {
+    const chats = [];
+    const seen = new Set();
+    for (let page = 0; page < CHECKIN_PANEL_MAX_PAGES; page++) {
+        const listed = await simpleApiFetch(
+            `/api/chats?offset=${chats.length}&limit=${CHECKIN_PANEL_PAGE}&category=Check-ins`);
+        const rows = Array.isArray(listed) ? listed : ((listed && listed.messages) || []);
+        // a chat that moved up a page between requests is listed once
+        for (const chat of rows) {
+            if (chat && chat.id && !seen.has(chat.id)) {
+                seen.add(chat.id);
+                chats.push(chat);
+            }
+        }
+        if (Array.isArray(listed) || !listed || !listed.has_more || !rows.length) break;
+    }
+    return chats;
+}
+
 // fork: the AI (or another tab) changed the schedule: the core sends schedule_updated
 window.addEventListener("schedule-updated", () => {
+    const panel = Alpine.store("schedulerPanel");
+    if (panel && panel.loaded) panel.load();
+});
+
+// fork: a result arrived in a Check-ins chat, or one was read or made elsewhere
+window.addEventListener("chat-unread-updated", () => {
     const panel = Alpine.store("schedulerPanel");
     if (panel && panel.loaded) panel.load();
 });

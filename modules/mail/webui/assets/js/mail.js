@@ -2,7 +2,8 @@
    Email bodies are untrusted text and are only ever rendered with x-text. */
 const MAIL_PANEL = {
     accounts: [],
-    account: "",
+    // fork: the address shown, "" for all accounts, null until the first load picks one
+    account: null,
     messages: [],
     notice: "",
     loading: false,
@@ -33,7 +34,10 @@ const MAIL_PANEL = {
         const data = await simpleApiFetch("/api/ext/mail/accounts") || {};
         this.accounts = Array.isArray(data.accounts) ? data.accounts : [];
         const addresses = this.accounts.map(acct => acct.email).filter(Boolean);
-        if (!addresses.includes(this.account)) this.account = addresses[0] || "";
+        // "all accounts" is a choice too: keep it across refreshes
+        if (this.account === null || (this.account !== "" && !addresses.includes(this.account))) {
+            this.account = addresses[0] || "";
+        }
     },
 
     async loadRecent(force = false) {

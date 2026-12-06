@@ -313,6 +313,12 @@ UI_STORE = {
             .map(b => b.dataset.tab);
     },
 
+    // whether the sidebar shows a chat list (Chats, Check-ins, Meetings) rather than a
+    // module panel such as Calendar: page load only moves the tab from a chat list
+    showsChatList() {
+        return Object.hasOwn(SIDEBAR_CHAT_TABS, this.sidebarTab);
+    },
+
     // the chat-list panel a module-backed tab lists, if any
     chatPanelForTab(tab) {
         return SIDEBAR_CHAT_TABS[tab] || null;
@@ -332,12 +338,19 @@ UI_STORE = {
         if (panel !== undefined && chat && chat.panel !== panel) chat.showPanel(panel);
     },
 
+    // whether a chat-list panel's tab is rendered: Check-ins and Meetings are module
+    // tabs, absent while their module (or its WebUI extension) is off
+    hasChatPanel(panel) {
+        const tab = CHAT_PANEL_TABS[panel];
+        return tab !== undefined && this.sidebarTabs().includes(tab);
+    },
+
     // fork: switching chats moves the sidebar to the chat's built-in tab (the chat
     // store calls this when its category changes), unless a module's tab is showing
     followChatPanel(panel) {
         const tab = CHAT_PANEL_TABS[panel];
         // a module may be off: never select or persist a tab that isn't rendered
-        if (tab === undefined || this.sidebarTab === tab || !this.sidebarTabs().includes(tab)) return;
+        if (tab === undefined || this.sidebarTab === tab || !this.hasChatPanel(panel)) return;
         this.sidebarTab = tab;
         localStorage.setItem('sidebarTab', tab);
     },

@@ -148,11 +148,11 @@
                             <template x-if="renaming">
                                 <div class="rename-container">
                                     <input x-ref="renameInput" type="text" x-model="renameValue" class="rename-input"
-                                           @keydown.enter="if (renameValue.trim()) { $store.chat.renameChat(chat.id, renameValue.trim()); } renaming = false; renameValue = ''"
+                                           @keydown.enter="if (renameValue.trim()) { $store.meetingPanel.rename(chat, renameValue.trim()); } renaming = false; renameValue = ''"
                                            @keydown.escape="renaming = false; renameValue = ''"
                                            @blur="setTimeout(() => { if (renaming) { renaming = false; renameValue = ''; } }, 150)">
                                     <button type="button" @mousedown.prevent
-                                            @click.stop="if (renameValue.trim()) { $store.chat.renameChat(chat.id, renameValue.trim()); } renaming = false; renameValue = ''"
+                                            @click.stop="if (renameValue.trim()) { $store.meetingPanel.rename(chat, renameValue.trim()); } renaming = false; renameValue = ''"
                                             class="rename-action-btn save" title="Save">
                                         {% include 'svg/checkmark.svg' %}
                                     </button>
@@ -184,7 +184,7 @@
                                             <span class="menu-chevron">&gt;</span>
                                         </button>
                                         <button type="button" class="delete"
-                                                @click="closeMenu(); $store.chat.deleteChat(chat.id); await $store.meetingPanel.load()">
+                                                @click="closeMenu(); await $store.meetingPanel.remove(chat)">
                                             {% include 'svg/trash.svg' %}
                                             <span>Delete</span>
                                         </button>
@@ -230,6 +230,11 @@
                     </div>
                 </template>
             </section>
+        </template>
+        {# fork: the list pages like Chats; a click also works if the loader stays in view #}
+        <template x-if="hasMore">
+            <button type="button" class="meeting-panel-more" x-intersect="loadMore()" @click="loadMore()"
+                    :disabled="loadingMore" x-text="loadingMore ? 'loading more..' : 'Show more meetings'"></button>
         </template>
     </div>
 </div>

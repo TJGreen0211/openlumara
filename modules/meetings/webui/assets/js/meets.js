@@ -563,12 +563,13 @@ const MEETS_STORE = {
 
         // hard engine guard: meetings have no local fallback, so refuse to start
         // without a configured whisper server (global webui url wins, per-user next)
+        // fork: whether the admin set one comes from system data (the URL itself never
+        // reaches the browser); the user's own Voice URL counts too
         const settings = Alpine.store("settings");
-        const webui = settings && settings.settings && settings.settings.channels
-            && settings.settings.channels.settings && settings.settings.channels.settings.webui;
+        const system = Alpine.store("system");
         const api = settings && settings.settings && settings.settings.api;
-        const serverUrl = (webui && webui.stt_whisper_server_url) || (api && api.voice_url) || "";
-        if (!serverUrl) {
+        const serverSet = !!(system && system.data && system.data.stt_available) || !!(api && api.voice_url);
+        if (!serverSet) {
             this._clearLock();
             this.setError("No transcription server configured for meetings. Set the Voice URL in Settings -> Api, or stt_whisper_server_url in Settings -> Channels -> webui, then try again.");
             return;
@@ -824,10 +825,10 @@ const MEETS_STORE = {
 
     _diarizeEnabled() {
         try {
-            const settings = Alpine.store("settings");
-            const modules = settings && settings.settings && settings.settings.modules;
-            const meetings = modules && modules.settings && modules.settings.meetings;
-            return !!(meetings && meetings.stt_diarize_meetings);
+            // fork: the admin's switch, from system data. a regular user's settings have
+            // no modules section, so reading it there turned diarization off for them
+            const system = Alpine.store("system");
+            return !!(system && system.data && system.data.stt_diarize_meetings);
         } catch (err) {
             return false;
         }

@@ -156,6 +156,24 @@ class RetiredKeysTest(unittest.TestCase):
         for broken in ({}, {"channels": None}, {"channels": {"settings": None}}, None):
             core.config.move_setting_keys(broken)
 
+    def test_moved_setting_is_never_lost(self):
+        # an empty `meetings:` section loads as None: the value moves into it
+        cfg = {
+            "channels": {"settings": {"webui": {"stt_diarize_meetings": True}}},
+            "modules": {"settings": {"meetings": None}},
+        }
+        core.config.move_setting_keys(cfg)
+        self.assertIs(cfg["modules"]["settings"]["meetings"]["stt_diarize_meetings"], True)
+        self.assertNotIn("stt_diarize_meetings", cfg["channels"]["settings"]["webui"])
+
+        # a section that isn't a mapping can't take it: the old key stays put
+        cfg = {
+            "channels": {"settings": {"webui": {"stt_diarize_meetings": True}}},
+            "modules": {"settings": "broken"},
+        }
+        core.config.move_setting_keys(cfg)
+        self.assertIs(cfg["channels"]["settings"]["webui"]["stt_diarize_meetings"], True)
+
     def test_voice_enabled_defaults_in_when_missing_but_user_false_wins(self):
         # A post-migration global config may have an api section that predates
         # voice_enabled; the per-user api section can be just as incomplete.

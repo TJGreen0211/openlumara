@@ -270,6 +270,19 @@ class TemplateExtensionTest(unittest.TestCase):
         self.assertEqual(tabs[0]["label"], "My Panel")
         self.assertIn('id="ext-icon"', str(tabs[0]["icon"]))
 
+    def test_saved_module_settings_show_on_the_next_render(self):
+        module = self.channel.manager.modules["ext_test"]
+        self.env.globals["extension_modals"]()
+        self.env.globals["extension_sidebars"]()
+        module.config.values["label"] = "saved later"
+        try:
+            self.assertEqual(self.env.globals["extension_modals"]()[0]["config"], {"label": "saved later"})
+            self.assertEqual(self.env.globals["extension_sidebars"]()[0]["config"], {"label": "saved later"})
+            html = self.env.get_template("modals/index.html").render(config=_FakeConfig({}))
+            self.assertIn('<div id="ext-modal">saved later</div>', html)
+        finally:
+            module.config.values["label"] = "from settings"
+
     def test_modal_is_included_in_the_modal_area(self):
         html = self.env.get_template("modals/index.html").render(config=_FakeConfig({}))
         self.assertIn('<div id="ext-modal">from settings</div>', html)
@@ -390,6 +403,11 @@ class ExtensionAssetVersioningTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text[:200])
         self.assertEqual(
             response.headers["cache-control"], "public, max-age=31536000, immutable")
+
+    def test_a_missing_versioned_asset_is_not_cached(self):
+        response = self.client.get("/ext-assets/ext_test/css/missing.css?v=abc")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.headers["cache-control"], "no-store")
 
 
 class ServiceWorkerAssetCoverageTest(unittest.TestCase):

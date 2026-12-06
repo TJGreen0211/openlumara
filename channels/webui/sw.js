@@ -11,6 +11,14 @@ const ASSETS_TO_CACHE = [
 
 console.log('Service Worker loaded: {{VERSION}}');
 
+// fork: only a real copy of the file may be cached. with login on, an expired session
+// turns an /ext-assets/ request into a redirect to the login page, which arrives as a
+// 200: kept under a versioned url and served cache-first, it would break the module's
+// CSS/JS until the next deploy
+function cacheable(response) {
+  return response.ok && !response.redirected;
+}
+
 // ~70 versioned files used to be fetched at once, competing with the page's
 // own chat/API requests on a first visit. Small batches still warm the cache
 // quickly without starving the visible page.
@@ -28,7 +36,7 @@ self.addEventListener('install', (event) => {
           await Promise.all(batch.map(async (url) => {
             try {
               const response = await fetch(url);
-              if (!response.ok) {
+              if (!cacheable(response)) {
                 console.error(`Failed to fetch ${url}: ${response.status}`);
                 return;
               }
@@ -97,7 +105,7 @@ self.addEventListener('fetch', (event) => {
       caches.match(request).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
-          if (response.ok) {
+          if (cacheable(response)) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
           }
@@ -118,7 +126,7 @@ self.addEventListener('fetch', (event) => {
       .then((response) => {
         // keep a fresh offline copy of asset-like responses; never cache
         // navigations (HTML must always come from the server)
-        if (response.ok && (
+        if (cacheable(response) && (
           request.url.startsWith(self.location.origin + '/assets/') ||
           request.url.includes('/manifest.json') ||
           request.url.includes('/icon-')

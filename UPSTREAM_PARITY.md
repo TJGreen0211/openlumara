@@ -247,7 +247,11 @@ After those:
   `tests/test_sidebar_panels.js`, `tests/test_webui_extensions.py`,
   `tests/test_scheduler.py`, `tests/test_settings_save.py`,
   `tests/test_checkins_panel.js`, `tests/test_meetings_panel.js` and
-  `tests/test_mail_panel.js`.
+  `tests/test_mail_panel.js`. Review fixes (2026-12-05): with its module off, Check-ins
+  or Meetings is listed in the Chats menu instead of becoming search-only. Meetings
+  lists every chat in its category, paged. Check-ins reads every page and reloads
+  when unread state changes. Background reloads and page load don't move the sidebar
+  off a module tab. See AGENTS.md "WebUI" and "Scheduled jobs" for the details.
 
 Later, decide when the time comes:
 
@@ -276,6 +280,23 @@ upstream changes in around them.
 - `memory` in `core.modules.nonagentic`; the SQLite memory module.
 - Dependency installs report whether pip succeeded, and the base dependencies come from
   `requirements.txt` (upstream uses `pyproject.toml` and uv).
+- Left out on purpose, because each acts for every user at once: upstream's
+  `/api/input_history` routes (one global list of what everyone typed; this WebUI
+  doesn't call them) and `chat_ops.op_chat_switch`, `op_chat_delete` and
+  `op_chat_rename` (the global context, broadcast to every user's clients). The
+  fork-only `/api/settings/model` route is removed too: it let any user change the
+  instance's model and called methods that don't exist. A per-user input history
+  would use `user_storage()`.
+- `utils.trusted_client_ip()` takes the last `X-Forwarded-For` entry, which the local
+  proxy added. Upstream takes the first, which the client controls, so the login rate
+  limit could be dodged (`tests/test_client_ip.py`).
+- `init.js` wraps every store's `init()` to run once (`initOnce`): `Alpine.store()`
+  already calls it on registration, and upstream's `init.js` calls several again.
+- `sw.js` never caches a redirected response (`cacheable()`), and `server.py` sends
+  `no-store` for a failed `/assets` or `/ext-assets` request instead of the
+  year-long `immutable` header (`tests/test_service_worker_cache.js`).
+- `ui_extensions.py` caches extension discovery but reads each module's settings on
+  every render, so saved settings show without a restart.
 
 ## Ledger: files copied from upstream
 

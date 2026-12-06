@@ -508,7 +508,7 @@ async function handleWebSocketMessage(data) {
 
         case "schedule_updated":
             await Alpine.store('schedule').load();
-            // the scheduler module's Jobs tab listens for this
+            // the scheduler module's Check-ins panel listens for this
             window.dispatchEvent(new CustomEvent('schedule-updated'));
             break;
 
@@ -573,6 +573,8 @@ async function handleWebSocketMessage(data) {
             // a scheduled result arrived (or was seen), or a job made its own chat
             if (data.unread !== undefined || data.created) {
                 await chat.reloadCategories();
+                // fork: the Check-ins panel's unread dots and Earlier rows
+                window.dispatchEvent(new CustomEvent('chat-unread-updated', { detail: { id: data.id } }));
             }
             // already looking at it: it's seen
             if (data.unread === true && data.id && data.id === chat.selectedChat && document.visibilityState === 'visible') {

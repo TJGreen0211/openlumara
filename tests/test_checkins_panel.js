@@ -1,6 +1,6 @@
 // standalone: node tests/test_checkins_panel.js
 // planned merged Check-ins panel: scheduler.js lists jobs and the Check-ins chats they
-// report to, so unread results and old/orphan chats can be opened from the Jobs tab.
+// report to, so unread results and old/orphan chats can be opened from the Check-ins panel.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,8 +61,8 @@ function makeEnv(options = {}) {
         throw new Error(`cannot load ${path.relative(process.cwd(), sourcePath)}: ${e.message}`);
     }
 
-    const jobs = makeJobs();
-    const chats = makeChats();
+    const jobs = options.jobs || makeJobs();
+    const chats = options.chats || makeChats();
     const fetched = [];
     const calls = [];
     const listeners = {};
@@ -74,7 +74,11 @@ function makeEnv(options = {}) {
         if (url === '/api/schedule') {
             return { jobs, welcome: { available: true, enabled: true, chat_id: 'chat-welcome' } };
         }
-        if (isCheckinsChatsUrl(url)) return { messages: chats, has_more: false };
+        if (String(url).startsWith('/api/chats?') && paramsOf(url).get('category') === 'Check-ins') {
+            const offset = Number(paramsOf(url).get('offset') || 0);
+            const limit = Number(paramsOf(url).get('limit') || 50);
+            return { messages: chats.slice(offset, offset + limit), has_more: offset + limit < chats.length };
+        }
         return {};
     }
 
@@ -145,6 +149,7 @@ function makeEnv(options = {}) {
         openModal() {},
         closeModal() {},
     };
+    stores.chat = { selectedChat: options.selectedChat || null };
 
     vm.runInNewContext(
         `${source}\nthis.__PANEL = typeof SCHEDULER_PANEL !== "undefined" ? SCHEDULER_PANEL : undefined;`,
@@ -155,7 +160,7 @@ function makeEnv(options = {}) {
 
     return {
         panel: context.__PANEL || stores.schedulerPanel,
-        stores, jobs, chats, fetched, calls, listeners,
+        stores, jobs, chats, fetched, calls, listeners, fire,
     };
 }
 
@@ -182,6 +187,38 @@ function assertTouchActionStyles(relativePath, actionClass) {
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
+
+test('a job whose chat is past the first page still gets its dot', async () => {
+    // 120 old Check-ins chats come first; the job's unread chat is the 121st
+    const chats = Array.from({ length: 120 }, (_, i) => ({
+        id: `old-${i}`, category: 'Check-ins', title: `Old ${i}`, metadata: { scheduled_job: `gone-${i}` },
+    }));
+    chats.push({ id: 'chat-j1', category: 'Check-ins', title: 'Standup',
+        metadata: { scheduled_job: 'j1', unread: true } });
+    const { panel, jobs, fetched } = makeEnv({ chats });
+    await panel.load();
+    assert.equal(panel.chats.length, 121, 'every Check-ins chat is listed');
+    assert.equal(new Set(panel.chats.map(c => c.id)).size, 121, 'no chat is listed twice');
+    assert.equal(panel.unread(jobs[0]), true);
+    assert.equal(fetched.filter(url => url.startsWith('/api/chats?')).length, 3);
+});
+
+test('the open chat shows no unread dot', async () => {
+    const { panel, jobs } = makeEnv({ selectedChat: 'chat-j1' });
+    await panel.load();
+    assert.equal(panel.unread(jobs[0]), false, 'the chat being read has no dot');
+});
+
+test('a result arriving or being read elsewhere reloads the panel', async () => {
+    const { panel, fetched, fire } = makeEnv();
+    fire('chat-unread-updated');
+    assert.equal(fetched.length, 0, 'a panel that was never shown does not load');
+    await panel.load();
+    fetched.length = 0;
+    fire('chat-unread-updated');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(fetched.includes('/api/ext/scheduler/list'), `expected a reload; got ${JSON.stringify(fetched)}`);
+});
 
 test('registers schedulerPanel store on alpine:init', () => {
     const { panel, stores, listeners } = makeEnv();

@@ -523,5 +523,22 @@
     color: var(--error);
 }
 
+.meeting-panel .meeting-panel-more {
+    display: block;
+    width: 100%;
+    padding: 10px 8px;
+    background: transparent;
+    border: 0;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    text-align: center;
+    cursor: pointer;
+}
+
+.meeting-panel .meeting-panel-more:hover:not(:disabled) {
+    color: var(--accent);
+}
+
 /* meeting chats now use the shared Chats card markup and classes;
    the card shell, title, date, actions and menu are styled by core sidebar.css */

@@ -549,7 +549,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         return module is not None and bool(module.config.get("checkins_welcome", True))
 
     def welcome_view(self, owner, uctx):
-        """the Jobs tab's switch for the user's Check-ins welcome chat"""
+        """the Check-ins panel's switch for the user's Check-ins welcome chat"""
         state = self.manager.scheduler.welcome_state(owner)
         chat_id = state.get("chat_id")
         if chat_id and uctx.chat._find_index(chat_id) is None:
@@ -558,8 +558,15 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
 
     async def checkins_welcome(self, owner, uctx, enable=None) -> bool:
         """makes sure the user has their Check-ins welcome chat, unless they deleted it or
-        turned it off. enable=True/False is the switch in the Jobs tab. returns
+        turned it off. enable=True/False is the switch in the Check-ins panel. returns
         whether a chat was made"""
+        # one at a time per user: two tabs loading at once must not both see no chat
+        # (creating it awaits) and each make one
+        locks = self.__dict__.setdefault("_welcome_locks", {})
+        async with locks.setdefault(owner, asyncio.Lock()):
+            return await self._checkins_welcome(owner, uctx, enable)
+
+    async def _checkins_welcome(self, owner, uctx, enable):
         state = self.manager.scheduler.welcome_state(owner)
         chat_id = state.get("chat_id")
         exists = bool(chat_id) and uctx.chat._find_index(chat_id) is not None

@@ -10,10 +10,34 @@ hljs.configure({
     languages: ['python', 'javascript', 'typescript', 'bash', 'json', 'xml', 'css', 'sql', 'yaml', 'cpp']
 });
 
+// fork: Alpine.store(name, store) already runs store.init() when it registers the
+// store, and this file then calls (and awaits) several of them again in the order
+// it needs. running twice added listeners and timers twice and raced two Check-ins
+// welcome requests. after this, init() runs once; later calls get the same promise
+function initOnce(store) {
+    if (!store || typeof store.init !== 'function' || store.init.__once) { return store; }
+    const init = store.init;
+    let started = null;
+    // an async wrapper still runs init's synchronous start right away, as before
+    store.init = function () {
+        if (!started) { started = (async () => init.call(this))(); }
+        return started;
+    };
+    store.init.__once = true;
+    return store;
+}
+
 /*
  * initializes Alpine and registers all the necessary stuff
  */
 document.addEventListener('alpine:init', async () => {
+    [
+        SYSTEM_STORE, UI_STORE, SETTINGS_STORE, CHAT_STORE, RUNS_STORE, THEME_STORE,
+        AUDIO_STORE, UPLOAD_STORE, VOICE_STORE, SPEECH_STORE, ARTIFACT_STORE, MAIL_STORE,
+        SCHEDULE_STORE, COMMANDS_STORE, UPDATE_STORE, NOTIFY_STORE,
+        typeof USERS_STORE !== 'undefined' ? USERS_STORE : null,
+    ].forEach(initOnce);
+
     // these are all defined in js/stores/
     Alpine.store("system", SYSTEM_STORE);
     Alpine.store("ui", UI_STORE);

@@ -418,8 +418,8 @@ class RegularUserSaveTest(_SettingsTest):
         webui.update({
             "show_unsafe_settings": False,
             "voice_preview_style": "strip",
-            "tts_server_url": "",
-            "stt_whisper_server_url": "",
+            "tts_server_url": "http://user:pw@tts.test/v1/audio/speech",
+            "stt_whisper_server_url": "http://user:pw@speech.test/v1/audio/transcriptions",
             "port": 3000,
             "token": "secret",
         })
@@ -434,6 +434,29 @@ class RegularUserSaveTest(_SettingsTest):
         self.assertEqual(data["channels"]["settings"]["webui"]["show_unsafe_settings"], False)
         self.assertEqual(data["core"], {})
         self.assertEqual(data["api"], {"url": "http://mine"})
+        # the speech server URLs can carry credentials: a regular user gets neither
+        self.assertNotIn("tts_server_url", data["channels"]["settings"]["webui"])
+        self.assertNotIn("stt_whisper_server_url", data["channels"]["settings"]["webui"])
+
+    async def test_system_data_says_whether_voice_servers_are_set_without_the_urls(self):
+        webui = _config_mod.config["channels"]["settings"]["webui"]
+        webui.update({
+            "tts_server_url": "http://user:pw@tts.test/v1/audio/speech",
+            "stt_whisper_server_url": "http://user:pw@speech.test/v1/audio/transcriptions",
+            "voice_preview_style": "off",
+        })
+        _config_mod.config["modules"]["settings"].setdefault("meetings", {})["stt_diarize_meetings"] = True
+        self._login("bob")
+
+        response = self.client.get("/api/system/data")
+        data = response.json()["data"]
+        self.assertNotIn("user:pw", response.text)
+        self.assertIs(data["tts_available"], True)
+        self.assertIs(data["stt_available"], True)
+        self.assertEqual(data["voice_preview_style"], "off")
+        # the chat UI reads the admin's diarization switch from here: a regular
+        # user's settings load has no modules section
+        self.assertIs(data["stt_diarize_meetings"], True)
 
 
 class SingleUserSaveTest(_SettingsTest):

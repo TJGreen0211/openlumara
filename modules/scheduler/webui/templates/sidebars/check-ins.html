@@ -5,7 +5,9 @@
    with pause / run now / open chat (from Settings > Schedule, which this replaces); calendar
    reminders can't be edited here. Earlier holds the welcome chat and old Check-ins chats.
    The Check-ins welcome switch is at the bottom. #}
-<div class="sched-panel" x-data="schedulerPanelComponent()" x-intersect.enter="refresh()">
+{# fork: refreshed each time the tab is shown: chats may have been read, moved or
+   deleted from the Chats tab meanwhile #}
+<div class="sched-panel" x-data="schedulerPanelComponent()" x-intersect.enter="refresh(true)">
 
     <div class="sched-header">
         <span class="sched-title">Check-ins</span>
@@ -257,7 +259,7 @@
     <div class="sched-welcome" x-show="$store.schedule.welcome.available">
         <label class="sched-check-row">
             <input type="checkbox" :checked="$store.schedule.welcome.enabled" :disabled="$store.schedule.welcomeSaving"
-                   @change="$store.schedule.setWelcome($event.target.checked)">
+                   @change="await $store.schedule.setWelcome($event.target.checked); $event.target.checked = $store.schedule.welcome.enabled">
             <span>welcome chat in Check-ins</span>
         </label>
         <button type="button" class="sched-link" x-show="$store.schedule.welcome.chat_id"

@@ -60,12 +60,15 @@ def register(app, channel):
             "voice_enabled": bool(api.get("voice_enabled", True)),
             "voice_output": api.get("voice_output", "button"),
             "voice_auto_stop": api.get("voice_auto_stop", 3),
-            "tts_server_url": str(webui.get("tts_server_url", "") or ""),
+            # fork: the instance's voice setup, the same for every user. the chat UI
+            # reads it from here, never from the user's settings (a non-admin's has no
+            # channels/modules). only whether the servers are set: their URLs can carry
+            # credentials and stay with the admin
+            "tts_available": bool(str(webui.get("tts_server_url", "") or "").strip()),
             "voice_preview_style": webui.get("voice_preview_style", "strip"),
-            # the meetings extension reads these before Settings is opened; the
-            # global webui URL wins over the per-user Voice URL, as in core.stt
-            "stt_whisper_server_url": str(
-                webui.get("stt_whisper_server_url", "") or api.get("voice_url", "") or ""),
+            # the global webui URL wins over the per-user Voice URL, as in core.stt
+            "stt_available": bool(str(
+                webui.get("stt_whisper_server_url", "") or api.get("voice_url", "") or "").strip()),
             "stt_diarize_meetings": bool(meetings.get("stt_diarize_meetings", False)),
         }
 

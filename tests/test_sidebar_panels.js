@@ -137,6 +137,45 @@ function asUiStore(source) {
     return withoutAwait(source).replace(/Alpine\.store\(\s*['"]ui['"]\s*\)/g, '$store.ui');
 }
 
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// a second sidebar reload (eg. the Check-ins welcome chat being made) starts while page
+// load's own is in flight. ensureChatVisible used to spin on microtasks here and froze
+// the page; a spin also starves timers, so the scenario runs in a child process that
+// the parent can time out (see 'page load does not freeze ...')
+async function overlappingLoadScenario() {
+    let summaryCalls = 0;
+    const { chat } = makeEnv({
+        fetchImpl: async (url) => {
+            if (url.startsWith('/api/chats/summary?')) {
+                const n = ++summaryCalls;
+                await delay(n === 1 ? 20 : 200);
+                return {
+                    messages: [{ id: 'chat-w', title: 'W', category: 'work' }], has_more: false,
+                    categories: ['work'], category_counts: {}, unread_counts: {},
+                };
+            }
+            if (url.startsWith('/api/chat/current')) {
+                await delay(5);
+                return { id: 'chat-w', category: 'work', turn_history: [] };
+            }
+            return null;
+        },
+    });
+    const loading = chat.load();
+    setTimeout(() => chat.reloadChats(), 10);
+    await loading;
+    assert.ok(chat.visibleChats.some(c => c.id === 'chat-w'), 'the open chat is listed');
+}
+
+if (process.env.OL_SIDEBAR_OVERLAP_CHILD === '1') {
+    overlappingLoadScenario().then(
+        () => process.exit(0),
+        (err) => { console.error(err); process.exit(1); },
+    );
+    return;
+}
+
 const failures = [];
 
 async function check(name, fn) {
@@ -201,6 +240,16 @@ await check('new chat started from the Check-ins tab uses the Chats category', a
     assert.equal(chat.selectedCategory, 'work');
 });
 
+await check('a double click on new chat makes one chat', async () => {
+    const { chat, posted } = makeEnv();
+    await chat.reloadCategories();
+    await chat.loadChat('chat-w');
+    // the open chat has history, so a new one is needed
+    chat.turnHistory = [{ id: 1 }];
+    await Promise.all([chat.newChat(), chat.newChat()]);
+    assert.equal(posted.filter(([url]) => url === '/api/chat/new').length, 1);
+});
+
 await check('module-backed chat tabs select their category and persist', async () => {
     const { chat, ui, storage } = makeEnv({ withUi: true });
     await chat.reloadCategories();
@@ -225,7 +274,7 @@ await check('module-backed chat tabs select their category and persist', async (
 await check('followChatPanel maps chat panels to module-backed tabs', async () => {
     const { ui, storage } = makeEnv({ withUi: true });
 
-    ui.setSidebarTab('calendar/agenda');
+    ui.setSidebarTab('calendar/calendar');
     ui.followChatPanel('checkins');
     assert.equal(ui.sidebarTab, CHECKINS_TAB, 'Check-ins follows even from another module tab');
     assert.equal(storage.sidebarTab, CHECKINS_TAB);
@@ -255,6 +304,27 @@ await check('followChatPanel does not select a tab that is not in the DOM', asyn
     }
 });
 
+await check('with its module off, a reserved category is listed in Chats', async () => {
+    // no Check-ins tab: the scheduler module (or its WebUI extension) is off, but
+    // scheduled results and calendar reminders still land in Check-ins chats
+    const tabs = TAB_ORDER.filter(tab => tab !== CHECKINS_TAB);
+    const { chat, ui, posted } = makeEnv({ withUi: true, tabs });
+    await chat.reloadCategories();
+    assert.ok(chat.chatCategories.includes(CHECKINS_CATEGORY), 'Check-ins is in the Chats menu');
+    assert.ok(!chat.chatCategories.includes(MEETINGS_CATEGORY), 'Meetings keeps its own tab');
+    assert.equal(chat.panelUnread('chats'), 3, 'its unread results count on the Chats tab');
+
+    await chat.loadChat('chat-c');
+    assert.equal(ui.sidebarTab, '');
+    assert.equal(chat.selectedCategory, CHECKINS_CATEGORY);
+    assert.equal(chat.panel, 'chats', 'the Chats panel lists it, with its category header');
+    assert.equal(chat.chatsCategory, CHECKINS_CATEGORY, 'Chats remembers it like any category');
+
+    // Check-ins only takes scheduled chats: a new plain chat goes to General
+    await chat.newChat();
+    assert.equal(posted.find(([url]) => url === '/api/chat/new')[1].category, 'general');
+});
+
 await check('opening a chat follows its tab', async () => {
     const { chat, ui, storage } = makeEnv({ withUi: true });
 
@@ -279,7 +349,7 @@ await check('re-applying an open chat payload follows its tab', async () => {
         await tick();
         assert.equal(ui.sidebarTab, '');
 
-        await chat.reloadChat('chat-c');
+        await chat.reloadChat('chat-c', { follow: true });
         assert.equal(chat.selectedChat, 'chat-c');
         assert.equal(ui.sidebarTab, CHECKINS_TAB, 'reloading the open check-in chat follows its tab');
         assert.equal(storage.sidebarTab, CHECKINS_TAB);
@@ -287,10 +357,10 @@ await check('re-applying an open chat payload follows its tab', async () => {
     {
         const { chat, ui, storage } = makeEnv({ withUi: true });
         await chat.loadChat('chat-m');
-        ui.setSidebarTab('calendar/agenda');
+        ui.setSidebarTab('calendar/calendar');
         await tick();
 
-        await chat.reloadChat('chat-m');
+        await chat.reloadChat('chat-m', { follow: true });
         assert.equal(ui.sidebarTab, MEETINGS_TAB, 'reloading the open meeting chat follows its tab');
         assert.equal(storage.sidebarTab, MEETINGS_TAB);
     }
@@ -299,15 +369,89 @@ await check('re-applying an open chat payload follows its tab', async () => {
 await check('background reload with follow:false leaves the active module tab alone', async () => {
     const { chat, ui, storage } = makeEnv({ withUi: true });
     await chat.loadChat('chat-c');
-    ui.setSidebarTab('calendar/agenda');
+    ui.setSidebarTab('calendar/calendar');
     await tick();
-    assert.equal(ui.sidebarTab, 'calendar/agenda');
+    assert.equal(ui.sidebarTab, 'calendar/calendar');
 
     await chat.reloadChat('chat-c', { follow: false });
 
     assert.equal(chat.selectedChat, 'chat-c', 'the reload still lands in the same chat');
-    assert.equal(ui.sidebarTab, 'calendar/agenda', 'a background reload does not hijack the tab');
-    assert.equal(storage.sidebarTab, 'calendar/agenda', 'the active tab stays persisted');
+    assert.equal(ui.sidebarTab, 'calendar/calendar', 'a background reload does not hijack the tab');
+    assert.equal(storage.sidebarTab, 'calendar/calendar', 'the active tab stays persisted');
+});
+
+await check('websocket reloads (reconnect, push, sync...) never move the sidebar', async () => {
+    // reloadChat's default is a background reload: every caller is a websocket event
+    const { chat, ui, storage } = makeEnv({ withUi: true });
+    await chat.loadChat('chat-w');
+    await chat.selectCategory('general');
+    ui.setSidebarTab('mail/email');
+    await tick();
+
+    await chat.reloadChat('chat-w');
+    assert.equal(chat.selectedChat, 'chat-w');
+    assert.equal(chat.selectedCategory, 'general', 'the list keeps the category the user picked');
+    assert.equal(ui.sidebarTab, 'mail/email', 'a module tab stays open');
+    assert.equal(storage.sidebarTab, 'mail/email');
+});
+
+await check('page load keeps a saved module tab', async () => {
+    const storage = { sidebarTab: 'calendar/calendar' };
+    const { chat, ui } = makeEnv({ withUi: true, storage });
+    await chat.load();
+    assert.equal(chat.selectedChat, 'chat-w');
+    assert.equal(chat.selectedCategory, 'work', 'the open chat\'s category is still listed under Chats');
+    assert.equal(ui.sidebarTab, 'calendar/calendar', 'the saved tab survives the reload');
+    assert.equal(storage.sidebarTab, 'calendar/calendar');
+});
+
+await check('page load still loads the sidebar when the current chat fails', async () => {
+    const { chat } = makeEnv({
+        fetchImpl: async (url) => {
+            if (url.startsWith('/api/chat/current')) { throw new Error('500'); }
+            if (url.startsWith('/api/chats/summary?')) {
+                return {
+                    messages: [{ id: 'g1', category: 'general' }], has_more: false,
+                    categories: ['general'], category_counts: {}, unread_counts: {},
+                };
+            }
+            return null;
+        },
+    });
+    await chat.load();
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['g1'], 'the chat list is not left empty');
+});
+
+await check('page load does not freeze when another sidebar reload overlaps it', () => {
+    const { spawnSync } = require('node:child_process');
+    const run = spawnSync(process.execPath, [__filename], {
+        env: { ...process.env, OL_SIDEBAR_OVERLAP_CHILD: '1' },
+        timeout: 10000,
+        encoding: 'utf8',
+    });
+    assert.ok(!run.error, `the load never finished (${run.error && run.error.code})`);
+    assert.equal(run.status, 0, run.stderr);
+});
+
+await check('another tab switching chats lists the new chat\'s category', async () => {
+    const fetched = [];
+    const { chat } = makeEnv({
+        fetchImpl: async (url) => {
+            fetched.push(url);
+            if (url.startsWith('/api/chats/summary?')) {
+                return { messages: [], has_more: false, categories: ['general', 'work'] };
+            }
+            if (url.startsWith('/api/chat/current')) {
+                return { id: 'chat-x', category: 'work', turn_history: [] };
+            }
+            return null;
+        },
+    });
+    chat.selectedCategory = 'general';
+    await chat.followSwitch('chat-x');
+    assert.equal(chat.selectedCategory, 'work');
+    assert.ok(fetched.some(url => url.startsWith('/api/chats/summary?') && url.includes('category=work')),
+        'the list is refetched for the new category');
 });
 
 await check('mobile chat-row close uses closeSidebar', async () => {
@@ -423,6 +567,21 @@ await check('sidebar paging never appends the same page twice', async () => {
     assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b', 'c']);
 });
 
+await check('a chat that moves between pages is never listed twice', async () => {
+    const pages = [
+        { messages: [{ id: 'a' }, { id: 'b' }], has_more: true },
+        // 'b' was updated meanwhile and slid down to the next offset
+        { messages: [{ id: 'b' }, { id: 'c' }], has_more: false },
+    ];
+    const { chat } = makeEnv({
+        fetchImpl: async (url) => (url.startsWith('/api/chats/summary?') || url.startsWith('/api/chats?'))
+            ? pages.shift() : null,
+    });
+    await chat.reloadChats();
+    await chat.loadMoreChats();
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b', 'c']);
+});
+
 await check('initial load asks for the sidebar once, after the active category is known', async () => {
     const { chat, fetched } = makeEnv();
     await chat.load();
@@ -482,6 +641,48 @@ await check('date group collapse is a persisted view preference', async () => {
     assert.equal(reloaded.chat.isChatGroupCollapsed('last-week'), false);
 });
 
+await check('a collapsed date group still shows the open chat and unread results', async () => {
+    const storage = {};
+    const env = makeEnv({ storage });
+    env.chat.toggleChatGroup('last-week');
+    const group = {
+        key: 'last-week',
+        chats: [
+            { id: 'a', metadata: {} },
+            { id: 'b', metadata: { unread: true } },
+            { id: 'c', metadata: {} },
+        ],
+    };
+    env.chat.selectedChat = 'c';
+    const shown = group.chats.filter(chat => env.chat.chatShownInGroup(group, chat)).map(chat => chat.id);
+    assert.deepEqual(shown, ['b', 'c']);
+    assert.equal(env.chat.groupShowsChats(group), true);
+
+    env.chat.selectedChat = 'elsewhere';
+    group.chats[1].metadata.unread = false;
+    assert.equal(env.chat.groupShowsChats(group), false, 'nothing to keep: the section folds away');
+});
+
+await check('weekday date groups keep their key as days pass', () => {
+    const formatSource = fs.readFileSync(path.join(__dirname, '..', 'channels', 'webui',
+        'assets', 'js', 'utils', 'format.js'), 'utf8');
+    // the heading of a chat from Wednesday 2026-12-02, as seen on another day
+    const groupOn = (now) => {
+        const ctx = {
+            Math, isNaN,
+            Date: class extends Date {
+                constructor(...args) { super(...(args.length ? args : [now])); }
+            },
+        };
+        vm.runInNewContext(`${formatSource}\nthis.chatListGroup = chatListGroup;`, ctx);
+        return ctx.chatListGroup('2026-12-02T12:00:00');
+    };
+    const friday = groupOn('2026-12-04T12:00:00');
+    const saturday = groupOn('2026-12-05T12:00:00');
+    assert.equal(friday.label, saturday.label, 'both days show it under Wednesday');
+    assert.equal(friday.key, saturday.key, 'Wednesday keeps one key, so its collapse stays put');
+});
+
 await check('date group headers toggle their chat rows', () => {
     const start = sidebarSource.indexOf('<section class="chat-group"');
     const end = sidebarSource.indexOf('</section>', start);
@@ -493,7 +694,8 @@ await check('date group headers toggle their chat rows', () => {
         '@click="$store.chat.toggleChatGroup(group.key)"',
         'chat-group-chevron',
         'class="chat-group-count"',
-        'x-show="!$store.chat.isChatGroupCollapsed(group.key, query)"',
+        'x-show="$store.chat.groupShowsChats(group, query)"',
+        'x-show="$store.chat.chatShownInGroup(group, chat, query)"',
     ]) {
         assert.ok(section.includes(token), `chat group is missing ${token}`);
     }

@@ -30,12 +30,17 @@ function makeEnv(options = {}) {
             reloadChats: async () => {},
             reloadCategories: async () => {},
         },
+        // a regular user's settings: no channels or modules sections. the instance's
+        // voice setup comes from system data
         settings: {
             settings: {
-                channels: {
-                    settings: { webui: { stt_whisper_server_url: 'http://speech.test/v1/audio/transcriptions' } },
-                },
                 api: { voice_enabled: true },
+            },
+        },
+        system: {
+            data: {
+                stt_available: options.sttAvailable !== false,
+                stt_diarize_meetings: options.diarize !== false,
             },
         },
         voice: {
@@ -183,6 +188,24 @@ function makeEnv(options = {}) {
         assert.equal(meets.chatId, null);
         assert.equal(meets._madeChatId, null);
         assert.equal(meets.active, false);
+    }
+
+    {
+        // the settings store holds no modules section for a regular user (and none at
+        // all before Settings opens): the diarization switch must come from system data
+        const on = makeEnv();
+        assert.equal(on.meets._diarizeEnabled(), true,
+            "a regular user's settings must not turn meeting diarization off");
+        const off = makeEnv({ diarize: false });
+        assert.equal(off.meets._diarizeEnabled(), false);
+    }
+
+    {
+        // no speech server anywhere: start refuses before making a chat
+        const { meets, calls } = makeEnv({ sttAvailable: false });
+        await meets.startMeeting();
+        assert.ok(!calls.posts.some(p => p.url === '/api/chat/new'), 'no chat without a speech server');
+        assert.ok(/No transcription server/.test(meets.error || ''), `expected the server error, got ${meets.error}`);
     }
 
     console.log('meeting recording: ok');

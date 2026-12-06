@@ -11,7 +11,7 @@ const sourcePath = path.join(__dirname, '..', 'modules', 'mail', 'webui',
 const templatePath = path.join(__dirname, '..', 'modules', 'mail', 'webui',
     'templates', 'modals', 'email_message.html');
 
-function makeEnv() {
+function makeEnv({ fetchImpl = null } = {}) {
     let source;
     try {
         source = fs.readFileSync(sourcePath, 'utf8');
@@ -31,7 +31,7 @@ function makeEnv() {
             querySelector: () => null,
             documentElement: { getAttribute: () => '' },
         },
-        simpleApiFetch: async () => ({}),
+        simpleApiFetch: fetchImpl || (async () => ({})),
         simpleApiPost: async () => ({}),
     };
 
@@ -61,6 +61,30 @@ function makeEnv() {
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
+
+test('the account choice, "all accounts" included, survives a refresh', async () => {
+    const recent = [];
+    const { panel } = makeEnv({
+        fetchImpl: async (url) => {
+            if (url === '/api/ext/mail/accounts') {
+                return { accounts: [{ id: 'a', email: 'a@b.test' }, { id: 'c', email: 'c@d.test' }] };
+            }
+            recent.push(new URLSearchParams(url.split('?')[1]).get('account'));
+            return { accounts: [] };
+        },
+    });
+    await panel.refresh();
+    assert.equal(panel.account, 'a@b.test', 'the first load shows the first account');
+
+    await panel.setAccount('');
+    await panel.refresh(true);
+    assert.equal(panel.account, '', 'all accounts stays chosen after a refresh');
+    assert.equal(recent[recent.length - 1], null, 'and the refresh asks for every account');
+
+    await panel.setAccount('c@d.test');
+    await panel.refresh(true);
+    assert.equal(panel.account, 'c@d.test');
+});
 
 test('MAIL_PANEL registers as mailPanel on alpine:init', () => {
     const { panel, stores, listeners } = makeEnv();

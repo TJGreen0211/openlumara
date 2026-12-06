@@ -21,11 +21,11 @@ import channels.webui.utils as utils
 # fork: non-admins need these global WebUI values to render their own UI, but
 # none of the rest of channels/settings (which holds tokens and URLs) or
 # modules/settings (API keys) may leave the server for them.
+# the speech server URLs are not among them: they can carry credentials, and the chat
+# UI only needs to know whether they are set (/api/system/data tts_available, stt_available)
 _WEBUI_PUBLIC_KEYS = (
     "show_unsafe_settings",
     "voice_preview_style",
-    "tts_server_url",
-    "stt_whisper_server_url",
 )
 
 
@@ -175,27 +175,6 @@ def register(app, channel):
             core.config.ConfigManager(core.config.config, base_path=keys[:-1])[keys[-1]] = value
 
         return utils.api_result({"path": keys, "value": value}, success=True)
-
-    @app.post("/api/settings/model")
-    async def settings_model_set(request: fastapi.Request):
-        """Switches the active model to the given name (upstream-style alias)."""
-        data = await request.json()
-        name = (data.get("name") or "").strip()
-
-        if not name:
-            return utils.api_result("Model name cannot be empty", success=False)
-
-        channel.manager.API.set_model(name)
-
-        # fork: invalidate the requesting user's context when one is signed in.
-        username = request.session.get("username")
-        if username and hasattr(channel, "_get_user_context"):
-            context = await channel._get_user_context(username)
-        else:
-            context = channel.context
-        context.invalidate_size_cache()
-        await channel.websocket_manager.push_context_update()
-        return utils.api_result({"name": name}, success=True)
 
     @app.post("/api/settings/save")
     async def settings_save(request: fastapi.Request):
