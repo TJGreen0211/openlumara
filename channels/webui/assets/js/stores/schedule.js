@@ -24,7 +24,7 @@ const SCHEDULE_STORE = {
             this._apply(data);
             if (data.created) {
                 const chat = Alpine.store('chat');
-                await Promise.all([chat.reloadChats(), chat.reloadCategories()]);
+                await chat.reloadChats();
             }
         } catch (e) {
             console.warn('could not set up the Check-ins welcome chat:', e);
@@ -48,7 +48,7 @@ const SCHEDULE_STORE = {
             if (removing) CHAT_CACHE.delete(removing);
             // the backend moved off the deleted chat: follow it
             if (wasOpen) await chat.reloadCurrent();
-            await Promise.all([chat.reloadChats(), chat.reloadCategories()]);
+            await chat.reloadChats();
         } catch (e) {
             this.error = e.message;
         } finally {

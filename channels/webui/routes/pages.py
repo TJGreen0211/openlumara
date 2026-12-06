@@ -17,31 +17,46 @@ import channels.webui.security as security
 import channels.webui.utils as utils
 
 
+def _page_assets(channel):
+    """Asset file lists for the page, cached until the served-file hash changes.
+
+    root() used to walk the asset folders on every page load. Asset edits
+    require a restart here, and a restart recomputes _sw_version, so that is a
+    safe cache key (it also changes when a module WebUI extension is toggled).
+    """
+    version = getattr(channel, "_sw_version", None)
+    if (getattr(channel, "_page_assets_version", object()) == version
+            and hasattr(channel, "_page_assets")):
+        return channel._page_assets
+
+    assets = {
+        "css_files": utils.get_recursive_assets(
+            os.path.join(channel.assets_path, "css"), "css", skip=["code-themes"]),
+        "alpine_stores": os.listdir(os.path.join(channel.assets_path, "js", "stores")),
+        "js_utils": os.listdir(os.path.join(channel.assets_path, "js", "utils")),
+        "js_files": utils.get_recursive_assets(
+            os.path.join(channel.assets_path, "js"), "js",
+            skip=["init.js", "stores", "libs", "utils"]),
+        "ext_css_files": channel._versioned_ui_asset_urls("css"),
+        "ext_js_files": channel._versioned_ui_asset_urls("js"),
+    }
+    channel._page_assets_version = version
+    channel._page_assets = assets
+    return assets
+
+
 def register(app, channel):
     # main page
     @app.get("/")
     async def root(request: fastapi.Request):
         """The main page. This returns HTML, not JSON"""
-        css_files = utils.get_recursive_assets(
-            os.path.join(channel.assets_path, "css"), "css", skip=["code-themes"])
-        alpine_stores = os.listdir(os.path.join(channel.assets_path, "js", "stores"))
-        js_utils = os.listdir(os.path.join(channel.assets_path, "js", "utils"))
-        js_files = utils.get_recursive_assets(
-            os.path.join(channel.assets_path, "js"), "js",
-            skip=["init.js", "stores", "libs", "utils"])
+        assets = _page_assets(channel)
 
         return channel.templates.TemplateResponse(request, "index.html", {
             "version": channel.version,
             "config": channel.config,
             "asset_version": channel._sw_version,
-            "css_files": css_files,
-            "alpine_stores": alpine_stores,
-            "js_utils": js_utils,
-            "js_files": js_files,
-            # fork: version module assets with the same hash as core assets;
-            # upstream's _ui_asset_urls() stays unversioned for compatibility.
-            "ext_css_files": channel._versioned_ui_asset_urls("css"),
-            "ext_js_files": channel._versioned_ui_asset_urls("js"),
+            **assets,
             "login_enabled": channel.config.get("require_login"),
             # the sidebar gives these categories their own panels and icons
             "checkins_category": core.scheduler.CHECKINS_CATEGORY,

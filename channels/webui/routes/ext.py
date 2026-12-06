@@ -32,11 +32,9 @@ def register(app, channel):
                     full_path = os.path.realpath(os.path.join(root, rel))
                     if not full_path.startswith(root_real + os.sep) or not os.path.isfile(full_path):
                         raise fastapi.HTTPException(status_code=404, detail="Asset not found")
-                    # no-cache forces revalidation, so edited module assets never
-                    # stay stale behind a browser's heuristic cache. FileResponse
-                    # still answers unchanged files with a cheap 304.
-                    return fastapi.responses.FileResponse(
-                        full_path, headers={"Cache-Control": "no-cache"})
+                    # the app's response middleware adds immutable caching for
+                    # versioned ?v= urls and no-cache for unversioned ones.
+                    return fastapi.responses.FileResponse(full_path)
 
         # default: <module>/webui/assets/
         module_dir = channel._ui_asset_dirs().get(module_name)
@@ -49,8 +47,7 @@ def register(app, channel):
         if not full_path.startswith(module_root + os.sep) or not os.path.isfile(full_path):
             raise fastapi.HTTPException(status_code=404, detail="Asset not found")
 
-        return fastapi.responses.FileResponse(
-            full_path, headers={"Cache-Control": "no-cache"})
+        return fastapi.responses.FileResponse(full_path)
 
     def _ui_api_lookup(module_name, route_path, method, request):
         """resolve /api/ext/<module>/<path> to a bound handler.

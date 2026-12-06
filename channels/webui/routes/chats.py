@@ -249,6 +249,40 @@ def register(app, channel):
         has_more = offset + limit < len(all_chats)
         return utils.api_result({"messages": paginated, "has_more": has_more}, success=True)
 
+    @app.get("/api/chats/summary")
+    async def get_chats_summary(request: fastapi.Request):
+        """One request for the sidebar: first chat page plus its category metadata.
+
+        The separate categories/counts/unread endpoints each sorted the whole
+        index again, and page load fetched the first page twice when the open
+        chat was in a non-default category.
+        """
+        uctx, _ = await _get_uctx(channel, request)
+        offset = int(request.query_params.get("offset", 0))
+        limit = int(request.query_params.get("limit", 50))
+        category = request.query_params.get("category", None)
+
+        all_chats = uctx.chat.get_all()
+        counts, unread = {}, {}
+        for chat in all_chats:
+            key = chat.get("category")
+            counts[key] = counts.get(key, 0) + 1
+            if (chat.get("metadata") or {}).get("unread"):
+                unread[key] = unread.get(key, 0) + 1
+
+        visible = [c for c in all_chats if not category or c.get("category") == category]
+        paginated = visible[offset:offset + limit]
+        return utils.api_result({
+            "messages": [
+                listing.project_chat(c, extra_fields=("metadata", "token_usage"))
+                for c in paginated
+            ],
+            "has_more": offset + limit < len(visible),
+            "categories": uctx.chat.get_categories(),
+            "category_counts": counts,
+            "unread_counts": unread,
+        }, success=True)
+
     @app.get("/api/chats/days")
     async def get_chat_days(request: fastapi.Request):
         """Returns the day/week/month groups that have chats, newest first."""

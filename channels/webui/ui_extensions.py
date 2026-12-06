@@ -5,6 +5,7 @@ lets modules ship their own webui pieces: templates, static assets (/ext-assets/
 and API routes (served by the /api/ext dispatcher in server.py, marked with @webui.route from api.py)
 """
 
+import functools
 import os
 import importlib
 
@@ -142,6 +143,9 @@ class UiExtensionsMixin:
         env = self.templates.env
         env.loader = jinja2.ChoiceLoader(loaders)
 
+        # these helpers are redefined on every setup_ui_extensions() call, so
+        # their caches are naturally invalidated when modules are toggled.
+        @functools.lru_cache(maxsize=None)
         def _extension_templates(relative_path):
             """all module templates that mirror the given template path, sorted by module name.
             each is compiled once here, so a broken extension is skipped and logged
@@ -161,6 +165,7 @@ class UiExtensionsMixin:
                 found.append(template_name)
             return found
 
+        @functools.lru_cache(maxsize=1)
         def extension_modals():
             """auto-discovers modal templates: every .html file directly in
             <module>/webui/templates/modals/ is included by the core modal area."""
@@ -191,6 +196,7 @@ class UiExtensionsMixin:
                     found.append({"template": template_name, "config": module_config})
             return found
 
+        @functools.lru_cache(maxsize=1)
         def extension_sidebars():
             """
             auto-discovers sidebar tab panels: every .html file directly in

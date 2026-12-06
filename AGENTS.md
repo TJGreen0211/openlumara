@@ -318,10 +318,12 @@ Known gaps, highest priority first:
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
   `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js` and
-  `node tests\test_mail_panel.js`. The sidebar suite covers rendered-tab following,
-  background reloads, mobile close and viewport height; Check-ins covers unread dots,
-  Earlier rows, touch/focus actions and action errors; Meetings covers the panel list,
-  voice-off Start button and docstring; Mail covers error text.
+  `node tests\test_mail_panel.js` and `node tests\test_startup_requests.js`.
+  The sidebar suite covers rendered-tab following, background reloads, mobile close,
+  viewport height and the single initial chat-summary request; Check-ins covers unread
+  dots, Earlier rows, touch/focus actions and action errors; Meetings covers the panel
+  list, voice-off Start button and docstring; Mail covers error text; Startup covers
+  deduped system/version fetches.
   Meeting regressions:
   `node tests\test_meeting_recording.js` (stop latch, recorder flush before mic release,
   mic-only capture, failed-start chat cleanup) and

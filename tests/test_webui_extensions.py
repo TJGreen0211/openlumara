@@ -384,6 +384,13 @@ class ExtensionAssetVersioningTest(unittest.IsolatedAsyncioTestCase):
         for url in expected:
             self.assertIn(url, sw_assets)
 
+    def test_versioned_extension_assets_are_immutable(self):
+        url = self._versioned(self._expected_urls()[0])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.text[:200])
+        self.assertEqual(
+            response.headers["cache-control"], "public, max-age=31536000, immutable")
+
 
 class ServiceWorkerAssetCoverageTest(unittest.TestCase):
     def test_sw_js_has_offline_coverage_for_extension_assets(self):

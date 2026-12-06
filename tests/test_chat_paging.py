@@ -87,6 +87,12 @@ class _FakeChat:
     def _find_index(self, chat_id):
         return 0 if chat_id == "c1" else None
 
+    def get_all(self):
+        return list(self.data)
+
+    def get_categories(self):
+        return sorted({c.get("category") or "general" for c in self.data})
+
     async def get_messages(self, chat_id):
         return self.messages if chat_id == "c1" else None
 
@@ -171,6 +177,28 @@ class ChatPagingTest(unittest.IsolatedAsyncioTestCase):
         chat = self._chat("/api/chat/current?tail=5")
         self.assertEqual(len(chat["turn_history"]), 5)
         self.assertEqual(chat["turn_offset"], 95)
+
+    def test_summary_replaces_several_sidebar_requests(self):
+        self.channel.context.chat.data[0]["token_usage"] = 12
+        self.channel.context.chat.data.append({
+            "id": "c2", "title": "unread", "category": "work", "updated": "2026-12-05T12:00:00Z",
+            "token_usage": 7, "metadata": {"unread": True},
+            "messages": [{"role": "user", "content": "big"}],
+        })
+        summary = self._chat("/api/chats/summary?limit=1")
+        self.assertTrue(summary["has_more"])
+        self.assertEqual([c["id"] for c in summary["messages"]], ["c1"])
+        self.assertNotIn("messages", summary["messages"][0])
+        self.assertEqual(summary["messages"][0]["token_usage"], 12)
+        self.assertEqual(summary["categories"], ["general", "work"])
+        self.assertEqual(summary["category_counts"], {"general": 1, "work": 1})
+        self.assertEqual(summary["unread_counts"], {"work": 1})
+
+        filtered = self._chat("/api/chats/summary?limit=50&category=work")
+        self.assertFalse(filtered["has_more"])
+        self.assertEqual(filtered["messages"][0]["metadata"], {"unread": True})
+        self.assertEqual(filtered["messages"][0]["token_usage"], 7)
+        self.assertEqual(filtered["category_counts"], {"general": 1, "work": 1})
 
     def test_older_page(self):
         page = self._chat("/api/chat/c1/turns?before=70&limit=20")

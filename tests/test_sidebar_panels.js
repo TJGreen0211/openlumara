@@ -73,6 +73,14 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
         requestAnimationFrame: cb => setTimeout(cb, 0),
         simpleApiFetch: fetchImpl || (async (url) => {
             fetched.push(url);
+            if (url.startsWith('/api/chats/summary?')) {
+                return {
+                    messages: [], has_more: false,
+                    categories: ['general', 'work', CHECKINS_CATEGORY, MEETINGS_CATEGORY],
+                    category_counts: { general: 2, 'Check-ins': 1, work: 1 },
+                    unread_counts: { 'Check-ins': 1, work: 2 },
+                };
+            }
             if (url.startsWith('/api/chats?')) { return { messages: [], has_more: false }; }
             if (url === '/api/chats/categories') {
                 return ['general', 'work', CHECKINS_CATEGORY, MEETINGS_CATEGORY];
@@ -413,6 +421,48 @@ await check('sidebar paging never appends the same page twice', async () => {
     await Promise.all([first, second]);
     assert.deepEqual(moreRequests, 2, 'concurrent scroll events must share one page request');
     assert.deepEqual(chat.visibleChats.map(c => c.id), ['a', 'b', 'c']);
+});
+
+await check('initial load asks for the sidebar once, after the active category is known', async () => {
+    const { chat, fetched } = makeEnv();
+    await chat.load();
+
+    const summaries = fetched.filter(url => url.startsWith('/api/chats/summary?'));
+    assert.equal(summaries.length, 1, `expected one summary request; got ${JSON.stringify(fetched)}`);
+    assert.match(summaries[0], /category=work/, 'the summary must use the open chat\'s category');
+    assert.equal(fetched.filter(url => url === '/api/chats/categories').length, 0);
+    assert.equal(fetched.filter(url => url === '/api/chats/category_counts').length, 0);
+    assert.equal(fetched.filter(url => url === '/api/chats/unread_counts').length, 0);
+    assert.deepEqual(chat.chatCategories, ['general', 'work']);
+    assert.equal(chat.unreadCounts.work, 2);
+});
+
+await check('a sidebar refresh does not refetch summary metadata', async () => {
+    const { chat, fetched } = makeEnv();
+    await chat.reloadChats();
+    assert.equal(fetched.filter(url => url === '/api/chats/categories').length, 0);
+    assert.equal(fetched.filter(url => url === '/api/chats/category_counts').length, 0);
+    assert.equal(fetched.filter(url => url === '/api/chats/unread_counts').length, 0);
+});
+
+await check('a missing summary endpoint falls back to the legacy sidebar requests', async () => {
+    const { chat, fetched } = makeEnv({
+        fetchImpl: async (url) => {
+            fetched.push(url);
+            if (url.startsWith('/api/chats/summary?')) { throw new Error('404'); }
+            if (url.startsWith('/api/chats?')) {
+                return { messages: [{ id: 'a', category: 'work' }], has_more: false };
+            }
+            if (url === '/api/chats/categories') { return ['general', 'work']; }
+            if (url === '/api/chats/category_counts') { return { work: 1 }; }
+            if (url === '/api/chats/unread_counts') { return { work: 1 }; }
+            return null;
+        },
+    });
+    await chat.reloadChats();
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['a']);
+    assert.deepEqual(chat.chatCategories, ['general', 'work']);
+    assert.equal(chat.unreadCounts.work, 1);
 });
 
 await check('date group collapse is a persisted view preference', async () => {

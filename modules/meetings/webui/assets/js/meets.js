@@ -1186,7 +1186,7 @@ const MEETS_STORE = {
             if (chat.selectedChat === chatId) {
                 await chat.reloadCurrent();
             }
-            await Promise.all([chat.reloadChats(), chat.reloadCategories()]);
+            await chat.reloadChats();
         } catch (e) {
             console.warn("could not remove the empty meeting chat", e);
         }

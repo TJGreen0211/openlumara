@@ -44,10 +44,29 @@ def register(app, channel):
     @app.get("/api/system/data")
     async def get_data():
         """returns any relevant data for the webUI to use"""
+        api = core.config.get("api") or {}
+        channels = core.config.get("channels") or {}
+        webui = (((channels.get("settings") or {}).get("webui")) or {})
+        modules = core.config.get("modules") or {}
+        meetings = (((modules.get("settings") or {}).get("meetings")) or {})
+
+        # the full settings schema is loaded when Settings first opens. these are
+        # the few public values the chat UI needs before that, so the initial
+        # page does not have to wait on /api/settings/load or TTS voice discovery.
         data = {
             "max_context": core.config.get("api", "max_context"),
             # fork: the settings modal only shows its email tab when mail is loaded
             "mail_available": "mail" in channel.manager.modules,
+            "voice_enabled": bool(api.get("voice_enabled", True)),
+            "voice_output": api.get("voice_output", "button"),
+            "voice_auto_stop": api.get("voice_auto_stop", 3),
+            "tts_server_url": str(webui.get("tts_server_url", "") or ""),
+            "voice_preview_style": webui.get("voice_preview_style", "strip"),
+            # the meetings extension reads these before Settings is opened; the
+            # global webui URL wins over the per-user Voice URL, as in core.stt
+            "stt_whisper_server_url": str(
+                webui.get("stt_whisper_server_url", "") or api.get("voice_url", "") or ""),
+            "stt_diarize_meetings": bool(meetings.get("stt_diarize_meetings", False)),
         }
 
         return utils.api_result(data)

@@ -113,17 +113,21 @@ async def create_fastapi(channel):
     app.add_middleware(SelectiveGZipMiddleware)
 
     @app.middleware("http")
-    async def asset_cache_headers(request: fastapi.Request, call_next):
+    async def response_cache_headers(request: fastapi.Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/assets/"):
+        path = request.url.path
+        if path.startswith("/assets/") or path.startswith("/ext-assets/"):
             if request.query_params.get("v"):
-                # the templates link assets as ?v=<content hash of the webui>, so a
-                # versioned url never changes content: let the browser keep it
-                # instead of re-checking ~70 files on every page load
+                # both core and module assets are linked as ?v=<content hash>,
+                # so a versioned url never changes content: keep it instead of
+                # re-checking ~70 files on every page load
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             else:
                 # unversioned (e.g. code themes swapped in at runtime): revalidate via etag
                 response.headers["Cache-Control"] = "no-cache"
+        elif path.startswith("/api/") and "Cache-Control" not in response.headers:
+            # private, per-user JSON must never sit in a shared/browser cache
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # serve asset files (formerly /static) using fastAPI's mount()

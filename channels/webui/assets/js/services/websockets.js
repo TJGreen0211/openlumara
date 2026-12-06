@@ -369,7 +369,7 @@ async function handleWebSocketMessage(data) {
             chat._clearSendAck(runId, chatId);
             runs.finish(runId, chatId);
             chat.addCommandTurn(chatId, data);
-            await Promise.all([chat.reloadChat(chatId), chat.reloadChats(), chat.reloadCategories()]);
+            await Promise.all([chat.reloadChat(chatId), chat.reloadChats()]);
             setTimeout(() => chat.expireCommandTurn(chatId, runId), 1500);
             if (visible) { await ui.scrollToBottom(); }
             break;
@@ -520,8 +520,19 @@ async function handleWebSocketMessage(data) {
             const sys = Alpine.store("system");
             sys.running = true;
             sys.restarting = false;
-            await sys.loadData();
-            Alpine.store('update').check();
+            // Consume the first `ready` explicitly. init.js already started
+            // the data load and version check, so just wait for that in-flight
+            // load if it has not finished. Every later `ready` is a reconnect
+            // or restart and must refresh both.
+            const firstReady = !sys.readySeen;
+            sys.readySeen = true;
+            if (firstReady) {
+                if (sys._loadPromise) { await sys._loadPromise; }
+                else if (!sys.loaded) { await sys.loadData(); }
+            } else {
+                await sys.loadData();
+                Alpine.store('update').check();
+            }
             break;
         }
 
@@ -726,7 +737,6 @@ async function afterTurnUpdate(run, chat, ui) {
 
     if (current_segment.is_cmd) {
         await chat.reloadChats();
-        await chat.reloadCategories();
     }
 
     // file tools stream before their writes land: record the site against this

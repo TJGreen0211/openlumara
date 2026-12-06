@@ -66,10 +66,9 @@ document.addEventListener('alpine:init', async () => {
         connectWebSocket(),
         // report the user's timezone (per-user) so the AI reflects it, not the server's
         reportDetectedTimezone(),
-        // fetch any relevant system data (like system logs, max context, etc)
+        // fetch any relevant system data (logs, max context, and the public
+        // voice flags the chat UI needs before Settings has been opened)
         Alpine.store('system').loadData(),
-        // load settings for feature flags (voice_enabled, etc)
-        Alpine.store('settings').init(),
         // pull the user's name from memory once for the new-chat greeting
         Alpine.store('ui').loadGreetingName(),
         // initialize users store (sets isAdmin flag)

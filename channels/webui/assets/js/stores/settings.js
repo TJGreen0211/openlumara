@@ -1,3 +1,11 @@
+// A few Settings templates bind these labels even while the modal is hidden.
+// The full maps arrive when Settings first opens; these placeholders keep
+// Alpine from evaluating `categories.appearance.title` against undefined.
+const SETTINGS_CATEGORY_PLACEHOLDERS = {
+    appearance: { title: '', description: '' },
+    audio: { title: '', description: '' },
+};
+
 SETTINGS_STORE = {
     // --- API State ---
     apiStatus: false,
@@ -5,9 +13,9 @@ SETTINGS_STORE = {
     
     // --- Settings Data ---
     settings: {},
-    originalCategories: {},
+    originalCategories: JSON.parse(JSON.stringify(SETTINGS_CATEGORY_PLACEHOLDERS)),
     changedModuleSettings: new Set(),
-    categories: {},
+    categories: JSON.parse(JSON.stringify(SETTINGS_CATEGORY_PLACEHOLDERS)),
 
     activeCategory: null,
     loading: false,
@@ -83,11 +91,9 @@ SETTINGS_STORE = {
     },
 
     // --- Init & Load ---
-    async init() {
-        // load() already checks the API connection
-        await this.load();
-    },
-
+    // load() runs when Settings first opens, not on page load: it fetches the
+    // module schema, system prompt and TTS voice list, none of which the chat
+    // needs. ui.openModal('settings') calls it before showing the modal.
     async load() {
         this.loading = true;
         this.error = null;

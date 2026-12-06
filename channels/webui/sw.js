@@ -11,30 +11,34 @@ const ASSETS_TO_CACHE = [
 
 console.log('Service Worker loaded: {{VERSION}}');
 
+// ~70 versioned files used to be fetched at once, competing with the page's
+// own chat/API requests on a first visit. Small batches still warm the cache
+// quickly without starving the visible page.
+const PRECACHE_CONCURRENCY = 8;
+
 self.addEventListener('install', (event) => {
   console.log('Installing Service Worker...');
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => {
+      .then(async (cache) => {
         console.log(`Caching ${ASSETS_TO_CACHE.length} assets...`);
 
-        return Promise.all(
-          ASSETS_TO_CACHE.map((url) => {
-            return fetch(url).then((response) => {
+        for (let i = 0; i < ASSETS_TO_CACHE.length; i += PRECACHE_CONCURRENCY) {
+          const batch = ASSETS_TO_CACHE.slice(i, i + PRECACHE_CONCURRENCY);
+          await Promise.all(batch.map(async (url) => {
+            try {
+              const response = await fetch(url);
               if (!response.ok) {
                 console.error(`Failed to fetch ${url}: ${response.status}`);
-                return null;
+                return;
               }
-              console.log(`Cached: ${url}`);
-              return cache.put(url, response);
-            }).catch((err) => {
+              await cache.put(url, response);
+            } catch (err) {
               console.error(`Error fetching ${url}:`, err.message);
-              return null;
-            });
-          })
-        ).then(() => {
-          console.log('Service Worker installed successfully');
-        });
+            }
+          }));
+        }
+        console.log('Service Worker installed successfully');
       })
       .catch((err) => {
         console.error('Installation failed:', err);
@@ -82,6 +86,11 @@ self.addEventListener('fetch', (event) => {
   // the hash, which is a new url (and a new service worker that drops this
   // cache). serve them cache-first so a page load doesn't wait on ~70 requests
   const url = new URL(request.url);
+
+  // API responses are private, per-user and often change between requests;
+  // the service worker has no useful role in serving them.
+  if (url.pathname.startsWith('/api/')) { return; }
+
   if ((url.pathname.startsWith('/assets/') || url.pathname.startsWith('/ext-assets/'))
       && url.searchParams.has('v')) {
     event.respondWith(

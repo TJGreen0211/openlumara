@@ -208,24 +208,14 @@ CHAT_STORE = {
     _sendAckTimers: {},
 
     async load() {
-        // called by Alpine.init
-        // the sidebar lists load alongside the chat; the chat shows as soon as it arrives
-        const listedCategory = this.selectedCategory;
-        const lists = Promise.allSettled([this.reloadChats(), this.reloadCategories()]);
-
+        // called by Alpine.init: the chat is what the user is waiting for, so
+        // ask for it first. The sidebar is fetched once after _showChat has
+        // settled the active category (the old flow often listed twice).
         const result = await simpleApiFetch(`/api/chat/current?${TAIL_QUERY}`);
         if (!result) { return }
 
-        // showing the chat selects its category; the list above was fetched for the
-        // default one, and the sidebar hides every chat outside the selected category,
-        // so it came up empty until a category was clicked. fetch the right list
-        // (a newer reloadChats supersedes the one still in flight)
         this._showChat(result);
-        if (this.selectedCategory !== listedCategory) {
-            await Promise.allSettled([lists, this.reloadChats()]);
-        } else {
-            await lists;
-        }
+        await this.reloadChats();
 
         // ensure the chat exists in the visible sidebar list before scrolling
         // (only possible when it belongs to the currently selected category)
@@ -565,13 +555,33 @@ CHAT_STORE = {
         // so a sidebar scrolled down doesn't jump back to the top
         const seq = ++this._chatsSeq;
         this._chatsLoading = true;
+        const limit = Math.max(this.chatLimit, this.chatOffset);
         try {
-            const result = await this._fetchChatsPage(0, Math.max(this.chatLimit, this.chatOffset));
-            if (!result || seq !== this._chatsSeq) { return; }
+            let result;
+            try {
+                result = await this._fetchChatsSummary(0, limit);
+            } catch (err) {
+                // an older backend (or a rollback with newer cached assets)
+                // has no summary endpoint: keep the UI usable with the
+                // original list and metadata routes
+                console.warn('chat summary unavailable; using legacy sidebar requests', err);
+                result = null;
+            }
+            if (!result || seq !== this._chatsSeq) {
+                if (seq !== this._chatsSeq) { return; }
+                result = await this._fetchChatsPage(0, limit);
+                await this.reloadCategories();
+                if (seq !== this._chatsSeq) { return; }
+            }
 
             this.visibleChats = result.messages;
             this.chatOffset = result.messages.length;
             this.hasMoreChats = result.has_more;
+            // the summary carries the metadata that used to be three separate
+            // requests, so the sidebar never waits for a second round trip
+            this.categories = result.categories || this.categories;
+            this.categoryCounts = result.category_counts || this.categoryCounts;
+            this.unreadCounts = result.unread_counts || this.unreadCounts;
         } finally {
             // an older reload must not clear the flag for a newer one
             if (seq === this._chatsSeq) { this._chatsLoading = false; }
@@ -634,6 +644,11 @@ CHAT_STORE = {
         return await simpleApiFetch(`/api/chats?offset=${offset}&limit=${limit}${catParam}`);
     },
 
+    async _fetchChatsSummary(offset, limit) {
+        const catParam = this.selectedCategory ? `&category=${encodeURIComponent(this.selectedCategory)}` : '';
+        return await simpleApiFetch(`/api/chats/summary?offset=${offset}&limit=${limit}${catParam}`);
+    },
+
     async newChat() {
         // memory may have changed since page load; refresh the greeting name
         Alpine.store('ui').loadGreetingName(true);
@@ -662,7 +677,7 @@ CHAT_STORE = {
         this._showChat(result);
 
         // the chat itself was just fetched, so only the sidebar needs a refresh
-        await Promise.all([this.reloadChats(), this.reloadCategories()]);
+        await this.reloadChats();
     },
 
     // returns the new chat's id: callers that must keep writing to this chat (a
@@ -675,7 +690,7 @@ CHAT_STORE = {
         if (result) {
             this.selectedCategory = result.category;
             this._showChat(result);
-            await Promise.all([this.reloadChats(), this.reloadCategories()]);
+            await this.reloadChats();
         }
         return newId;
     },
@@ -706,7 +721,6 @@ CHAT_STORE = {
         }
 
         await this.reloadChats();
-        await this.reloadCategories();
     },
 
     async moveChatToCategory(chatId, targetCategory) {
@@ -727,7 +741,6 @@ CHAT_STORE = {
         }
 
         await this.reloadChats();
-        await this.reloadCategories();
         // that was the last chat in the category being viewed (eg. the last meeting
         // moved out of Meetings): the category is gone, so follow the chat
         if (!this.categories.includes(this.selectedCategory)) {

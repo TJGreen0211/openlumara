@@ -37,6 +37,9 @@ function makeEnv() {
         simpleSocketSend: async (data) => { sent.push(data); return true; },
         simpleApiFetch: async (url) => {
             fetched.push(url);
+            if (url.startsWith('/api/chats/summary?')) {
+                return { messages: [], has_more: false, categories: [], category_counts: {}, unread_counts: {} };
+            }
             if (url.startsWith('/api/chats?')) { return { messages: [], has_more: false }; }
             if (url === '/api/chats/categories') { return []; }
             if (url === '/api/chats/category_counts') { return {}; }
