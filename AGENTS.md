@@ -304,8 +304,8 @@ Known gaps, highest priority first:
   the whole sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab,
   collapse and width are kept in localStorage. On phones the tab bar sits at the top of
   the slide-over sidebar (`min(88vw, 360px)`; `responsive.css` lifts sidebar.css's 288px
-  cap), its tabs share the row down to 28px each, and a row that still overflows fades
-  at its clipped edge; `components/sidebar_swipe.js` (upstream's) opens and closes it
+  cap), and tabs that don't fit scroll, with a fade at the clipped edge
+  (`more-before`/`more-after`); `components/sidebar_swipe.js` (upstream's) opens and closes it
   with an edge swipe. Mobile chat rows and global-search results also use
   `ui.closeSidebar()` instead of assigning `showSidebar`, so the Android back gesture
   closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the

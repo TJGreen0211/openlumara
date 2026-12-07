@@ -249,15 +249,9 @@ body:has(.sidebar-resizer:active) {
         min-width: 0;
     }
 
-    /* fork: the tabs share the row (44px each left Email, Memories and Docs scrolled out
-       of sight). past what fits it still scrolls, and the clipped edge fades
+    /* fork: tabs that don't fit scroll out of sight; the clipped edge fades
        (more-before/more-after, set in sidebar.html) so the hidden tabs are noticed */
-    .sidebar-tabbar {
-        padding-inline: 4px;
-    }
-
     .sidebar-tab-list {
-        gap: 0;
         scrollbar-width: none;
         --fade-start: 0px;
         --fade-end: 0px;
@@ -267,25 +261,17 @@ body:has(.sidebar-resizer:active) {
         }
 
         &.more-before {
-            --fade-start: 28px;
+            --fade-start: 44px;
         }
 
         &.more-after {
-            --fade-end: 28px;
+            --fade-end: 44px;
         }
 
         &.more-before,
         &.more-after {
             mask-image: linear-gradient(to right, transparent, #000 var(--fade-start),
                 #000 calc(100% - var(--fade-end)), transparent);
-        }
-
-        .sidebar-tab {
-            flex: 1 1 0;
-            width: auto;
-            /* 28px fits eight tabs (Terminal on) in a 360px phone's sidebar */
-            min-width: 28px;
-            max-width: 44px;
         }
     }
 
