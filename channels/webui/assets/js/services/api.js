@@ -24,7 +24,10 @@ async function simpleApiPost(url, content=null) {
             // the token is checked by routes that need it (e.g. /api/ext/ writes)
             headers: {
                 "Content-Type": "application/json",
-                "X-CSRF-Token": document.documentElement.getAttribute('data-csrf-token') || ''
+                "X-CSRF-Token": document.documentElement.getAttribute('data-csrf-token') || '',
+                // a chat change is broadcast to the user's other tabs with this as its
+                // origin, so this tab can skip its own echo
+                "X-Client-Id": CLIENT_ID
             },
             body: JSON.stringify(content)
         })

@@ -4,8 +4,15 @@
     <div class="email-header">
         <span class="email-title">Email</span>
         <div class="email-header-actions">
-            <button type="button" class="email-action" @click="refresh(true)" :disabled="!!loading">Refresh</button>
-            <button type="button" class="email-action" @click="$store.ui.openSettings('mail')">Manage accounts</button>
+            {# icon buttons, like the other panels' headers #}
+            <button type="button" class="email-icon-btn" title="Manage accounts" aria-label="Manage accounts"
+                    @click="$store.ui.openSettings('mail')">
+                {% include 'svg/gear.svg' %}
+            </button>
+            <button type="button" class="email-icon-btn" title="Refresh" aria-label="Refresh"
+                    @click="refresh(true)" :disabled="!!loading">
+                {% include 'svg/reload.svg' %}
+            </button>
         </div>
     </div>
 

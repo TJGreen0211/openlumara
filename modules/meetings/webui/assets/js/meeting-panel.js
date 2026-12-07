@@ -196,6 +196,13 @@ document.addEventListener("alpine:init", () => {
     Alpine.store("meetingPanel", MEETING_PANEL);
 });
 
+// fork: a chat was made, renamed, moved or deleted in another tab or on another
+// device. only a panel that has loaded before reloads (it loads when its tab opens)
+window.addEventListener("chats-changed", () => {
+    const panel = Alpine.store("meetingPanel");
+    if (panel && panel._seq > 0) panel.load();
+});
+
 function meetingPanelComponent() {
     return Alpine.store("meetingPanel");
 }

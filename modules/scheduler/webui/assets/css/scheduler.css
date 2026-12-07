@@ -281,20 +281,18 @@
     border-top: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
 }
 
+/* a plain section label over Earlier's date groups: boxed like them, it read as a
+   second, empty date heading stacked on the first */
 .sched-panel .sched-earlier-title {
-    display: flex;
-    align-items: center;
     box-sizing: border-box;
     width: 100%;
-    margin: 2px 0 -1px;
-    padding: 8px 12px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm, 8px);
-    background: color-mix(in srgb, var(--bg-tertiary, #111115) 60%, transparent);
+    padding: 2px 4px;
     font-size: var(--text-xs, 11px);
     font-weight: 600;
     line-height: 1.3;
-    color: var(--text-secondary, #999);
+    color: var(--text-muted, #777);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
 }
 
 .sched-panel .sched-earlier-row {

@@ -29,7 +29,7 @@ function fakeTabButtons(tabs = TAB_ORDER) {
     return tabs.map(tab => ({ dataset: { tab } }));
 }
 
-function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = null } = {}) {
+function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = null, messagesEl = null } = {}) {
     const fetched = [];
     const posted = [];
     const styleValues = {};
@@ -51,9 +51,9 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
     const context = {
         console: { log() {}, warn() {}, error() {} },
         setTimeout, clearTimeout, Promise, JSON, Math, Date, Map, Set,
-        Object, Array, Number, String, Boolean, RegExp,
+        Object, Array, Number, String, Boolean, RegExp, performance,
         document: {
-            getElementById: () => null,
+            getElementById: id => (id === 'messages' ? messagesEl : null),
             querySelector: () => null,
             querySelectorAll: (selector) => selector === '.sidebar-tab-list .sidebar-tab[data-tab]'
                 ? buttons : [],
@@ -63,7 +63,8 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
                 classList: { toggle() {} },
             },
         },
-        window: { innerWidth: 1280, innerHeight: 800, addEventListener() {} },
+        window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, dispatchEvent() {} },
+        CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
         localStorage: {
             getItem: (key) => (key in storage ? storage[key] : null),
             setItem: (key, value) => { storage[key] = String(value); },
@@ -497,6 +498,47 @@ await check('_updateViewportHeight keeps the resting height while the composer k
     assert.equal(env.ui._layoutHeight, 900);
     assert.equal(env.styleValues['--visual-viewport-height'], '900px');
     assert.equal(env.ui._composerKeyboardOpen, true, 'keyboard state is preserved');
+});
+
+// a fake #messages: scrollTop clamps like a real scroll container's
+function fakeMessages({ scrollHeight, clientHeight }) {
+    const listeners = {};
+    let top = 0;
+    return {
+        scrollHeight, clientHeight,
+        get scrollTop() { return top; },
+        set scrollTop(value) { top = Math.max(0, Math.min(value, this.scrollHeight - this.clientHeight)); },
+        addEventListener(name, fn) { (listeners[name] ||= new Set()).add(fn); },
+        removeEventListener(name, fn) { listeners[name]?.delete(fn); },
+        fire(name) { for (const fn of [...(listeners[name] || [])]) { fn({ type: name }); } },
+        listening(name) { return (listeners[name]?.size || 0) > 0; },
+    };
+}
+
+await check('a newly opened chat stays at the bottom while its turns get their real heights', async () => {
+    // replies the browser hasn't laid out yet count as 400px (content-visibility), so
+    // the first scroll lands short of the bottom once they measure taller
+    const el = fakeMessages({ scrollHeight: 2000, clientHeight: 600 });
+    const env = makeEnv({ withUi: true, messagesEl: el });
+    await env.ui.forceScrollToBottom();
+    assert.equal(el.scrollTop, 1400, 'the first scroll reaches the estimated bottom');
+    el.scrollHeight = 3500;
+    await delay(30);
+    assert.equal(el.scrollTop, 2900, 'the view follows the real bottom');
+    el.scrollHeight = 3800;
+    el.fire('load');
+    assert.equal(el.scrollTop, 3200, 'an image loading in the chat keeps it at the bottom');
+});
+
+await check('pinning to the bottom lets go as soon as the user scrolls', async () => {
+    const el = fakeMessages({ scrollHeight: 2000, clientHeight: 600 });
+    const env = makeEnv({ withUi: true, messagesEl: el });
+    await env.ui.forceScrollToBottom();
+    el.fire('wheel');
+    el.scrollHeight = 3500;
+    await delay(30);
+    assert.equal(el.scrollTop, 1400, 'the user keeps the position they scrolled to');
+    assert.equal(el.listening('wheel') || el.listening('load'), false, 'its listeners are removed');
 });
 
 await check('legacy saved tabs migrate to module-backed ids', async () => {

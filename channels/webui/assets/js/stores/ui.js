@@ -459,10 +459,58 @@ UI_STORE = {
         const el = document.getElementById(containerId);
         if (!el) return;
 
-        Alpine.nextTick(() => {
-            el.scrollTop = el.scrollHeight;
-            this.shouldScroll = true;
-        });
+        await Alpine.nextTick();
+        el.scrollTop = el.scrollHeight;
+        this.shouldScroll = true;
+        this.pinToBottom(containerId);
+    },
+
+    /*
+     * The first scroll after a chat is shown lands on estimated heights: an
+     * assistant reply the browser hasn't laid out yet counts as 400px
+     * (content-visibility, css/base/content_visibility.css), and images load
+     * later. Once the real heights arrive the bottom moves further down while
+     * scrollTop stays put, which leaves a freshly opened chat short of its end.
+     * This keeps following the bottom for a moment, and stops as soon as the
+     * user scrolls, touches or presses a key in the view, or the view is
+     * pinned again.
+     */
+    pinToBottom(containerId = 'messages', duration = 1500) {
+        const el = document.getElementById(containerId);
+        if (!el) return;
+
+        this._pinCancel?.();
+        let active = true;
+        const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+        const stop = () => {
+            if (!active) return;
+            active = false;
+            inputs.forEach(name => el.removeEventListener(name, stop, true));
+            el.removeEventListener('load', follow, true);
+            if (this._pinCancel === stop) this._pinCancel = null;
+        };
+        const follow = () => {
+            if (!active || !this.shouldScroll) return;
+            if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+                el.scrollTop = el.scrollHeight;
+            }
+        };
+        this._pinCancel = stop;
+        inputs.forEach(name => el.addEventListener(name, stop, { capture: true, passive: true }));
+        // image loads don't bubble, but they can be caught on the way down
+        el.addEventListener('load', follow, true);
+
+        const until = performance.now() + duration;
+        const step = () => {
+            if (!active) return;
+            follow();
+            if (performance.now() < until) {
+                requestAnimationFrame(step);
+            } else {
+                stop();
+            }
+        };
+        requestAnimationFrame(step);
     },
 
     /*

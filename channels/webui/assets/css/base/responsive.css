@@ -79,6 +79,8 @@
         /* leave a tap strip for the backdrop on the right */
         min-width: 0;
         width: min(88vw, 360px) !important;
+        /* sidebar.css caps the desktop sidebar at 288px, which held this to 288 too */
+        max-width: none !important;
         overflow: hidden;
     }
 

@@ -34,7 +34,29 @@
         },
     }">
     <nav class="sidebar-tabbar" aria-label="Sidebar tabs">
-        <div class="sidebar-tab-list">
+        {# fork: on phones the tabs run in a row that can scroll; more-before/more-after
+           fade the clipped edge, and the active tab is scrolled into view when shown #}
+        <div class="sidebar-tab-list"
+            x-data="{
+                before: false,
+                after: false,
+                edges() {
+                    const el = this.$el;
+                    this.before = el.scrollLeft > 1;
+                    this.after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+                },
+                showActive() {
+                    this.$nextTick(() => {
+                        this.$el.querySelector('.sidebar-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                        this.edges();
+                    });
+                },
+            }"
+            x-init="edges(); new ResizeObserver(() => edges()).observe($el);
+                    $watch('$store.ui.sidebarTab', () => showActive());
+                    $watch('$store.ui.showSidebar', (shown) => { if (shown) showActive(); })"
+            @scroll.passive="edges()"
+            :class="{ 'more-before': before, 'more-after': after }">
             <button type="button" class="sidebar-tab" data-tab=""
                 :class="{ 'active': $store.ui.sidebarTab === '' }"
                 title="Chats"
@@ -231,6 +253,7 @@
     </template>
 
     <div class="search">
+        <span class="search-icon" aria-hidden="true">{% include 'svg/search.svg' %}</span>
         <input name="search" type="text" x-model="query" aria-label="Search chats"
                placeholder="Search chats"
                x-ref="chatSearch" @keydown.escape="query && ($event.stopPropagation(), query = '')">

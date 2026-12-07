@@ -90,7 +90,16 @@ async def _get_prompt(uctx):
     return utils.api_result(sysprompt[-1].get("content"))
 
 
-async def _set_category(uctx, chat_id, data):
+async def _announce(channel, username, request, message):
+    """fork: tell the user's other tabs and devices about a chat change, as upstream's
+    chat ops do for every client. origin lets the tab that made it skip the echo."""
+    origin = request.headers.get("x-client-id")
+    if origin:
+        message = {**message, "origin": origin}
+    await channel.websocket_manager.broadcast(message, username=username)
+
+
+async def _set_category(uctx, chat_id, data, announce=None):
     """fork: shared by /api/chat/category/* and the upstream set-category alias."""
     try:
         # an empty name is refused, as upstream does, rather than meaning General
@@ -106,6 +115,8 @@ async def _set_category(uctx, chat_id, data):
             return utils.api_result(f"That chat can't go in {category}", success=False)
 
         await uctx.chat.set("category", category, index=index)
+        if announce:
+            await announce({"type": "chat_metadata_updated", "id": chat_id, "category": category})
         return utils.api_result(success=True)
     except Exception as e:
         return utils.api_result(str(e), success=False)
@@ -494,7 +505,7 @@ def register(app, channel):
     @app.post("/api/chat/new")
     async def chat_new(request: fastapi.Request):
         """Creates a new chat, optionally with category, title and metadata."""
-        uctx, _ = await _get_uctx(channel, request)
+        uctx, username = await _get_uctx(channel, request)
         category = "general"
         title = None
         metadata = None
@@ -519,12 +530,16 @@ def register(app, channel):
         if isinstance(metadata, dict):
             kwargs["metadata"] = metadata
 
-        return utils.api_result(await uctx.chat.new(**kwargs))
+        new_id = await uctx.chat.new(**kwargs)
+        # fork: the new chat is the user's current one now: their other tabs and
+        # devices follow it, as upstream's op_chat_new tells every client
+        await _announce(channel, username, request, {"type": "chat_switched", "id": new_id})
+        return utils.api_result(new_id)
 
     @app.post("/api/chat/rename/{chat_id}")
     async def chat_rename(chat_id: str, request: fastapi.Request):
         """Renames a chat by its ID."""
-        uctx, _ = await _get_uctx(channel, request)
+        uctx, username = await _get_uctx(channel, request)
         try:
             data = await request.json()
             new_title = data.get("title", "").strip()
@@ -536,6 +551,8 @@ def register(app, channel):
                 return utils.api_result("Chat not found", success=False)
 
             await uctx.chat.set("title", new_title, index=index)
+            await _announce(channel, username, request,
+                            {"type": "chat_metadata_updated", "id": chat_id, "title": new_title})
             return utils.api_result(success=True)
         except Exception as e:
             return utils.api_result(str(e), success=False)
@@ -547,20 +564,32 @@ def register(app, channel):
         # fork: drop the pending hook before cancelling a draining worker
         channel.websocket_manager.deferred_switches.pop((username, chat_id), None)
         await channel.websocket_manager.cancel_chat_runs(username, chat_id)
-        await uctx.chat.delete(chat_id)
+        was_current = listing._current_chat_id(uctx) == chat_id
+        if await uctx.chat.delete(chat_id) is False:
+            return utils.api_result(success=True)
+        # fork: other tabs and devices drop it from their lists; if it was the open
+        # chat they follow the backend to the one it moved to, as upstream's
+        # op_chat_delete does
+        await _announce(channel, username, request,
+                        {"type": "chat_metadata_updated", "id": chat_id, "deleted": True})
+        current = listing._current_chat_id(uctx)
+        if was_current and current:
+            await _announce(channel, username, request, {"type": "chat_switched", "id": current})
         return utils.api_result(success=True)
 
     @app.post("/api/chat/set-category/{chat_id}")
     async def chat_set_category(chat_id: str, request: fastapi.Request):
         """fork: upstream-style alias of the current category endpoint."""
-        uctx, _ = await _get_uctx(channel, request)
-        return await _set_category(uctx, chat_id, await request.json())
+        uctx, username = await _get_uctx(channel, request)
+        return await _set_category(uctx, chat_id, await request.json(),
+                                   lambda message: _announce(channel, username, request, message))
 
     @app.post("/api/chat/category/{chat_id}")
     async def chat_set_category_fork(chat_id: str, request: fastapi.Request):
         """Changes the category of a chat by its ID."""
-        uctx, _ = await _get_uctx(channel, request)
-        return await _set_category(uctx, chat_id, await request.json())
+        uctx, username = await _get_uctx(channel, request)
+        return await _set_category(uctx, chat_id, await request.json(),
+                                   lambda message: _announce(channel, username, request, message))
 
     @app.post("/api/chat/seen/{chat_id}")
     async def chat_seen(chat_id: str, request: fastapi.Request):

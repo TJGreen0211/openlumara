@@ -334,6 +334,12 @@ window.addEventListener("chat-unread-updated", () => {
     if (panel && panel.loaded) panel.load();
 });
 
+// fork: a chat was made, renamed, moved or deleted in another tab or on another device
+window.addEventListener("chats-changed", () => {
+    const panel = Alpine.store("schedulerPanel");
+    if (panel && panel.loaded) panel.load();
+});
+
 // -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
 // fresh Proxy per mount (see shell.js shellTermComponent for why x-data
 // must never receive the store object directly)

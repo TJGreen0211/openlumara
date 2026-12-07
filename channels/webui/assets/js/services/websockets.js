@@ -570,6 +570,19 @@ async function handleWebSocketMessage(data) {
             break;
 
         case "chat_metadata_updated":
+            // this tab's own rename/move/delete echoing back: it already updated itself
+            if (data.origin && data.origin === CLIENT_ID) { break; }
+            // a chat was renamed, moved or deleted in another tab or on another device
+            if (data.deleted || data.title !== undefined || data.category !== undefined) {
+                window.dispatchEvent(new CustomEvent('chats-changed', { detail: { id: data.id } }));
+            }
+            if (data.deleted) {
+                chat.forgetChat(data.id);
+                // the open chat is gone: show the one the backend is on now
+                if (data.id === chat.selectedChat) { await chat.reloadCurrent(); }
+                await chat.reloadChats();
+                break;
+            }
             // a scheduled result arrived (or was seen), or a job made its own chat
             if (data.unread !== undefined || data.created) {
                 await chat.reloadCategories();
@@ -585,6 +598,7 @@ async function handleWebSocketMessage(data) {
                 break;
             }
             if (data.title) { chat.chat.title = data.title; }
+            if (data.category) { chat.chat.category = data.category; }
             if (data.tags) { chat.chat.tags = data.tags; }
             if (data.metadata) { chat.chat.metadata = data.metadata; }
             await chat.reloadChats();

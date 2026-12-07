@@ -249,6 +249,46 @@ body:has(.sidebar-resizer:active) {
         min-width: 0;
     }
 
+    /* fork: the tabs share the row (44px each left Email, Memories and Docs scrolled out
+       of sight). past what fits it still scrolls, and the clipped edge fades
+       (more-before/more-after, set in sidebar.html) so the hidden tabs are noticed */
+    .sidebar-tabbar {
+        padding-inline: 4px;
+    }
+
+    .sidebar-tab-list {
+        gap: 0;
+        scrollbar-width: none;
+        --fade-start: 0px;
+        --fade-end: 0px;
+
+        &::-webkit-scrollbar {
+            display: none;
+        }
+
+        &.more-before {
+            --fade-start: 28px;
+        }
+
+        &.more-after {
+            --fade-end: 28px;
+        }
+
+        &.more-before,
+        &.more-after {
+            mask-image: linear-gradient(to right, transparent, #000 var(--fade-start),
+                #000 calc(100% - var(--fade-end)), transparent);
+        }
+
+        .sidebar-tab {
+            flex: 1 1 0;
+            width: auto;
+            /* 28px fits eight tabs (Terminal on) in a 360px phone's sidebar */
+            min-width: 28px;
+            max-width: 44px;
+        }
+    }
+
     .sidebar-tabbar-footer {
         flex-direction: row;
         margin-top: 0;
@@ -285,9 +325,11 @@ body:has(.sidebar-resizer:active) {
         font-size: 0.95rem;
     }
 
+    /* 16px keeps iOS from zooming in on focus. only the vertical padding changes:
+       the left padding makes room for the search icon */
     #chat-list .search input[name="search"] {
         font-size: 16px;
-        padding: 8px 0;
+        padding-block: 8px;
     }
 
     #chat-list .search .filter-cap {
@@ -787,28 +829,55 @@ body:has(.sidebar-resizer:active) {
         }
     }
 
+    /* shaped like the chat cards and date headings below it: full column width, their
+       radius and fill, no outline until focused. the icon sits under the category
+       header's icon and the text under its name */
     .search {
-        padding: 10px;
+        padding: 0 0 10px;
         border-bottom: 1px solid var(--border-sidebar);
         position: relative;
         display: flex;
         flex-wrap: wrap;
 
+        .search-icon {
+            position: absolute;
+            top: 18px;
+            left: 12px;
+            transform: translateY(-50%);
+            display: flex;
+            color: var(--text-muted);
+            pointer-events: none;
+            transition: color 0.15s ease;
+
+            svg {
+                width: 16px;
+                height: 16px;
+            }
+        }
+
+        &:focus-within .search-icon {
+            color: var(--text-secondary);
+        }
+
         input {
             width: 100%;
             box-sizing: border-box;
-            padding: 9px 12px;
+            padding: 9px 12px 9px 36px;
             background: var(--bg-tertiary) !important;
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-md);
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
             color: var(--text-primary);
             font-size: var(--text-sm);
             outline: none;
-            transition: all 0.2s ease;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
             height: 36px;
 
             &::placeholder {
                 color: var(--text-muted);
+            }
+
+            &:hover {
+                border-color: var(--border-color);
             }
         }
         input:focus {
@@ -823,8 +892,8 @@ body:has(.sidebar-resizer:active) {
 
         .search-clear {
             position: absolute;
-            top: 50%;
-            right: 16px;
+            top: 18px;
+            right: 6px;
             transform: translateY(-50%);
             display: flex;
             align-items: center;

@@ -295,7 +295,10 @@ CHAT_STORE = {
 
         if (!result) { return; }
         this.selectedCategory = result.category;
-        this._showChat(result, { view: result.id === this.selectedChat });
+        const view = result.id === this.selectedChat;
+        this._showChat(result, { view });
+        // the cached copy shown first may have been missing the newest turns
+        if (view && cached && Alpine.store('ui').shouldScroll) { Alpine.store('ui').forceScrollToBottom(); }
     },
 
     async followSwitch(chatId) {
@@ -315,10 +318,15 @@ CHAT_STORE = {
         if (!result || seq !== this._loadSeq) { return; }
 
         const moved = result.category !== this.selectedCategory;
+        // a chat made in another tab or on another device isn't in this list yet
+        const listed = this.visibleChats.some(c => c.id === result.id);
         this.selectedCategory = result.category;
         this._showChat(result);
         // the list only holds the old category's chats: without this it reads "no chats"
-        if (moved) { await this.reloadChats(); }
+        if (moved || !listed) {
+            await this.reloadChats();
+            window.dispatchEvent(new CustomEvent('chats-changed', { detail: { id: result.id } }));
+        }
     },
 
     _supersedeLoads() {
@@ -431,6 +439,8 @@ CHAT_STORE = {
         if (!saved || saved.atBottom) {
             el.scrollTop = el.scrollHeight;
             ui.shouldScroll = true;
+            // the swapped-in turns are new DOM, measured at estimated heights at first
+            ui.pinToBottom();
         } else {
             const turnEl = saved.anchor
                 ? el.querySelector(`.turn[data-turn-key="${CSS.escape(saved.anchor.key)}"]`)
@@ -771,7 +781,7 @@ CHAT_STORE = {
         if (!confirm("Are you sure you want to delete this chat?")) { return }
 
         await simpleApiPost(`/api/chat/delete/${chat_id}`);
-        CHAT_CACHE.delete(chat_id);
+        this.forgetChat(chat_id);
 
         // deleting the open chat makes the backend switch to another one;
         // follow it, or the view keeps showing the deleted chat while new
@@ -786,6 +796,15 @@ CHAT_STORE = {
         await this.reloadChats();
         // fork: it may have been the Check-ins welcome chat
         await Alpine.store('schedule')?.chatDeleted?.(chat_id);
+    },
+
+    // a deleted chat (here, in another tab or on another device): never show it again
+    // from the cache or come back to its old scroll position
+    forgetChat(chatId) {
+        if (!chatId) { return; }
+        CHAT_CACHE.delete(chatId);
+        SCROLL_POSITIONS.delete(chatId);
+        COMMAND_TURNS.delete(chatId);
     },
 
     async moveChatToCategory(chatId, targetCategory) {

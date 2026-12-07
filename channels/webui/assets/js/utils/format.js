@@ -29,9 +29,21 @@ function formatDate(dateString) {
     return date.toLocaleDateString();
 }
 
+// fork: words a setting or module key spells in lower case that read as acronyms or
+// brand casing ("api_url" is "API URL", not "Api Url"). keep in step with
+// LABEL_WORDS in channels/webui/settings_structure.py
+const LABEL_WORDS = {
+    ai: 'AI', api: 'API', caldav: 'CalDAV', cli: 'CLI', cpu: 'CPU', gpu: 'GPU',
+    http: 'HTTP', https: 'HTTPS', icloud: 'iCloud', id: 'ID', ids: 'IDs', imap: 'IMAP',
+    ip: 'IP', json: 'JSON', llm: 'LLM', mcp: 'MCP', oauth: 'OAuth', smtp: 'SMTP',
+    ssh: 'SSH', ssl: 'SSL', stt: 'STT', tls: 'TLS', tts: 'TTS', ui: 'UI', url: 'URL',
+    urls: 'URLs', vad: 'VAD', webui: 'WebUI',
+};
+
 function formatLabel(key) {
     if (typeof key !== 'string') return key;
-    return key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    return key.replace(/_/g, ' ').replace(/\b\w+/g,
+        (word) => LABEL_WORDS[word.toLowerCase()] || word[0].toUpperCase() + word.slice(1));
 }
 
 

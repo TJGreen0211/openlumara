@@ -12,26 +12,56 @@
     overflow: hidden;
 }
 
+/* header: the same title and icon buttons as Check-ins, Calendar, Memories and Docs */
 .email-panel .email-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    padding: 2px 3px;
+    padding: 2px 4px;
 }
 
 .email-panel .email-title {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--text-secondary, #999);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.04em;
 }
 
 .email-panel .email-header-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+}
+
+.email-panel .email-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-secondary, #999);
+    cursor: pointer;
+}
+
+.email-panel .email-icon-btn:hover:not(:disabled) {
+    background: var(--bg-secondary, rgba(255, 255, 255, 0.06));
+    color: var(--text-primary, #eee);
+}
+
+.email-panel .email-icon-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.email-panel .email-icon-btn svg {
+    width: 16px;
+    height: 16px;
 }
 
 .email-panel .email-action {

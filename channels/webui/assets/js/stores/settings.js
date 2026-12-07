@@ -104,10 +104,7 @@ SETTINGS_STORE = {
                 console.warn('Failed to fetch module info:', infoErr);
                 return this.moduleInfoCache;
             });
-            const systemPrompt = simpleApiFetch("/api/chat/prompt");
-            // awaited below; this only stops a failure from being reported as
-            // unhandled while the settings request is still in flight
-            systemPrompt.catch(() => {});
+            const systemPrompt = this.loadSystemPrompt();
             const apiCheck = this.checkApiConnection();
 
             const rawSettings = await simpleApiFetch('/api/settings/load');
@@ -125,7 +122,7 @@ SETTINGS_STORE = {
 
             this.showUnsafe = this.settings.channels.settings.webui.show_unsafe_settings;
 
-            this.systemPrompt = await systemPrompt;
+            await systemPrompt;
 
             await apiCheck;
         } catch (err) {
@@ -133,6 +130,18 @@ SETTINGS_STORE = {
             this.error = err.message || 'Failed to load settings';
         } finally {
             this.loading = false;
+        }
+    },
+
+    // fork: the prompt preview needs a working API connection. without one (a fresh
+    // install, or a just-saved URL that can't be reached) show why in the preview,
+    // instead of failing the whole load or reporting a save that succeeded as failed
+    async loadSystemPrompt() {
+        try {
+            this.systemPrompt = await simpleApiFetch("/api/chat/prompt");
+        } catch (err) {
+            const reason = (typeof err === 'string' ? err : err?.message) || 'unknown error';
+            this.systemPrompt = `The system prompt can't be shown: ${reason}`;
         }
     },
 
@@ -248,7 +257,7 @@ SETTINGS_STORE = {
             this.changedModuleSettings.clear();
 
             // re-fetch system prompt
-            this.systemPrompt = await simpleApiFetch("/api/chat/prompt");
+            await this.loadSystemPrompt();
             // the chat UI reads the instance's voice setup from system data: refresh it so
             // a changed speech server or diarization switch applies without a page reload
             Alpine.store('system')?.loadData?.()?.catch?.(() => {});

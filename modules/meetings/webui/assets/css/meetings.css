@@ -406,13 +406,14 @@
  *
  *  scoped under .meeting-panel: no core #chat-list ids are reused here
  * ========================================================================== */
+/* padding, title and refresh button match the other panels' headers */
 .meeting-panel {
     display: flex;
     flex-direction: column;
     gap: 10px;
     height: 100%;
     min-height: 0;
-    padding: 10px;
+    padding: 7px;
     color: var(--text-primary);
 }
 
@@ -421,12 +422,15 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    padding: 2px 4px;
 }
 
 .meeting-panel .meeting-panel-title {
     font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.02em;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
 }
 
 .meeting-panel .meeting-panel-refresh {
@@ -436,21 +440,21 @@
     width: 26px;
     height: 26px;
     padding: 0;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
+    background: none;
+    border: none;
+    border-radius: 6px;
+    color: var(--text-secondary);
     cursor: pointer;
 }
 
 .meeting-panel .meeting-panel-refresh svg {
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
 }
 
 .meeting-panel .meeting-panel-refresh:hover {
-    color: var(--accent);
-    border-color: var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
 }
 
 .meeting-panel .meeting-panel-start,

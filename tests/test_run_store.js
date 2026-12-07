@@ -24,12 +24,14 @@ function makeEnv() {
         },
         window: {
             addEventListener() {},
+            dispatchEvent(event) { recordings.push(['event', event.type]); },
             location: { protocol: 'http:', pathname: '/', host: 'localhost' },
             socket: { readyState: 1, send() {} }
         },
         WebSocket: { OPEN: 1, CONNECTING: 0, CLOSING: 2, CLOSED: 3 },
         navigator: {},
         CLIENT_ID: 'client-test',
+        CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
         AudioManager: { play() {}, playProcessingSound() {}, stopProcessingSound() {} },
         alert() {},
         requestAnimationFrame: cb => setTimeout(cb, 0),
@@ -427,6 +429,56 @@ function makeEnv() {
     assert.equal(chat.user_input, '');
     assert.ok(sent.some(message => message.type === 'stop'));
     assert.equal(sent.some(message => message.type === 'user_message'), false);
+}
+
+// another tab or device made a chat: this one follows it and lists it, even when the
+// sidebar already shows that chat's category
+{
+    const { chat, handle, fetched, recordings, context } = makeEnv();
+    chat._setCategory('general', { followTab: false });
+    chat.visibleChats = [{ id: 'chat-a', category: 'general' }];
+    const fetch = context.simpleApiFetch;
+    context.simpleApiFetch = async (url) => {
+        if (url.startsWith('/api/chat/current')) {
+            fetched.push(url);
+            return { id: 'chat-new', category: 'general', token_usage: 0, turn_history: [] };
+        }
+        if (url.startsWith('/api/chats/summary?')) {
+            fetched.push(url);
+            return {
+                messages: [{ id: 'chat-new', category: 'general' }, { id: 'chat-a', category: 'general' }],
+                has_more: false, categories: ['general'], category_counts: {}, unread_counts: {},
+            };
+        }
+        return fetch(url);
+    };
+    await handle('chat_switched', { id: 'chat-new', origin: 'other-tab' });
+    assert.equal(chat.selectedChat, 'chat-new');
+    assert.ok(fetched.some(url => url.startsWith('/api/chats/summary?')), 'the sidebar list is reloaded');
+    assert.deepEqual(chat.visibleChats.map(c => c.id), ['chat-new', 'chat-a']);
+    assert.ok(recordings.some(r => r[0] === 'event' && r[1] === 'chats-changed'), 'module panels hear of it');
+}
+
+// a chat deleted elsewhere leaves this tab's list, and the open one is replaced
+{
+    const { chat, handle, fetched } = makeEnv();
+    await handle('chat_metadata_updated', { id: 'chat-b', deleted: true, origin: 'other-tab' });
+    assert.equal(chat.selectedChat, 'chat-a', 'deleting another chat keeps this view');
+    assert.ok(fetched.some(url => url.startsWith('/api/chats/summary?')), 'the list is reloaded');
+
+    fetched.length = 0;
+    await handle('chat_metadata_updated', { id: 'chat-a', deleted: true, origin: 'other-tab' });
+    assert.ok(fetched.some(url => url.startsWith('/api/chat/current')), 'the open chat is replaced');
+}
+
+// a rename elsewhere updates the open chat's title; this tab's own echo is ignored
+{
+    const { chat, handle, fetched } = makeEnv();
+    await handle('chat_metadata_updated', { id: 'chat-a', title: 'Renamed', origin: 'other-tab' });
+    assert.equal(chat.chat.title, 'Renamed');
+    fetched.length = 0;
+    await handle('chat_metadata_updated', { id: 'chat-b', deleted: true, origin: 'client-test' });
+    assert.deepEqual(fetched, [], 'its own change needs no reload');
 }
 
 console.log('run store: ok');

@@ -212,6 +212,14 @@ Known gaps, highest priority first:
   refuses to save if it reads back without `modules`/`channels`, then deep-merges. Posting
   the whole snapshot let a panel open on another tab or device revert other settings.
   Covered by `tests/test_settings_diff.js` and `tests/test_settings_save.py`.
+- Chat changes reach the user's other tabs and devices, as upstream's chat ops tell
+  every client, but only that user's sockets. `/api/chat/new` sends `chat_switched`,
+  rename and move send `chat_metadata_updated` with `title`/`category`, and delete
+  sends it with `deleted`, plus `chat_switched` when the open chat was deleted. Each
+  carries `origin` from the `X-Client-Id` header (`simpleApiPost` sends it), so the tab
+  that made the change skips the echo. Other tabs reload their list and fire a
+  `chats-changed` window event, which the Check-ins and Meetings panels reload on.
+  Covered by `tests/test_chat_sync.py` and `tests/test_run_store.js`.
 
 ## Scheduled jobs
 
@@ -295,7 +303,9 @@ Known gaps, highest priority first:
   away on desktop (`ui.sidebarCollapsed`, leaving the 38px tab bar); `ui.sidebarWidth` is
   the whole sidebar's width, dragged from `.sidebar-resizer` (in `index.html`). Tab,
   collapse and width are kept in localStorage. On phones the tab bar sits at the top of
-  the slide-over sidebar; `components/sidebar_swipe.js` (upstream's) opens and closes it
+  the slide-over sidebar (`min(88vw, 360px)`; `responsive.css` lifts sidebar.css's 288px
+  cap), its tabs share the row down to 28px each, and a row that still overflows fades
+  at its clipped edge; `components/sidebar_swipe.js` (upstream's) opens and closes it
   with an edge swipe. Mobile chat rows and global-search results also use
   `ui.closeSidebar()` instead of assigning `showSidebar`, so the Android back gesture
   closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the
@@ -358,8 +368,9 @@ Known gaps, highest priority first:
   `node tests\test_checkins_welcome.js` and `node tests\test_service_worker_cache.js`.
   The sidebar suite covers rendered-tab following, background reloads, mobile close,
   viewport height, the single initial chat-summary request, the page-load freeze with
-  overlapping reloads, module-off categories, folded date groups and the new-chat
-  double click. Check-ins covers unread dots across pages, the open chat, Earlier
+  overlapping reloads, module-off categories, folded date groups, the new-chat
+  double click and keeping an opened chat at the bottom while its turns are measured
+  (`ui.pinToBottom`). Check-ins covers unread dots across pages, the open chat, Earlier
   rows, touch/focus actions, action errors and reloads. The welcome test covers the
   switch's confirm and a deleted welcome chat. Meetings covers the full category list,
   paging, overlapping loads, the voice-off Start button and the docstring. Mail covers

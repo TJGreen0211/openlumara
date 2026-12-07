@@ -4,7 +4,8 @@
 <div class="memory-panel" x-data="memoryPanelComponent()" x-intersect.enter="refresh()">
 
     <div class="mem-header">
-        <span class="mem-title">Memory</span>
+        {# fork: named like its tab (upstream: "Memory") #}
+        <span class="mem-title">Memories</span>
         <button type="button" class="mem-icon-btn" title="Refresh memories" @click="refresh(true)">
             {% include 'svg/reload.svg' %}
         </button>

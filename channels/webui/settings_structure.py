@@ -24,11 +24,27 @@ SPECIAL_FIELD_TYPES = {
 MODULE_CATEGORY_KEYS = ("modules", "user_modules", "channels", "user_channels")
 
 
+# fork: words a key spells in lower case that read as acronyms or brand casing
+# ("api_url" is "API URL"). keep in step with LABEL_WORDS in assets/js/utils/format.js
+LABEL_WORDS = {
+    "ai": "AI", "api": "API", "caldav": "CalDAV", "cli": "CLI", "cpu": "CPU", "gpu": "GPU",
+    "http": "HTTP", "https": "HTTPS", "icloud": "iCloud", "id": "ID", "ids": "IDs", "imap": "IMAP",
+    "ip": "IP", "json": "JSON", "llm": "LLM", "mcp": "MCP", "oauth": "OAuth", "smtp": "SMTP",
+    "ssh": "SSH", "ssl": "SSL", "stt": "STT", "tls": "TLS", "tts": "TTS", "ui": "UI", "url": "URL",
+    "urls": "URLs", "vad": "VAD", "webui": "WebUI",
+}
+
+
+def _label_word(match):
+    word = match.group(0)
+    return LABEL_WORDS.get(word.lower(), word[:1].upper() + word[1:])
+
+
 def format_label(key):
     if not isinstance(key, str):
         return key
     spaced = key.replace("_", " ")
-    return re.sub(r"\b\w", lambda m: m.group(0).upper(), spaced)
+    return re.sub(r"\b\w+", _label_word, spaced)
 
 
 def is_toggle_list(data):
