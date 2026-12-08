@@ -24,3 +24,5 @@ dev_run.sh
 .requirements_hash
 .kilo/
 .playwright-cli/
+.env
+temp/
