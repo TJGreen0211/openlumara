@@ -42,6 +42,17 @@
                 <template x-if="item.kind === 'tools'">
                     {% include 'chat/toolcalls.html' %}
                 </template>
+                <!-- fork: the handoff summary the AI continues from after compressing -->
+                <template x-if="item.kind === 'summary'">
+                    <div class="step-summary-text">
+                        <div class="step-title">
+                            {% include 'svg/clipboard.svg' %}
+                            <span>Summary of the earlier conversation</span>
+                        </div>
+                        <p class="step-note">Older messages stay in the chat, but the AI only sees this summary of them.</p>
+                        <div class="content" x-html="renderMarkdown(message.content)"></div>
+                    </div>
+                </template>
             </div>
         </template>
     </div>

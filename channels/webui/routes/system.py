@@ -55,6 +55,11 @@ def register(app, channel):
         # page does not have to wait on /api/settings/load or TTS voice discovery.
         data = {
             "max_context": core.config.get("api", "max_context"),
+            # the automatic compression threshold, as upstream's context pill shows it
+            "auto_compress": bool(core.config.get("model", "automatically_compress_context")),
+            "compression_threshold": round(
+                float(core.config.get("model", "context_compression_threshold") or 0) * 100, 1
+            ),
             # fork: the settings modal only shows its email tab when mail is loaded
             "mail_available": "mail" in channel.manager.modules,
             "voice_enabled": bool(api.get("voice_enabled", True)),

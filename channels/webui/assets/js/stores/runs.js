@@ -125,7 +125,7 @@ const RUNS_STORE = {
     start(runId, chatId) {
         const run = this.getOrCreate(runId, chatId, 'message_received');
         if (!run) { return null; }
-        if (['thinking', 'streaming', 'processing', 'processing_tools', 'calling_tools'].includes(run.state)) {
+        if (['thinking', 'streaming', 'processing', 'processing_tools', 'calling_tools', 'compressing'].includes(run.state)) {
             return run;
         }
         run.state = 'message_received';
@@ -176,6 +176,10 @@ const RUNS_STORE = {
         }
         if (segment.type === 'content' || segment.type === 'reasoning') {
             run.state = segment.type === 'content' ? 'streaming' : 'thinking';
+            this._move(run, 'active');
+        } else if (segment.type === 'summary') {
+            // fork: compressed mid-reply; the next request goes out, as after a tool result
+            run.state = 'processing_tools';
             this._move(run, 'active');
         }
         return run;

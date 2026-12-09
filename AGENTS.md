@@ -365,7 +365,8 @@ Known gaps, highest priority first:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
   `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
   `node tests\test_mail_panel.js`, `node tests\test_startup_requests.js`,
-  `node tests\test_checkins_welcome.js` and `node tests\test_service_worker_cache.js`.
+  `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js` and
+  `node tests\test_turn_steps.js` (context summaries as steps).
   The sidebar suite covers rendered-tab following, background reloads, mobile close,
   viewport height, the single initial chat-summary request, the page-load freeze with
   overlapping reloads, module-off categories, folded date groups, the new-chat
@@ -391,6 +392,40 @@ Known gaps, highest priority first:
   `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.
 - `tests/test_diarization_merge.js` is stale: it expects a removed
   `olDiagAssignSpeakers` helper. Current speaker labels come from the speech server.
+
+## Context compression
+
+- Upstream's auto-compress (ledger in UPSTREAM_PARITY.md): once the untrimmed context
+  passes `model.context_compression_threshold` (0.9 here, 0.7 upstream) of
+  `api.max_context`, with `model.automatically_compress_context` on,
+  `Context.compress()` adds a `SUMMARIZATION_CUTOFF` and a handoff summary. It runs in
+  `Messages.add()` before a user message lands and in `toolcalls.process()` before each
+  agentic-loop request; `/compress` calls the same method. Later summaries merge the
+  previous one. The quoted active request is the incoming message (from `add()`), or
+  the newest user message without a final reply; an answered one is never quoted, or
+  the model summarizes it as still pending.
+- `apply_cutoff()` sends the summary as a user message marked `_metadata.summary`, and
+  trimming (`_trim_start`) and `max_messages` never drop it. Without compression,
+  `get()` still trims the oldest messages at 95%.
+- Because the cutoff and summary can land before the user's message, `send_stream()`'s
+  `user_message` token carries the message's index and the WebUI run takes it
+  (`tests/test_webui_concurrent_runs.py`). Tests: `tests/test_compress_token_usage.py`,
+  `tests/test_meeting_cutoff.py`.
+- Size is upstream's API measurement: `core/api.py` reports `prompt_tokens`, and
+  `record_api_usage()` stores it as the chat's `token_usage` with `token_usage_mark` (the
+  message count it covered). `measured_tokens()` / `get_total_tokens()` add an estimate of
+  later messages; mark 0 means an estimate, never a base. The threshold, the context ring
+  (`token_usage` tokens and the chat-load payload) all read this, so the ring shows when
+  compression will start. Write it with `Chat.set_token_usage()`.
+- Display: `send_stream()` sends a `compressing` token before a message whose adding will
+  compress (`_compresses_before()` mirrors the `add()` hook's checks), and the WebUI shows
+  the message and "Compressing the context…" until it lands. Mid-reply, `process()` sends
+  the size once tool results land (so the ring isn't a tool result behind the check),
+  then `compressing` and a `summary` segment; the live reply shows the same line at its
+  bottom, since an expanded steps row can push its header out of view. `core/turns.py` marks the message after a
+  cutoff `_metadata.summary`, and `groupTurnSteps` shows summaries as a collapsed step,
+  never as reply text; `turnReplyMessage()` keeps them out of copy and read aloud. Tests:
+  `tests/test_turns_summary.py`, `node tests	est_turn_steps.js`.
 
 ## Audio and STT
 

@@ -175,3 +175,50 @@
         padding-left: 10px;
     }
 }
+
+/* fork: a handoff summary step (context compression) */
+.steps-group .step-summary-text {
+    .step-note {
+        margin: 0 0 6px;
+        font-size: var(--text-xs);
+        color: var(--text-muted);
+    }
+
+    .content {
+        max-height: 320px;
+        overflow-y: auto;
+        font-size: var(--text-sm);
+        color: var(--text-secondary);
+    }
+}
+
+/* fork: shown while the chat is compressed before a message is added */
+.compress-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    padding: 6px 0;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--text-muted);
+
+    .steps-spinner {
+        width: 12px;
+        height: 12px;
+        border: 2px solid var(--border-color);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: processingSpin 0.8s linear infinite;
+    }
+}
+
+.message-wrapper.user.pending .message {
+    opacity: 0.75;
+}
+
+.compress-pending {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}

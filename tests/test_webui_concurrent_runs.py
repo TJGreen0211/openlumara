@@ -165,6 +165,21 @@ class FakeChannel:
             # what the api does when it can't answer (eg. no connection set up)
             yield {"type": "token", "content": {"type": "error", "content": "no API"}}
             return
+        if message == "COMPRESS":
+            # automatic compression adds its cutoff and summary before the user's message,
+            # after send_stream announced it
+            yield {"type": "token", "content": {"type": "compressing", "content": message}}
+            history = self.context.chat.messages
+            await history.add({"_metadata": {"signal": "SUMMARIZATION_CUTOFF"}})
+            await history.add({"role": "assistant", "content": "summary"})
+            await history.add({"role": "user", "content": message}, cmd=True)
+            index = len(await history.get()) - 1
+            yield {"type": "token", "content": {"type": "user_message", "content": message, "index": index}}
+            yield {"type": "token", "content": {"type": "content", "content": "reply"}}
+            # and compressing mid-reply hands over the summary as its own segment
+            yield {"type": "token", "content": {"type": "compressing", "content": ""}}
+            yield {"type": "token", "content": {"type": "summary", "content": "mid summary"}}
+            return
         await self.context.chat.messages.add({"role": "assistant", "content": f"reply:{message}"})
         yield {"type": "token", "content": {"type": "user_message", "content": message, "index": 0}}
         yield {"type": "token", "content": {"type": "content", "content": "reply"}}
@@ -242,6 +257,36 @@ class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self._wait(lambda: not self.manager.runs))
         self.assertEqual(len(self._events("run_cancelled")), 1)
         self.assertEqual(len(self._events("stream_complete")), 1)
+
+    async def test_user_message_index_follows_automatic_compression(self):
+        # the client hides history from the run's index on: it must be where the
+        # user's message landed, after the cutoff and summary
+        await self._start(self.chat_a, "run-c", "COMPRESS")
+        self.assertTrue(await self._wait(lambda: len(self._events("stream_complete")) == 1))
+        added = self._events("user_message_added")[0]
+        confirmed = self._events("user_message_confirmed")[0]
+        self.assertEqual(added["message"]["index"], 2)
+        self.assertEqual(confirmed["index"], 2)
+        self.assertEqual(self._events("stream_complete")[0]["index"], 2)
+
+    async def test_compressing_is_announced_without_confirming_the_message(self):
+        # the "compressing" notice comes before the user's message lands: it must not
+        # confirm the message at the index it was sent with, and the summary that
+        # follows reaches the client as a turn segment, not a token
+        await self._start(self.chat_a, "run-c", "COMPRESS")
+        self.assertTrue(await self._wait(lambda: len(self._events("stream_complete")) == 1))
+        kinds = [
+            (e["type"], (e.get("content") or {}).get("type"))
+            for _, e in self.events
+            if e.get("run_id") == "run-c" and e["type"] in ("token", "user_message_added", "user_message_confirmed")
+        ]
+        self.assertEqual(kinds[0], ("token", "compressing"))
+        self.assertEqual(kinds[1], ("user_message_added", None))
+        self.assertEqual(kinds.count(("user_message_confirmed", None)), 1)
+        self.assertEqual(self._events("user_message_confirmed")[0]["index"], 2)
+        self.assertIn(("token", "compressing"), kinds[2:])
+        self.assertNotIn(("token", "summary"), kinds)
+        self.assertEqual(self._events("stream_complete")[0]["state"], "processing_tools")
 
     async def test_a_failed_run_reports_its_error_to_on_done(self):
         # scheduled tasks record this as the job's last status

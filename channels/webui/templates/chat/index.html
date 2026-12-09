@@ -118,6 +118,25 @@
         </div>
     </template>
 
+    <!-- fork: the chat is compressed before the user's message is added, which takes a
+         while: show the message and why it's waiting until it lands. compressing
+         mid-reply shows in the reply's steps row instead -->
+    <template x-if="run?.state === 'compressing' && !run.userMessageAdded && !run.turn?.messages?.length">
+        <div class="fullwidth compress-pending">
+            <template x-if="run.user_input">
+                <div class="message-wrapper user pending">
+                    <div class="message user">
+                        <div class="fullwidth" x-text="run.user_input"></div>
+                    </div>
+                </div>
+            </template>
+            <div class="compress-indicator" role="status">
+                <span class="steps-spinner" aria-hidden="true"></span>
+                <span>Compressing the context…</span>
+            </div>
+        </div>
+    </template>
+
     <!-- streaming assistant turn -->
     <template x-if="run?.turn?.messages">
         <div class="message-wrapper assistant">
@@ -128,6 +147,15 @@
 
                 <template x-if="run && run.state === 'processing_tools'">
                     {% include 'chat/prompt_processing.html' %}
+                </template>
+
+                <!-- fork: compressing mid-reply. the steps row says so too, but an
+                     expanded row can push its header out of view -->
+                <template x-if="run && run.state === 'compressing' && run.turn?.messages?.length">
+                    <div class="compress-indicator" role="status">
+                        <span class="steps-spinner" aria-hidden="true"></span>
+                        <span>Compressing the context…</span>
+                    </div>
                 </template>
 
                 <div x-data="{ get turnIndex() { return run?.turn?.first_message_index }, turn: {} }" class="fullwidth">

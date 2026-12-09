@@ -7,9 +7,14 @@
         if (!this.max) return 0;
         return Math.min(($store.chat.currentTokenUsage / this.max) * 100, 100);
     },
+    get threshold() {
+        const data = $store.system.data || {};
+        return data.auto_compress ? Number(data.compression_threshold) || 0 : 0;
+    },
     get label() {
         if (!this.max) return 'Context size unknown';
-        return `${$store.chat.currentTokenUsage.toLocaleString()} / ${this.max.toLocaleString()} tokens (${this.percentage.toFixed(1)}%)`;
+        const usage = `${$store.chat.currentTokenUsage.toLocaleString()} / ${this.max.toLocaleString()} tokens (${this.percentage.toFixed(1)}%)`;
+        return this.threshold > 0 ? `${usage} · compresses at ${this.threshold}%` : usage;
     },
     get circumference() {
         return 2 * Math.PI * 48;

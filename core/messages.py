@@ -126,6 +126,12 @@ class Messages:
         ghost: kept in the chat, but never sent to the AI.
         hide: sent to the AI, but not shown in the chat (channels that group history with
         core.turns skip it), for modules that add context the user doesn't need to see"""
+        # this is the point where it's safe to auto-compact.
+        # fork: before taking the append lock, since compress() adds the cutoff and summary itself
+        is_signal = bool((message.get("_metadata") or {}).get("signal"))
+        if message.get("role") == "user" and not cmd and not ghost and not is_signal:
+            await self._auto_compress(message)
+
         async with self._append_lock:
             # make a copy so we don't modify the original reference
             new_message = message.copy()
@@ -179,6 +185,20 @@ class Messages:
             self.data.append(new_message)
             self._schedule_save()
         return True
+
+    async def _auto_compress(self, message):
+        """compress the chat before a user message lands, once it is past the threshold.
+        the message being added is the active request: everything before it was answered"""
+        context = getattr(self.channel, "context", None)
+        # fork: only the history this run (or the view) sends from. Webui.context is the
+        # current user's, and a background add to another chat must not compress this one
+        if context is None or not hasattr(context, "is_over_threshold") or context.chat.messages is not self:
+            return
+        try:
+            if await context.is_over_threshold():
+                await context.compress(active_request=self.channel._extract_content(message) or "")
+        except Exception as e:
+            self.channel.log("context", f"Automatic compression failed: {core.detail_error(e)}")
 
     async def edit(self, index: int, message):
         """edit message by its index"""

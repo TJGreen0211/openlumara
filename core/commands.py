@@ -408,30 +408,12 @@ class Commands:
     
     async def cmd_compress(self, args: list):
         await self.channel.push("Compressing your chat history..")
-        chat = self.channel.context.chat
-        # the command may target a chat other than the one being viewed
-        chat_index = chat._find_index(chat.messages.chat_id)
+        # the same compression the automatic threshold runs (core.context.Context.compress);
+        # it targets the command's chat, which may not be the one being viewed
+        response = await self.channel.context.compress()
 
-        # token_threshold reads this cached value when building the end prompt.
-        # Reset it first so the old warning is not sent with the summarization
-        # request (and does not make the recount look over-limit again).
-        await chat.set("token_usage", 0, index=chat_index)
-        context = await self.channel.context.get()
-
-        # use API.send() to skip all the usual convenience logic
-        response = await self.channel.manager.API.send(context+[{"role": "user", "content": "Please summarize our conversation so far up to this point. The purpose is to compress current context into a summary that will be used to continue the chat."}], use_tools=False, use_thinking=False)
-
-        if not response or isinstance(response, core.api.APIError):
-            return f"Error while compressing chat: {response or 'No response from AI'}"
-        # add special cutoff message that gets handled by the context manager
-        await chat.messages.add(self.channel.context.SUMMARIZATION_CUTOFF)
-
-        # add AI's summarization
-        await chat.messages.add({"role": "assistant", "content": response.get("content")})
-
-        # the old count described the history that was just cut off; recount the
-        # compressed context so the next message is not warned to compress again
-        await chat.set("token_usage", await self.channel.context.get_total_tokens(), index=chat_index)
+        if not response:
+            return "Error while compressing chat: the AI returned no summary (see the log for details)"
 
         return "chat compressed"
 

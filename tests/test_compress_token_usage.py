@@ -1,14 +1,21 @@
 """
-Self-contained regression test for /compress token accounting.
+Self-contained regression tests for context compression (core/context.py
+Context.compress, ported from upstream) and its callers.
 
-/compress rewrites the history behind a cutoff, but the token_threshold module
-reads the cached chat.token_usage when building the end prompt. If compression
-leaves the old, over-limit value in place, the next message is warned to
-compress again. The stale value also gets injected into the summarization
-prompt itself.
+- compress() resets the cached chat.token_usage before asking for the summary
+  (the token_threshold module reads it when building the end prompt) and
+  recounts afterwards, so the next message is not warned to compress again.
+- it writes the cutoff and the summary into the run's own chat, merges a
+  previous summary and quotes the user's active request.
+- is_over_threshold() measures the untrimmed context against the setting.
+- get() never trims the pinned summary away.
+- Messages.add() compresses before a user message lands; /compress uses the
+  same compress().
 
 Run:  venv\\Scripts\\python tests\\test_compress_token_usage.py
 """
+import asyncio
+import contextvars
 import importlib.util
 import os
 import sys
@@ -17,101 +24,450 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-COMMANDS_PATH = os.path.join(ROOT, "core", "commands.py")
+
+CONFIG = {
+    "api": {"max_context": 1000, "max_messages": 200},
+    "model": {
+        "automatically_compress_context": True,
+        "context_compression_threshold": 0.7,
+        "keep_reasoning_in_context": True,
+        "only_preserve_reasoning_for_current_agentic_loop": False,
+    },
+    "core": {"cmd_prefix": "/"},
+}
+
+
+def _config_get(*keys, default=None):
+    current = CONFIG
+    for key in keys:
+        if not isinstance(current, dict) or key not in current:
+            return default
+        current = current[key]
+    return current
+
 
 _core_mod = types.ModuleType("core")
+_core_mod.log = lambda category, msg: None
+_core_mod.detail_error = lambda e: str(e)
 _core_mod.api = types.SimpleNamespace(APIError=type("APIError", (Exception,), {}))
 _core_mod.module = types.SimpleNamespace(command_is_temporary=lambda name: False)
-_core_mod.config = types.SimpleNamespace(get=lambda *args, **kwargs: {})
-sys.modules.setdefault("core", _core_mod)
-
-_spec = importlib.util.spec_from_file_location("ol_commands_under_test", COMMANDS_PATH)
-commands_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(commands_mod)
+_core_mod.config = types.SimpleNamespace(get=_config_get)
+_core_mod.current_execution = contextvars.ContextVar("current_execution", default=None)
+sys.modules["core"] = _core_mod
 
 
-class FakeMessages:
-    def __init__(self, chat_id):
+def _load(name, rel_path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, *rel_path.split("/")))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ctx_mod = _load("ol_context_under_test", "core/context.py")
+commands_mod = _load("ol_commands_under_test", "core/commands.py")
+messages_mod = _load("ol_messages_under_test", "core/messages.py")
+_core_mod.context = ctx_mod
+
+CUTOFF = {"_metadata": {"signal": "SUMMARIZATION_CUTOFF"}}
+
+
+class FakeHistory:
+    def __init__(self, chat_id, messages=None):
         self.chat_id = chat_id
-        self.added = []
+        self.data = list(messages or [])
 
-    async def add(self, message):
-        self.added.append(dict(message))
+    async def get(self):
+        return self.data
+
+    async def add(self, message, **kwargs):
+        self.data.append(dict(message))
+        return True
 
 
 class FakeChat:
-    def __init__(self):
-        # an over-limit chat, as it would be just before /compress
-        self.data = [{"id": "chat-1", "token_usage": 15000}]
-        self.messages = FakeMessages("chat-1")
+    def __init__(self, history):
+        self.data = [{"id": "chat-1", "token_usage": 15000, "title": "t"}]
+        self.messages = history
         self.set_calls = []
 
-    def get(self, key, default=None):
+    def get(self, key=None, default=None, index=None):
         return self.data[0].get(key, default)
 
     async def set(self, key, value, index=None):
         self.set_calls.append((key, value, index))
         self.data[0][key] = value
+        return True
+
+    def set_token_usage(self, tokens, mark=0, index=None):
+        self.set_calls.append(("token_usage", tokens, index))
+        self.set_calls.append(("token_usage_mark", mark, index))
+        self.data[0]["token_usage"] = tokens
+        self.data[0]["token_usage_mark"] = mark
 
     def _find_index(self, chat_id):
         return 0 if chat_id == "chat-1" else None
 
 
-class FakeContext:
-    def __init__(self):
-        self.chat = FakeChat()
-        self.SUMMARIZATION_CUTOFF = {"_metadata": {"signal": "SUMMARIZATION_CUTOFF"}}
-        self.warning_in_summary_prompt = False
-        self.token_count_calls = []
-
-    async def get(self):
-        # mirrors token_threshold: a stale high count injects the warning
-        if self.chat.get("token_usage", 0) >= 12000:
-            self.warning_in_summary_prompt = True
-        return [{"role": "user", "content": "old chat"}]
-
-    async def get_total_tokens(self):
-        self.token_count_calls.append(self.chat.get("token_usage", 0))
-        return 900
-
-
 class FakeAPI:
-    async def send(self, messages, use_tools=False, use_thinking=False):
-        self.messages = messages
-        return {"content": "compressed summary"}
+    def __init__(self, reply=None):
+        self.connected = True
+        self.supports_developer_role = False
+        self.reply = reply if reply is not None else {"content": "compressed summary"}
+        self.requests = []
+        self.gate = None
+
+    async def connect(self):
+        return True
+
+    async def send(self, messages, use_tools=True, cancel_token=None, **kwargs):
+        self.requests.append({"messages": messages, "use_tools": use_tools})
+        if self.gate is not None:
+            await self.gate.wait()
+        return self.reply
 
 
 class FakeChannel:
-    def __init__(self):
-        self.context = FakeContext()
-        self.manager = types.SimpleNamespace(API=FakeAPI())
+    def __init__(self, history, api=None, end_prompt=None):
+        self.api = api or FakeAPI()
+        self.end_prompt = end_prompt
         self.pushes = []
+        self.logs = []
+        self.manager = types.SimpleNamespace(
+            API=self.api, tools=[], modules={},
+            get_system_prompt=self._system_prompt, get_end_prompt=self._end_prompt,
+        )
+        context = object.__new__(ctx_mod.Context)
+        context.channel = self
+        context.model_name = None
+        context.using_api_token_data = False
+        context.token_encoding = None
+        context._compressing = set()
+        context._agentic_loop_start = -1
+        context._cancel_token = None
+        context.chat = FakeChat(history)
+        self.context = context
+
+    async def _system_prompt(self):
+        return "system prompt"
+
+    async def _end_prompt(self, prevent_recursion=False):
+        return self.end_prompt(self.context) if self.end_prompt else ""
+
+    def _extract_content(self, message):
+        return message.get("content")
+
+    def log(self, category, message):
+        self.logs.append((category, message))
+
+    def log_error(self, message, e):
+        self.logs.append(("error", f"{message}: {e}"))
 
     async def push(self, message):
         self.pushes.append(message)
 
 
-class TestCompressTokenUsage(unittest.IsolatedAsyncioTestCase):
-    async def test_compress_resets_stale_count_and_recounts(self):
-        channel = FakeChannel()
+def _chat(messages=None):
+    return FakeChannel(FakeHistory("chat-1", messages or [
+        {"role": "user", "content": "find the flight to Lisbon"},
+        {"role": "assistant", "content": "found TP1234"},
+    ]))
+
+
+def _summary_prompt(api):
+    return api.requests[-1]["messages"][-1]["content"]
+
+
+class TestCompress(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 1000
+        CONFIG["model"]["automatically_compress_context"] = True
+        CONFIG["model"]["context_compression_threshold"] = 0.7
+
+    async def test_resets_stale_count_and_recounts(self):
+        seen_in_end_prompt = []
+
+        def end_prompt(context):
+            # mirrors token_threshold: the stale high count would inject the warning
+            seen_in_end_prompt.append(context.chat.get("token_usage", 0))
+            return "WARNING" if context.chat.get("token_usage", 0) >= 12000 else ""
+
+        channel = FakeChannel(_chat().context.chat.messages, end_prompt=end_prompt)
+        chat = channel.context.chat
+
+        summary = await channel.context.compress()
+
+        self.assertEqual(summary, {"role": "assistant", "content": "compressed summary"})
+        # the summary request has no end prompt, so never the warning
+        self.assertNotIn("WARNING", str(channel.api.requests[0]["messages"]))
+        self.assertFalse(channel.api.requests[0]["use_tools"])
+        # reset before the request, then recounted against the compressed context
+        token_sets = [(value, index) for key, value, index in chat.set_calls if key == "token_usage"]
+        self.assertEqual(token_sets[0], (0, 0))
+        self.assertEqual(token_sets[1][1], 0)
+        self.assertGreater(token_sets[1][0], 0)
+        self.assertLess(token_sets[1][0], 12000)
+        # the cutoff and summary are persisted in the run's chat
+        self.assertEqual(chat.messages.data[-2], CUTOFF)
+        self.assertEqual(chat.messages.data[-1], {"role": "assistant", "content": "compressed summary"})
+
+    async def test_prompt_quotes_active_request_and_merges_previous_summary(self):
+        channel = _chat([
+            {"role": "user", "content": "old"},
+            dict(CUTOFF),
+            {"role": "assistant", "content": "FACTS: booking ref ABC123"},
+            {"role": "user", "content": "now book the hotel"},
+            {"role": "user", "content": "/status", "_metadata": {"is_cmd": True}},
+        ])
+
+        await channel.context.compress()
+
+        prompt = _summary_prompt(channel.api)
+        self.assertIn("handoff summary", prompt)
+        self.assertIn("PREVIOUS HANDOFF SUMMARY", prompt)
+        self.assertIn("booking ref ABC123", prompt)
+        # the newest real request, not the command
+        self.assertIn('ACTIVE USER REQUEST:" followed by this message quoted verbatim', prompt)
+        self.assertIn('"""\nnow book the hotel\n"""', prompt)
+        # the previous summary reaches the model as the pinned user message
+        sent = channel.api.requests[0]["messages"]
+        self.assertEqual(sent[1], {"role": "user", "content": "FACTS: booking ref ABC123"})
+
+    async def test_answered_request_is_not_quoted_as_active(self):
+        # between turns (or /compress) the newest request already has its reply
+        channel = _chat([
+            {"role": "user", "content": "write a packing list"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
+            {"role": "tool", "content": "{}"},
+            {"role": "assistant", "content": "here is the packing list"},
+            {"role": "user", "content": "/compress", "_metadata": {"is_cmd": True}},
+        ])
+        await channel.context.compress()
+        self.assertNotIn("ACTIVE USER REQUEST", _summary_prompt(channel.api))
+
+    async def test_request_mid_tool_loop_is_active(self):
+        channel = _chat([
+            {"role": "user", "content": "old question"},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "search the web for flights"},
+            {"role": "assistant", "content": "Searching.", "tool_calls": [{"id": "1"}]},
+            {"role": "tool", "content": "{}"},
+        ])
+        await channel.context.compress()
+        self.assertIn('"""\nsearch the web for flights\n"""', _summary_prompt(channel.api))
+
+    async def test_falls_back_to_reasoning(self):
+        channel = _chat()
+        channel.api.reply = {"content": "", "reasoning_content": "STATE: thinking summary"}
+
+        summary = await channel.context.compress()
+
+        self.assertEqual(summary["content"], "STATE: thinking summary")
+        self.assertNotIn("reasoning_content", summary)
+        self.assertEqual(channel.context.chat.messages.data[-1]["content"], "STATE: thinking summary")
+
+    async def test_blank_or_error_reply_changes_nothing(self):
+        for reply in ({"content": "  "}, _core_mod.api.APIError("boom")):
+            channel = _chat()
+            before = list(channel.context.chat.messages.data)
+            channel.api.reply = reply
+
+            self.assertFalse(await channel.context.compress())
+            self.assertEqual(channel.context.chat.messages.data, before)
+            self.assertFalse(channel.context._compressing)
+
+    async def test_same_chat_is_not_compressed_twice_at_once(self):
+        channel = _chat()
+        channel.api.gate = asyncio.Event()
+
+        first = asyncio.create_task(channel.context.compress())
+        await asyncio.sleep(0)
+        self.assertFalse(await channel.context.compress())
+        channel.api.gate.set()
+        self.assertTrue(await first)
+        self.assertEqual(len(channel.api.requests), 1)
+        self.assertEqual(sum(1 for m in channel.context.chat.messages.data if m == CUTOFF), 1)
+
+
+class TestThresholdAndPinning(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 1000
+        CONFIG["model"]["automatically_compress_context"] = True
+        CONFIG["model"]["context_compression_threshold"] = 0.7
+
+    def _long_chat(self, turns=40, summary=None):
+        messages = []
+        if summary:
+            messages += [dict(CUTOFF), {"role": "assistant", "content": summary}]
+        for i in range(turns):
+            messages.append({"role": "user", "content": f"question {i} " + "x" * 80})
+            messages.append({"role": "assistant", "content": f"answer {i} " + "y" * 80})
+        return _chat(messages)
+
+    async def test_threshold(self):
+        channel = _chat()
+        self.assertFalse(await channel.context.is_over_threshold())
+
+        channel = self._long_chat()
+        self.assertTrue(await channel.context.is_over_threshold())
+
+        CONFIG["model"]["automatically_compress_context"] = False
+        self.assertFalse(await channel.context.is_over_threshold())
+
+    async def test_threshold_measures_the_untrimmed_context(self):
+        # trimmed, the context never passes 95%; untrimmed it is far over
+        CONFIG["model"]["context_compression_threshold"] = 0.99
+        channel = self._long_chat()
+        self.assertTrue(await channel.context.is_over_threshold())
+
+    async def test_trimming_keeps_the_pinned_summary(self):
+        channel = self._long_chat(summary="STATE: pinned handoff")
+
+        context = await channel.context.get()
+
+        self.assertEqual(context[0]["role"], "system")
+        self.assertEqual(context[1], {"role": "user", "content": "STATE: pinned handoff"})
+        # older turns were trimmed, the newest one survived
+        contents = [m.get("content") for m in context]
+        self.assertNotIn("question 0 " + "x" * 80, contents)
+        self.assertIn("answer 39 " + "y" * 80, contents)
+        self.assertLessEqual(await channel.context.count_tokens(context), 1000)
+
+    async def test_max_messages_keeps_the_pinned_summary(self):
+        CONFIG["api"]["max_messages"] = 3
+        CONFIG["api"]["max_context"] = 100000
+        try:
+            channel = self._long_chat(turns=5, summary="STATE: pinned handoff")
+            context = await channel.context.get(system_prompt=False)
+        finally:
+            CONFIG["api"]["max_messages"] = 200
+        self.assertEqual(context[0]["content"], "STATE: pinned handoff")
+        self.assertEqual(len([m for m in context if m.get("content") != " "]), 3)
+
+
+class TestApiMeasurement(unittest.IsolatedAsyncioTestCase):
+    """the context ring and the threshold read the same number: the API's prompt count
+    for the messages it was measured over, plus an estimate of the ones added since"""
+
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 1000
+        CONFIG["model"]["automatically_compress_context"] = True
+        CONFIG["model"]["context_compression_threshold"] = 0.7
+
+    async def test_measurement_plus_what_was_added_since(self):
+        channel = _chat()
         context = channel.context
+        await context.record_api_usage(500)
+        self.assertEqual(context.chat.data[0]["token_usage"], 500)
+        self.assertEqual(context.chat.data[0]["token_usage_mark"], 2)
+        self.assertEqual(await context.get_total_tokens(), 500)
+
+        reply = {"role": "assistant", "content": "z" * 400, "_metadata": {"timestamp": "x" * 200}}
+        await context.chat.messages.add(reply)
+        added = await context.count_tokens([{"role": "assistant", "content": "z" * 400}])
+        self.assertEqual(await context.get_total_tokens(), 500 + added)
+
+    async def test_threshold_reads_the_measurement(self):
+        # the estimate of this short chat is far under 70%, the API's count is over it
+        channel = _chat()
+        self.assertFalse(await channel.context.is_over_threshold())
+        await channel.context.record_api_usage(750)
+        self.assertTrue(await channel.context.is_over_threshold())
+        await channel.context.record_api_usage(100)
+        self.assertFalse(await channel.context.is_over_threshold())
+
+    async def test_estimates_without_a_usable_measurement(self):
+        channel = _chat()
+        context = channel.context
+        estimate = await context.get_total_tokens()
+
+        # no mark: an estimate stored by new() or compress(), never a base
+        context.chat.data[0]["token_usage"] = 900
+        self.assertEqual(await context.get_total_tokens(), estimate)
+
+        # messages deleted since the measurement
+        await context.record_api_usage(900)
+        context.chat.messages.data.pop()
+        self.assertIsNone(await context.measured_tokens())
+        self.assertLess(await context.get_total_tokens(), estimate)
+
+        # nothing to record a zero against
+        await context.record_api_usage(0)
+        self.assertEqual(context.chat.data[0]["token_usage"], 900)
+
+    async def test_compressing_drops_the_measurement(self):
+        channel = _chat()
+        await channel.context.record_api_usage(900)
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.data[0]["token_usage_mark"], 0)
+        self.assertIsNone(await channel.context.measured_tokens())
+
+    async def test_another_chats_size(self):
+        channel = _chat()
+        messages = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b" * 40}]
+        size = await channel.context.measured_tokens({"token_usage": 300, "token_usage_mark": 1}, messages)
+        self.assertEqual(size, 300 + await channel.context.count_tokens([messages[1]]))
+        self.assertIsNone(await channel.context.measured_tokens({"token_usage": 300}, messages))
+
+
+class TestCallers(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 1000
+        CONFIG["model"]["automatically_compress_context"] = True
+        CONFIG["model"]["context_compression_threshold"] = 0.7
+
+    def _messages(self, channel, chat_messages=True):
+        messages = object.__new__(messages_mod.Messages)
+        messages.channel = channel
+        messages.chat = channel.context.chat
+        messages.chat_id = "chat-1"
+        messages.data = list(channel.context.chat.messages.data)
+        messages._append_lock = asyncio.Lock()
+        messages._schedule_save = lambda: None
+        if chat_messages:
+            channel.context.chat.messages = messages
+        return messages
+
+    def _over_threshold_channel(self):
+        return TestThresholdAndPinning._long_chat(self)
+
+    async def test_user_message_compresses_before_it_lands(self):
+        channel = self._over_threshold_channel()
+        messages = self._messages(channel)
+
+        await messages.add({"role": "user", "content": "next question"})
+
+        self.assertEqual(len(channel.api.requests), 1)
+        # the incoming message is the active request, not the answered one before it
+        self.assertIn('"""\nnext question\n"""', _summary_prompt(channel.api))
+        self.assertNotIn('"""\nquestion 39', _summary_prompt(channel.api))
+        self.assertEqual(messages.data[-3]["_metadata"]["signal"], "SUMMARIZATION_CUTOFF")
+        self.assertEqual(messages.data[-2]["content"], "compressed summary")
+        self.assertEqual(messages.data[-1]["content"], "next question")
+
+    async def test_commands_ghosts_and_other_chats_do_not_compress(self):
+        channel = self._over_threshold_channel()
+        messages = self._messages(channel)
+        await messages.add({"role": "user", "content": "/status"}, cmd=True)
+        await messages.add({"role": "user", "content": "hidden"}, ghost=True)
+        await messages.add({"role": "assistant", "content": "reply"})
+
+        other = self._messages(channel, chat_messages=False)
+        await other.add({"role": "user", "content": "into a chat this run isn't sending from"})
+
+        self.assertEqual(channel.api.requests, [])
+
+    async def test_compress_command_uses_context_compress(self):
+        channel = _chat()
         commands = commands_mod.Commands(channel)
 
-        result = await commands.cmd_compress([])
+        self.assertEqual(await commands.cmd_compress([]), "chat compressed")
+        self.assertEqual(channel.pushes, ["Compressing your chat history.."])
+        self.assertEqual(channel.context.chat.messages.data[-2], CUTOFF)
 
-        self.assertEqual(result, "chat compressed")
-        # the warning must not be part of the summarization prompt
-        self.assertFalse(context.warning_in_summary_prompt)
-        # the recount happens after the reset, not against the stale value
-        self.assertEqual(context.token_count_calls, [0])
-        self.assertEqual(context.chat.get("token_usage"), 900)
-        indexes = [index for key, _value, index in context.chat.set_calls if key == "token_usage"]
-        self.assertEqual(indexes, [0, 0])
-        # the cutoff and summary are still persisted in the command's chat
-        self.assertEqual(context.chat.messages.added[0], context.SUMMARIZATION_CUTOFF)
-        self.assertEqual(context.chat.messages.added[1],
-                         {"role": "assistant", "content": "compressed summary"})
+        channel.api.reply = {"content": ""}
+        result = await commands.cmd_compress([])
+        self.assertTrue(result.startswith("Error while compressing chat"))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

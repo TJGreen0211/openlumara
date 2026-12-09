@@ -621,6 +621,8 @@ class Channel:
         add_success = await self.context.chat.messages.add(user_message_processed)
         if not add_success:
             return {"type": "error", "content": "Unknown error while adding user message to context"}
+        # where it landed: automatic compression may have added its cutoff and summary first
+        user_message_index = len(await self.context.chat.messages.get()) - 1
 
         # reconnect if needed
         result = await self.manager.API.attempt_connect()
@@ -631,7 +633,12 @@ class Channel:
         context = await self.context.get(system_prompt=True, end_prompt=True)
 
         # and return the results for use in send() and send_stream()
-        return {"type": "ready", "user_message": user_message_processed.get("content"), "context": context}
+        return {
+            "type": "ready",
+            "user_message": user_message_processed.get("content"),
+            "user_message_index": user_message_index,
+            "context": context,
+        }
 
     async def _send_postprocess(self, assistant_message):
         await self.context.chat.messages.add(assistant_message)
@@ -729,6 +736,12 @@ class Channel:
     async def send_stream(self, message: str, files: list = None, commands_authorized=False, cancel_token=None):
         """sends a message to the AI from within the current channel, streaming version"""
 
+        # fork: adding the message compresses a chat past the threshold first (Messages.add),
+        # which takes a while: say so, so a channel can show it
+        announce = await self._compresses_before(message)
+        if announce is not None:
+            yield {"type": "compressing", "content": announce}
+
         # preprocessing (API connection logic, command processing, user message module hooks, etc)
         # this also adds the user's message to context, so we don't need to do that in this function
         processed = await self._send_preprocess(message, files, commands_authorized)
@@ -759,16 +772,15 @@ class Channel:
         user_message = processed.get("user_message") #alias for readability
 
         # yield user message as a special token for display in UI's (because user message can be modified by module hooks)
-        yield {"type": "user_message", "content": user_message}
+        yield {"type": "user_message", "content": user_message, "index": processed.get("user_message_index")}
         
         # estimate tokens used for user message.
         # the context was just built in _send_preprocess, so count it directly
         # instead of rebuilding the whole thing via get_total_tokens()
         user_message_token_estimation = 0
         try:
-            user_message_token_estimation = await self.context.count_tokens(processed.get("context"))
-            if self.manager.tools:
-                user_message_token_estimation += await self.context.count_tokens(self.manager.tools)
+            # the API's last measurement plus the new messages, or else an estimate of this context
+            user_message_token_estimation = await self.context.get_total_tokens(processed.get("context"))
         except Exception as e:
             self.log_error("Error while trying to estimate token use", e)
             yield await self.throw_stream_error(f"Error while trying to estimate token use: {core.detail_error(e)}")
@@ -834,13 +846,10 @@ class Channel:
                 elif token_type == "token_usage":
                     # this is the final token usage count, usually emitted at the end of the stream
                     token_usage = token.get("content")
-                    if isinstance(token_usage, int):
-                        # set the flag so that token counting is always using API data
-                        if not self.context.using_api_token_data:
-                            self.context.using_api_token_data = True
-
-                        # cache this in the chat's metadata
-                        await self.context.chat.set("token_usage", token_usage)
+                    if isinstance(token_usage, int) and token_usage > 0:
+                        # cache the API's reported token usage
+                        # all context measurement methods will then use it from this point on
+                        await self.context.record_api_usage(token_usage)
 
                         fetched_token_usage = True
         except asyncio.CancelledError:
@@ -861,22 +870,47 @@ class Channel:
             # yield an estimated token usage if the API didn't provide one
             # (count the already-built context rather than rebuilding it)
             try:
-                estimate = await self.context.count_tokens(processed.get("context"))
-                if self.manager.tools:
-                    estimate += await self.context.count_tokens(self.manager.tools)
+                estimate = await self.context.get_total_tokens(processed.get("context"))
             except Exception:
                 estimate = 0
             yield {"type": "token_usage", "content": estimate, "source": "estimation"}
 
         # and finally, once the stream has completed, add the finished assistant message to context
-        if tool_calls_occurred:
+        if not tool_calls_occurred:
             # if tool calls occurred, we don't want the reasoning from the first message to be added to context
-            # (that would cause a duplicate)
-            # so we abort early
-            return
+            # (that would cause a duplicate), so this is only for a reply without them
+            assistant_message = self._build_final_assistant_message(final_content, final_reasoning)
+            await self._send_postprocess(assistant_message)
 
-        assistant_message = self._build_final_assistant_message(final_content, final_reasoning)
-        await self._send_postprocess(assistant_message)
+        # fork: the last measurement was of the request; the reply is part of the context
+        # now, so report the size the next message's compression check will see
+        try:
+            yield {"type": "token_usage", "content": await self.context.get_total_tokens(), "source": "estimation"}
+        except Exception as e:
+            self.log_error("Error while counting tokens", e)
+
+    async def _compresses_before(self, message):
+        """the text of a message whose adding will compress the chat first, else None.
+        mirrors the checks in Messages.add(), which does the compressing"""
+        text = message.get("content", "") if isinstance(message, dict) else message
+        if isinstance(message, dict):
+            meta = message.get("_metadata") or {}
+            if meta.get("is_cmd") or meta.get("ghost") or meta.get("signal"):
+                return None
+            text = self._extract_content(message)
+        if not isinstance(text, str):
+            return None
+        prefix = str(core.config.get("core", "cmd_prefix") or "").strip().lower()
+        if prefix and text.strip().lower().startswith(prefix):
+            return None
+        if not hasattr(self.context, "is_over_threshold"):
+            return None
+        try:
+            if not await self.context.is_over_threshold():
+                return None
+        except Exception:
+            return None
+        return text
 
     async def format_stream_for_text(self, stream, chunk_size=None, use_markdown=True, strings: dict = None, show_indicators=True):
         """
@@ -936,8 +970,9 @@ class Channel:
                 continue
             
             segment_type = segment.get("type")
-            
-            if segment.get("role") != "assistant":
+
+            # fork: a handoff summary from compressing mid-reply is not part of the reply
+            if segment.get("role") != "assistant" or segment_type == "summary":
                 continue
             
             if segment_type != last_turn_type:

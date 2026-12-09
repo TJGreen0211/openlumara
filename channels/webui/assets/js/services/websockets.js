@@ -409,6 +409,8 @@ async function handleWebSocketMessage(data) {
             const index = data.index ?? data.message?.index;
             if (run && typeof index === 'number') { run.cutoffIndex = index; }
             await chat.reloadChat(chatId, { follow: false });
+            // the history shows the message now: drop the stand-in shown while compressing
+            if (run) { run.userMessageAdded = true; }
             if (visible) { await scrollForMessage(run, ui); }
             break;
         }
@@ -451,6 +453,15 @@ async function handleWebSocketMessage(data) {
             switch (token.type) {
                 case "error":
                     await chat.reloadChat(chatId);
+                    break;
+                case "compressing":
+                    // the chat is being summarized; before the user's message is added
+                    // the token carries its text, for a tab that didn't send it
+                    if (run) {
+                        runs.setState(runId, chatId, 'compressing');
+                        runs.ack(runId, chatId);
+                        if (!run.user_input && typeof token.content === 'string') { run.user_input = token.content; }
+                    }
                     break;
                 case "tool":
                     if (run) { runs.setState(runId, chatId, 'processing_tools'); }

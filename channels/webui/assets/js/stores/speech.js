@@ -329,7 +329,8 @@ const SPEECH_STORE = {
         const chat = Alpine.store("chat");
         const turns = chat.turnsForChat ? chat.turnsForChat(chatId) : (chat.turnHistory || []);
         const turn = turns[turnIndex];
-        const msg = turn && turn.messages && turn.messages[turn.messages.length - 1];
+        // the answer, not a context summary that can follow it
+        const msg = turn ? turnReplyMessage(turn) : null;
         const text = msg && typeof msg.content === "string" ? msg.content : "";
         if (text.trim()) {
             this.speak(text, turnIndex, chatId);

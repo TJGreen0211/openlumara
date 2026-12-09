@@ -335,6 +335,7 @@ class Chat:
             "category": category,
             "tags": [],
             "token_usage": 0,
+            "token_usage_mark": 0,
             "metadata": metadata,
             "created": now,
             "updated": now
@@ -364,6 +365,7 @@ class Chat:
             "category": category,
             "tags": [],
             "token_usage": 0,
+            "token_usage_mark": 0,
             "metadata": dict(metadata or {}),
             "created": now,
             "updated": now
@@ -386,7 +388,7 @@ class Chat:
 
         # Reset token_usage since we're clearing the chat
         # API token usage is only valid for the exact context that was sent
-        await self.set("token_usage", 0)
+        self.set_token_usage(0)
 
         await self.save()
 
@@ -739,6 +741,22 @@ class Chat:
             return True
 
         raise Exception(f"{key} is not a valid chat property")
+
+    def set_token_usage(self, tokens, mark=0, index=None):
+        """store a chat's token count, with the number of messages the API measured it
+        over (0: an estimate, not a measurement; see Context.measured_tokens).
+        set() refuses token_usage_mark on chats saved before it existed"""
+        if index is None:
+            index = self.current
+        if index is None:
+            raise Exception("No chat is currently loaded!")
+
+        entry = self.data[index]
+        if entry.get("token_usage") == tokens and entry.get("token_usage_mark", 0) == mark:
+            return
+        entry["token_usage"] = tokens
+        entry["token_usage_mark"] = mark
+        self._schedule_index_save()
 
     def update_metadata(self, key, value, index = None):
         """set a single metadata entry on a chat and persist the index.

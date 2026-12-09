@@ -730,17 +730,22 @@ class APIClient():
 
                 # if response has usage data, save it so we can use it to show to the user and to trim context
                 if hasattr(chunk, 'usage') and chunk.usage is not None:
-                    if hasattr(chunk.usage, 'prompt_tokens'):
+                    if getattr(chunk.usage, 'prompt_tokens', None) is not None:
                         total_prompt_tokens = chunk.usage.prompt_tokens
-                    if hasattr(chunk.usage, 'completion_tokens'):
+                    if getattr(chunk.usage, 'completion_tokens', None) is not None:
                         total_completion_tokens = chunk.usage.completion_tokens
-                    if hasattr(chunk.usage, 'total_tokens'):
-                        token_usage = chunk.usage.total_tokens
-                    elif total_prompt_tokens > 0 or total_completion_tokens > 0:
-                        # Calculate total if not provided
-                        token_usage = total_prompt_tokens + total_completion_tokens
 
-                    yield {"type": "token_usage", "content": token_usage, "source": "API"}
+                    # upstream: the prompt count is the context's size. the total adds the
+                    # reply (and its reasoning, which later requests leave out)
+                    token_usage = 0
+                    if total_prompt_tokens > 0:
+                        token_usage = total_prompt_tokens
+                    elif total_completion_tokens > 0:
+                        # API gave us no prompt count, fall back to what we have
+                        token_usage = total_completion_tokens
+
+                    if token_usage > 0:
+                        yield {"type": "token_usage", "content": token_usage, "source": "API"}
 
                 if hasattr(chunk, 'timings'):
                     yield {"type": "timings", "content": chunk.timings}

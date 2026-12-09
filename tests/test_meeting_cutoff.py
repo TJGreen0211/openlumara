@@ -64,15 +64,33 @@ class TestApplyCutoff(unittest.TestCase):
         # no summarization prompt injected
         self.assertNotIn("Summarize our chat so far.", contents(result))
 
-    def test_summarization_cutoff_keeps_existing_behavior(self):
+    def test_summarization_cutoff_pins_the_summary_as_a_user_message(self):
         history = [
             msg("before"),
             msg("cutoff", "SUMMARIZATION_CUTOFF"),
+            {"role": "assistant", "content": "the summary"},
             msg("after"),
         ]
         result = apply_cutoff(history)
 
-        self.assertEqual(contents(result), ["Summarize our chat so far.", "after"])
+        self.assertEqual(contents(result), ["the summary", "after"])
+        # the summary goes to the model as the user's handoff, marked for trimming
+        self.assertEqual(result[0]["role"], "user")
+        self.assertTrue(ctx_mod.is_summary(result[0]))
+        self.assertFalse(ctx_mod.is_summary(result[1]))
+
+    def test_empty_summary_is_ignored(self):
+        history = [
+            msg("before"),
+            msg("cutoff", "SUMMARIZATION_CUTOFF"),
+            {"role": "assistant", "content": "  "},
+            msg("after"),
+        ]
+        self.assertEqual(contents(apply_cutoff(history)), ["after"])
+
+    def test_summarization_cutoff_without_summary_yields_empty_history(self):
+        history = [msg("before"), msg("cutoff", "SUMMARIZATION_CUTOFF")]
+        self.assertEqual(apply_cutoff(history), [])
 
     def test_later_meeting_cutoff_wins_over_earlier_summarization(self):
         history = [
@@ -93,11 +111,12 @@ class TestApplyCutoff(unittest.TestCase):
             msg("New meeting", "MEETING_CUTOFF"),
             msg("middle"),
             msg("cutoff", "SUMMARIZATION_CUTOFF"),
+            msg("summary"),
             msg("latest"),
         ]
         result = apply_cutoff(history)
 
-        self.assertEqual(contents(result), ["Summarize our chat so far.", "latest"])
+        self.assertEqual(contents(result), ["summary", "latest"])
 
     def test_multiple_meeting_boundaries_last_one_wins(self):
         history = [

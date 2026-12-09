@@ -168,4 +168,15 @@ async def _with_turns(channel, chat, uctx, chat_id, request):
     history = await uctx.chat.get_messages(chat_id)
     turns = await channel.group_messages(history) if history is not None else []
     chat["turn_history"], chat["turn_offset"] = _page_turns(turns, request)
+
+    # the context ring shows what the compression check reads: the API's last
+    # measurement plus the messages added since (the stored count leaves those out)
+    measure = getattr(uctx, "measured_tokens", None)
+    if history is not None and measure is not None:
+        try:
+            measured = await measure(chat, await history.get())
+        except Exception:
+            measured = None
+        if measured is not None:
+            chat["token_usage"] = measured
     return chat

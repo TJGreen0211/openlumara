@@ -282,6 +282,27 @@ class ToolcallManager:
 
         reasoning_push_buffer = ""
 
+        # this is the point where it's safe to auto-compact
+        # fork: the tool results are in the history now. report the size the check below
+        # reads, or the context ring lags a whole tool result behind it
+        yield {
+            "type": "token_usage",
+            "content": await self.channel.context.get_total_tokens(),
+            "source": "estimation",
+        }
+
+        if await self.channel.context.is_over_threshold():
+            # fork: tell the channel, and hand it the summary as its own segment
+            yield {"type": "compressing", "content": ""}
+            summary = await self.channel.context.compress()
+            if summary:
+                yield {"type": "summary", "content": summary.get("content", "")}
+                yield {
+                    "type": "token_usage",
+                    "content": await self.channel.context.get_total_tokens(),
+                    "source": "estimation",
+                }
+
         try:
             async for token in self.channel.manager.API.send_stream(
                 await self.channel.context.get(system_prompt=True, end_prompt=False),
@@ -297,10 +318,20 @@ class ToolcallManager:
                     yield token
                 elif token_type in ["tool_call_delta", "tool", "tool_calls", "prompt_progress", "timings"]:
                     yield token
+                elif token_type == "token_usage":
+                    # report token usage during recursive toolcalls (upstream)
+                    usage = token.get("content")
+                    if token.get("source") == "API" and isinstance(usage, int) and usage > 0:
+                        await self.channel.context.record_api_usage(usage)
+                    yield token
 
                 if token_type == "tool_calls":
                     # re-calculate current token use and yield it
-                    yield {"type": "token_usage", "content": await self.channel.context.get_total_tokens()}
+                    yield {
+                        "type": "token_usage",
+                        "content": await self.channel.context.get_total_tokens(),
+                        "source": "estimation",
+                    }
 
                     had_recursive_call = True
                     toolcall_request = await self._build_recursive_request(token, final_content, final_reasoning)

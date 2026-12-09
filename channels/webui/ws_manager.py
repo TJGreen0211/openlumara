@@ -524,6 +524,8 @@ class WebSocketManager:
         "tool_calls": "calling_tools",
         "tool": "processing_tools",
         "prompt_progress": "processing",
+        # fork: after a mid-reply summary the next request goes out, as after a tool result
+        "summary": "processing_tools",
     }
 
     @staticmethod
@@ -557,6 +559,11 @@ class WebSocketManager:
                     match token_type:
                         case "user_message":
                             try:
+                                # automatic compression can put its cutoff and summary
+                                # before the user's message, so take where it landed
+                                if isinstance(token.get("index"), int) and token["index"] >= index:
+                                    index = token["index"]
+                                    entry["index"] = index
                                 user_msg_payload = token.copy()
                                 user_msg_payload["index"] = index
                                 user_msg_payload.update(scope)
@@ -580,6 +587,14 @@ class WebSocketManager:
                             except Exception as e:
                                 channel.log(channel.name, f"error sending user message: {core.detail_error(e)}")
                                 return
+                        case "compressing":
+                            # fork: the chat is being summarized. before the user's message
+                            # lands this must not confirm it (that would fix the old index)
+                            entry["state"] = "compressing"
+                            await sender.flush()
+                            await self.broadcast({
+                                "type": "token", "content": token, **scope
+                            }, username=ws_username)
                         case "error":
                             # a scheduled run reports this as its status (see Webui.scheduled_task)
                             entry["error"] = str(token.get("content") or "the AI run failed")
@@ -602,7 +617,7 @@ class WebSocketManager:
                             # content/reasoning text reaches the client through the
                             # turn updates, and repeated tool_call_deltas only re-set
                             # the same state, so don't echo those per token
-                            if token_type in ("content", "reasoning"):
+                            if token_type in ("content", "reasoning", "summary"):
                                 continue
                             if token_type == "tool_call_delta" and previous_state == "calling_tools":
                                 continue

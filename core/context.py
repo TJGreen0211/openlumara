@@ -7,8 +7,10 @@ def apply_cutoff(messages):
     unified last-cutoff-wins rule for chat history: find the last message marked
     with a cutoff signal and drop everything before it.
 
-    - SUMMARIZATION_CUTOFF: current behavior, prepend the summarize prompt so the
-      model knows the earlier history was cut for summarization.
+    - SUMMARIZATION_CUTOFF: the message right after it is the handoff summary.
+      it comes back as a user message marked `_metadata.summary`, so trimming can
+      pin it at the front (upstream's summary_ref). a missing or empty summary is
+      ignored, as upstream does.
     - MEETING_CUTOFF: meeting boundary - the new meeting's context starts fresh,
       no prompt is injected.
 
@@ -18,11 +20,20 @@ def apply_cutoff(messages):
     for i in range(len(messages) - 1, -1, -1):
         signal = messages[i].get("_metadata", {}).get("signal")
         if signal == "SUMMARIZATION_CUTOFF":
-            return [{"role": "user", "content": "Summarize our chat so far."}] + messages[i + 1:]
+            summary_content = messages[i + 1].get("content") if i + 1 < len(messages) else None
+            if isinstance(summary_content, str) and summary_content.strip():
+                summary_ref = {"role": "user", "content": summary_content, "_metadata": {"summary": True}}
+                return [summary_ref] + messages[i + 2:]
+            return messages[i + 2:]
         if signal == "MEETING_CUTOFF":
             return messages[i + 1:]
 
     return messages
+
+
+def is_summary(message):
+    """whether a context message is the pinned handoff summary made by apply_cutoff()"""
+    return bool((message.get("_metadata") or {}).get("summary"))
 
 
 class ExecutionContext:
@@ -87,6 +98,9 @@ class Context:
         self.model_name = None
         self.using_api_token_data = False
         self.token_encoding = None
+        # fork: ids of the chats being compressed. upstream keeps one flag, but one
+        # context here runs several chats at once (per-chat WebUI runs)
+        self._compressing = set()
 
         # View-state fallbacks. The active execution (if any) overrides them.
         self._agentic_loop_start: int = -1
@@ -200,7 +214,12 @@ class Context:
 
             # Apply max_messages limit to history first
             if len(messages) > max_messages:
-                messages = messages[-max_messages:]
+                if is_summary(messages[0]):
+                    # keep the pinned summary at the front ([-0:] would keep everything)
+                    keep = max(max_messages - 1, 0)
+                    messages = messages[:1] + (messages[1:][-keep:] if keep else [])
+                else:
+                    messages = messages[-max_messages:]
 
             # Strip multimodal data from all messages except the last one to save tokens
             if messages:
@@ -258,6 +277,10 @@ class Context:
                 elif isinstance(content, str):
                     message["content"] = f"{content}\n\n{note}" if content else note
 
+        # the handoff summary (if any) stays first: no filter above drops a user
+        # message and turn-order spacers only go after it, so trimming keeps index 0
+        pinned = 1 if messages and is_summary(messages[0]) else 0
+
         # remove any non-standard (metadata) fields from the messages
         # so that we can cleanly send it to the API
         # we cant just remove only the _metadata field because old chat history used to use metadata fields
@@ -298,6 +321,7 @@ class Context:
             "system_msg": system_msg,
             "messages": messages,
             "end_msg": end_msg,
+            "pinned": pinned,
         }
 
     @staticmethod
@@ -321,21 +345,56 @@ class Context:
     def _message_token_lengths(self, messages) -> list:
         """per-message json string lengths, equivalent to how count_tokens() serializes a list"""
         return [len(json.dumps(self._clean_msg_for_tokens(msg))) for msg in messages]
-    def _chunk_tokens(self, lengths, start, system_msg, end_msg, tool_tokens, reserved_tokens=0) -> int:
-        """token count of system_msg + messages[start:] + end_msg, using the exact
-        same arithmetic count_tokens() would produce (json.dumps length // 4).
+    def _chunk_tokens(self, lengths, start, system_msg, end_msg, tool_tokens, reserved_tokens=0, head=0) -> int:
+        """token count of system_msg + messages[:head] + messages[start:] + end_msg,
+        using the exact same arithmetic count_tokens() would produce (json.dumps length // 4).
+        head is the pinned summary (0 or 1 messages), which trimming never removes.
 
         json.dumps of the flat combined list is "[" + items joined with ", " + "]",
         so its length is exactly: 2 + sum of each *item's* length + 2 * (n - 1).
         """
         n = len(lengths)
+        start = max(start, head)
         sys_len = Context._json_length(system_msg[0]) if system_msg else 0
         end_len = Context._json_length(end_msg[0]) if end_msg else 0
-        total_items = len(system_msg) + (n - start) + len(end_msg)
+        total_items = len(system_msg) + head + (n - start) + len(end_msg)
         separator_len = 2 * max(total_items - 1, 0)
-        return (2 + sys_len + end_len + sum(lengths[start:]) + separator_len) // 4 + tool_tokens + reserved_tokens
+        history_len = sum(lengths[:head]) + sum(lengths[start:])
+        return (2 + sys_len + end_len + history_len + separator_len) // 4 + tool_tokens + reserved_tokens
 
-    async def get(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False):
+    def _trim_start(self, messages, lengths, system_msg, end_msg, tool_tokens, max_tokens, head=0):
+        """index of the first message to keep after the pinned head so the context fits
+        in 95% of max_tokens, or None when it already fits. the last user message is
+        reserved so it always fits"""
+        effective_max_tokens = int(max_tokens * 0.95)
+        if not messages:
+            return None, 0
+        if self._chunk_tokens(lengths, 0, system_msg, end_msg, tool_tokens, head=head) <= effective_max_tokens:
+            return None, 0
+
+        # Reserve tokens for the last user message so it always fits
+        reserved_tokens = 0
+        if messages[-1].get("role") == "user":
+            # count_tokens([messages[-1]]) == (len(json.dumps([msg])) // 4)
+            reserved_tokens = (lengths[-1] + 2) // 4
+
+        # Binary search: find the minimum number of messages to remove after the pinned head
+        lo, hi = head, len(messages)
+        best_trim = len(messages)  # worst case: remove everything after the summary
+
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            tokens = self._chunk_tokens(lengths, mid, system_msg, end_msg, tool_tokens, reserved_tokens, head=head)
+
+            if tokens <= effective_max_tokens:
+                best_trim = mid
+                hi = mid - 1
+            else:
+                lo = mid + 1
+
+        return best_trim, reserved_tokens
+
+    async def get(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False, trim=True):
         """
         builds the full context window using system prompt + message history + end prompt
         to the API, we send this full context.
@@ -344,6 +403,8 @@ class Context:
         without the system prompt and without the modifications we do to it such as the endprompt.
 
         context must ALWAYS follow this strict turn order: system->user->assistant->user->assistant->user->...
+
+        trim=False skips trimming entirely, so is_over_threshold() can measure raw fullness.
         """
         # Configuration
         max_tokens = int(core.config.get("api").get("max_context", 16768))
@@ -356,6 +417,7 @@ class Context:
         system_msg = parts["system_msg"]
         messages = parts["messages"]
         end_msg = parts["end_msg"]
+        head = parts.get("pinned", 0)
 
         # 2. Build and Trim Context
         # We combine them to check the total token count
@@ -368,49 +430,29 @@ class Context:
         # exact per-message json lengths so the trim search doesn't re-serialize
         # the whole context on every iteration
         lengths = self._message_token_lengths(messages)
-        total_length = sum(lengths)
 
         # Calculate current token count (includes tools + context)
         current_tokens = self._chunk_tokens(lengths, 0, system_msg, end_msg, tool_tokens)
 
-        # Leave a small buffer (5%) to avoid hitting exact limit
-        effective_max_tokens = int(max_tokens * 0.95)
-
-        # If we are over the limit, trim the history (the middle part).
-        # We don't trim the system prompt or the end prompt as they are essential.
+        # If we are over the limit (95%, a small buffer), trim the history (the middle part).
+        # We don't trim the system prompt, the pinned summary or the end prompt as they are essential.
         # Use binary search to find the optimal trim point efficiently.
-        if current_tokens > effective_max_tokens and messages:
-            # Reserve tokens for the last user message so it always fits
-            reserved_tokens = 0
-            if messages[-1].get("role") == "user":
-                # count_tokens([messages[-1]]) == (len(json.dumps([msg])) // 4)
-                reserved_tokens = (lengths[-1] + 2) // 4
+        if trim:
+            best_trim, reserved_tokens = self._trim_start(
+                messages, lengths, system_msg, end_msg, tool_tokens, max_tokens, head=head
+            )
+            if best_trim is not None:
+                messages = messages[:head] + messages[best_trim:]
+                lengths = lengths[:head] + lengths[best_trim:]
 
-            # Binary search: find the minimum number of messages to remove from the front
-            lo, hi = 0, len(messages)
-            best_trim = len(messages)  # worst case: remove everything
-
-            while lo <= hi:
-                mid = (lo + hi) // 2
-                tokens = self._chunk_tokens(lengths, mid, system_msg, end_msg, tool_tokens, reserved_tokens)
-
-                if tokens <= effective_max_tokens:
-                    best_trim = mid
-                    hi = mid - 1
-                else:
-                    lo = mid + 1
-
-            messages = messages[best_trim:]
-            lengths = lengths[best_trim:]
-
-            # recompute the token count with the trimmed context, like the original
-            current_tokens = self._chunk_tokens(lengths, 0, system_msg, end_msg, tool_tokens, reserved_tokens)
+                # recompute the token count with the trimmed context, like the original
+                current_tokens = self._chunk_tokens(lengths, 0, system_msg, end_msg, tool_tokens, reserved_tokens)
 
         full_context = system_msg + messages + end_msg
 
         # If we are STILL over the limit even with empty history,
         # the system prompt + end prompt alone exceed the limit, or a single message is too large.
-        if current_tokens > max_tokens:
+        if trim and current_tokens > max_tokens:
             await self.channel.push(
                 f"Your system prompt of {current_tokens} tokens somehow exceeds the maximum context size of {max_tokens}! Please set a larger context size. Or disable some modules, disable system prompt insertion across modules, do whatever you can to reduce token size."
             )
@@ -422,6 +464,186 @@ class Context:
 
         return full_context
 
+    async def is_over_threshold(self):
+        if not core.config.get("model", "automatically_compress_context"):
+            return False
+
+        max_tokens = int(core.config.get("api", "max_context") or 0)
+        if max_tokens <= 0:
+            return False
+
+        threshold = float(core.config.get("model", "context_compression_threshold") or 0)
+        if threshold <= 0:
+            return False
+
+        # upstream: the API's measurement plus what was added since, so the threshold and
+        # the context ring read the same number
+        used_tokens = await self.measured_tokens()
+        if used_tokens is None:
+            # fork: without one, the estimate of the untrimmed context (upstream estimates
+            # the trimmed one, which could never pass a threshold above the 95% trim point)
+            context = await self.get(trim=False)
+            if not isinstance(context, list) or not context:
+                return False
+            used_tokens = await self.count_tokens(context)
+            if self.channel.manager.tools:
+                used_tokens += await self.count_tokens(self.channel.manager.tools)
+
+        used_ratio = used_tokens / max_tokens
+
+        return used_ratio >= threshold
+
+    async def get_latest_summary(self):
+        """returns the newest handoff summary in this chat, or None if never compacted"""
+        messages = await self.chat.messages.get()
+        for i in range(len(messages) - 1, -1, -1):
+            if messages[i].get("_metadata", {}).get("signal") == "SUMMARIZATION_CUTOFF":
+                if i + 1 < len(messages):
+                    return messages[i + 1].get("content")
+                return None
+        return None
+
+    async def _find_active_request(self, history):
+        """the user's request still being worked on: the newest real user message, unless
+        a final assistant reply (no tool calls) already answered it.
+        fork: upstream always quotes the newest user message, so a chat compressed between
+        turns (or by /compress) summarized its answered request as pending"""
+        for msg in reversed(await history.get()):
+            meta = msg.get("_metadata", {})
+            if meta.get("is_cmd") or meta.get("signal") or meta.get("ghost"):
+                continue
+            if msg.get("role") == "assistant" and msg.get("content") and not msg.get("tool_calls"):
+                return None
+            if msg.get("role") == "user":
+                return self.channel._extract_content(msg)
+        return None
+
+    async def compress(self, active_request=None):
+        """compress context using the special summarization cutoff signal (reversible non-destructive compression)
+
+        active_request: the request to quote verbatim. Messages.add() passes the user
+        message about to be added; otherwise it is found in the history"""
+
+        chat = self.chat
+        # fork: the run's own history (an execution's chat, or the one a command targets)
+        history = chat.messages
+        chat_id = getattr(history, "chat_id", None)
+
+        # Messages.add() and toolcall_manager.process() both call this function,
+        # so this is a guard that prevents compress() from being called recursively
+        # where it shouldn't
+        if chat_id in self._compressing:
+            return False
+
+        self._compressing.add(chat_id)
+        try:
+            chat_index = chat._find_index(chat_id) if chat_id else None
+
+            # fork: token_threshold reads this cached value when building the end prompt.
+            # reset it first so the old warning is not sent with the summarization
+            # request (and does not make the recount look over-limit again)
+            if chat_index is not None:
+                chat.set_token_usage(0, index=chat_index)
+
+            # if this chat was compacted before, its summary is merged into rather than re-summarized
+            prev_summary = await self.get_latest_summary()
+
+            compress_prompt = """
+[SYSTEM INSTRUCTION]
+Compress the conversation so far into a handoff summary for a brand-new session with zero other context. A fresh instance reading ONLY this summary must continue seamlessly.
+
+Format (markdown, no preamble, no closing remarks):
+
+1. STATE - 1-3 sentences: what's in flight right now, status, open questions.
+2. REQUESTS → OUTCOMES - one bullet per user request: "request: outcome". Merge similar exchanges into one bullet. Telegraphic style (no full sentences, no articles where droppable).
+3. FACTS - only specifics needed to continue: exact quoted values (paths, names, IDs, commands, dates, error strings), decisions, preferences learned THIS session. Omit anything already inferable from the system prompt.
+4. TOOLS - only calls whose results still matter for continuing: "tool(args-key): result". Omit routine/obsolete calls entirely.
+5. NEXT - explicit remaining actions as imperative bullets. Write "none" if done.
+
+Hard rules:
+- Brevity beats completeness EXCEPT for exact values (paths, IDs, names, quotes) - those must be verbatim.
+- Target: smallest summary that loses no actionable information. If a detail wouldn't change what you do next, cut it.
+- No filler ("the user asked whether...", "it was decided that..."). Use fragments.
+- NEVER restate identity, memories, tools, scheduler, or anything from the system prompt.
+- Never invent or guess details not present in the history.
+- No meta-commentary about summarizing. Output the summary only.
+""".strip()  # noqa: E501
+
+            # merge the previous summary with the new one
+            # by repeating the summary in the request,
+            # since some models won't be good at seeing the previous summary at
+            # the very start of context
+            if prev_summary:
+                compress_prompt += (
+                    "\n\nPREVIOUS HANDOFF SUMMARY\n"
+                    "This conversation was compacted before. Your previous handoff summary is quoted below. Merge it into your output:\n"
+                    "- Move finished NEXT items into REQUESTS -> OUTCOMES.\n"
+                    "- Replace STATE with the current status based on the newest messages.\n"
+                    "- Carry over all FACTS and exact values (paths, IDs, names, quotes) unless a newer message contradicts them.\n"
+                    "- Delete entries invalidated by newer messages.\n"
+                    "Output ONE unified summary in the same format - never a diff, never mention this section.\n\n"
+                    '"""\n' + prev_summary + '\n"""'
+                )
+
+            # get the user's active request and pin it in the compaction request
+            if active_request is None:
+                active_request = await self._find_active_request(history)
+
+            if isinstance(active_request, str) and active_request.strip():
+                compress_prompt += f'\n\nThe user\'s active request is the message below. Before the numbered sections, output a line "ACTIVE USER REQUEST:" followed by this message quoted verbatim. Do NOT paraphrase it.\n"""\n{active_request}\n"""'  # noqa: E501
+
+            compress_context = await self.get(end_prompt=False)
+            if not isinstance(compress_context, list):
+                return False
+
+            # fork: no push_stream here, so the summary is requested in one piece (no tools)
+            # and shows up in the chat once it's added below
+            response = await self.channel.manager.API.send(
+                compress_context + [{"role": "user", "content": compress_prompt}],
+                use_tools=False,
+                cancel_token=self.cancel_token,
+            )
+            if not isinstance(response, dict):
+                self.channel.log("context", f"Compression failed: {response or 'no response from AI'}")
+                return False
+
+            # validate the result
+            content = response.get("content")
+            if not isinstance(content, str) or not content.strip():
+                # if the AI somehow decided not to output any final content,
+                # we first fall back to the reasoning. and if we can't do that...
+                # the compaction has basically failed
+                reasoning = response.get("reasoning_content")
+                if isinstance(reasoning, str) and reasoning.strip():
+                    content = reasoning
+                else:
+                    self.channel.log("context", "Compression failed: the AI returned a blank summary")
+                    return False
+
+            summary = {"role": "assistant", "content": content}
+            if response.get("reasoning_content") and content != response.get("reasoning_content"):
+                summary["reasoning_content"] = response["reasoning_content"]
+
+            # add special cutoff message that gets handled by the context manager
+            await history.add(self.SUMMARIZATION_CUTOFF)
+
+            # add AI's summarization
+            await history.add(summary)
+
+            # the API measurement described the history that was just cut off (upstream
+            # drops it). fork: store an estimate of the compressed context instead of 0, with
+            # no mark so it is never read as a measurement, for token_threshold
+            if chat_index is not None:
+                chat.set_token_usage(await self.get_total_tokens(), index=chat_index)
+            self.using_api_token_data = False
+
+            return summary
+        except Exception as e:
+            self.channel.log_error("Compression failed", e)
+            return False
+        finally:
+            self._compressing.discard(chat_id)
+
     async def get_size(self):
         """basically just a fancy display of current token use, used by the `/status` command, and can optionally be used by other parts of the framework"""
 
@@ -432,29 +654,18 @@ class Context:
         system_msg = parts["system_msg"]
         messages = parts["messages"]
         end_msg = parts["end_msg"]
+        head = parts.get("pinned", 0)
 
         max_tokens = int(core.config.get("api").get("max_context", 16768))
         tool_tokens = await self.count_tokens(self.channel.manager.tools) if self.channel.manager.tools else 0
 
         # use the same trimming logic as get() so the history bucket reflects
-        # what would actually be sent to the API
+        # what would actually be sent to the API (this always left tools out of the search)
         lengths = self._message_token_lengths(messages)
-        effective_max_tokens = int(max_tokens * 0.95)
-        total = 0
-        if self._chunk_tokens(lengths, 0, system_msg, end_msg, 0) > effective_max_tokens and messages:
-            reserved_tokens = (lengths[-1] + 2) // 4 if messages[-1].get("role") == "user" else 0
-            lo, hi = 0, len(messages)
-            best_trim = len(messages)
-            while lo <= hi:
-                mid = (lo + hi) // 2
-                tokens = self._chunk_tokens(lengths, mid, system_msg, end_msg, 0, reserved_tokens)
-                if tokens <= effective_max_tokens:
-                    best_trim = mid
-                    hi = mid - 1
-                else:
-                    lo = mid + 1
-            messages = messages[best_trim:]
-            lengths = lengths[best_trim:]
+        best_trim, _reserved = self._trim_start(messages, lengths, system_msg, end_msg, 0, max_tokens, head=head)
+        if best_trim is not None:
+            messages = messages[:head] + messages[best_trim:]
+            lengths = lengths[:head] + lengths[best_trim:]
 
         sysprompt_size_tokens = await self.count_tokens(system_msg)
         sysprompt_size_words = len(str(system_msg).split())
@@ -492,10 +703,62 @@ class Context:
         # 1 token is roughly 4 characters for most English text
         return len(text) // 4
 
-    async def get_total_tokens(self):
-        """returns the total amount of tokens taken up by the prompt + the tools array"""
+    def _usage_index(self):
+        """the chat entry this run's history belongs to (an execution's chat, or the view's)"""
+        chat_id = getattr(self.chat.messages, "chat_id", None)
+        return self.chat._find_index(chat_id) if chat_id else None
 
-        context = await self.get()
+    async def record_api_usage(self, num_tokens):
+        """caches the API's real prompt token count as the single source of truth,
+        along with a mark of how many messages were included in that measurement"""
+        # copied from upstream at c1f5a135. fork: the run's own chat entry, not Chat.current
+        index = self._usage_index()
+        if index is None or not isinstance(num_tokens, int) or num_tokens <= 0:
+            return
+
+        self.chat.set_token_usage(num_tokens, mark=len(await self.chat.messages.get()), index=index)
+        self.using_api_token_data = True
+
+    async def measured_tokens(self, chat_data=None, messages=None):
+        """the API's last measurement of this chat plus an estimate of what was added
+        since, or None without a usable one. chat_data and messages default to the
+        run's chat (the WebUI passes another chat's to show its size)"""
+        if chat_data is None:
+            index = self._usage_index()
+            if index is None:
+                return None
+            chat_data = self.chat.data[index]
+        if messages is None:
+            messages = await self.chat.messages.get()
+
+        api_base = int(chat_data.get("token_usage") or 0)
+        mark = int(chat_data.get("token_usage_mark") or 0)
+
+        # mark > 0 gate: only a real API measurement sets it (new() and compress() store
+        # a raw estimate with mark 0, which must not be treated as a base). a mark past
+        # the end means messages were deleted since
+        if api_base <= 0 or mark <= 0 or mark > len(messages):
+            return None
+
+        # estimate only what landed after the API measured, on top of the real number.
+        # strip _metadata since it's never sent to the API and would inflate the estimate
+        delta = 0
+        if len(messages) > mark:
+            delta = await self.count_tokens([{k: v for k, v in m.items() if k != "_metadata"} for m in messages[mark:]])
+        return api_base + delta
+
+    async def get_total_tokens(self, context=None):
+        """returns the total amount of tokens taken up by the prompt + the tools array.
+        the API's reported count is the single source of truth; estimation is only
+        used when no API figure exists, or for messages added after it was measured.
+        context: an already built context to estimate from, instead of building it again"""
+
+        measured = await self.measured_tokens()
+        if measured is not None:
+            return measured
+
+        if context is None:
+            context = await self.get()
         if not context:
             return 0
 

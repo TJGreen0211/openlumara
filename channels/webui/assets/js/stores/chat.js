@@ -1223,7 +1223,8 @@ CHAT_STORE = {
      * ----------------------- */
     async copyMessage(turnIndex) {
       const turn = this.turnHistory[turnIndex];
-      const msg = turn?.messages?.[turn.messages?.length - 1]; // last message in the turn
+      // a reply's answer (not a context summary after it), or the user's message
+      const msg = turn?.role === 'assistant' ? turnReplyMessage(turn) : turn?.messages?.[turn.messages?.length - 1];
       if (!msg) return false;
       // return the promise so the caller's success checkmark only shows when
       // the clipboard write actually succeeded

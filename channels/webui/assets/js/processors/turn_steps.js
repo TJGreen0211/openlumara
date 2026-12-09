@@ -6,7 +6,10 @@
  * works on both shapes a turn can have: streamed segments (with a `type`)
  * and history messages (raw openAI messages, no `type`)
  *
- * returns [{kind: 'steps', items: [{kind: 'reasoning'|'tools', message}], live}
+ * a handoff summary (context compression) is a step too, not the answer: history
+ * marks it _metadata.summary (core/turns.py), a stream sends it as type 'summary'
+ *
+ * returns [{kind: 'steps', items: [{kind: 'reasoning'|'tools'|'summary', message}], live}
  *          | {kind: 'content', message}]
  */
 function groupTurnSteps(messages, streaming = false) {
@@ -25,6 +28,11 @@ function groupTurnSteps(messages, streaming = false) {
     for (const message of messages || []) {
         const live = streaming && message === last;
         let reasoning, content, tools;
+
+        if (isSummaryMessage(message)) {
+            if (message.content?.trim()) { pushStep('summary', message); }
+            continue;
+        }
 
         if (message.type) {
             reasoning = message.type === 'reasoning';
@@ -60,6 +68,22 @@ function groupTurnSteps(messages, streaming = false) {
     return segments;
 }
 
+function isSummaryMessage(message) {
+    return message?.type === 'summary' || !!message?._metadata?.summary;
+}
+
+// the turn's answer, for copy and read aloud: its last text, never a summary after it
+function turnReplyMessage(turn) {
+    const messages = turn?.messages || [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (!isSummaryMessage(message) && typeof message.content === 'string' && message.content.trim()) {
+            return message;
+        }
+    }
+    return null;
+}
+
 // one-line summary for a collapsed steps group, e.g. "Thought · Used 2 tools"
 function stepsSummary(items) {
     const tools = items.flatMap(item => item.kind === 'tools' ? (item.message.tool_calls || []) : []);
@@ -67,6 +91,7 @@ function stepsSummary(items) {
 
     if (items.some(item => item.kind === 'reasoning')) { parts.push('Thought'); }
     if (tools.length) { parts.push(`Used ${tools.length} tool${tools.length === 1 ? '' : 's'}`); }
+    if (items.some(item => item.kind === 'summary')) { parts.push('Compressed the context'); }
 
     return {
         label: parts.join(' · ') || 'Steps',
@@ -77,6 +102,8 @@ function stepsSummary(items) {
 // what a live steps group is doing right now, e.g. "Thinking" or "Running web_search"
 function stepsActivity(items, state) {
     const current = items.at(-1);
+
+    if (state === 'compressing') { return 'Compressing the context'; }
 
     if (current?.kind === 'reasoning' && state === 'thinking') { return 'Thinking'; }
 

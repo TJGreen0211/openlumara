@@ -21,8 +21,14 @@ class TurnCollector:
         """
         turns = []
         current_assistant_turn = None
+        after_cutoff = False
 
         for index, msg in enumerate(history):
+            # fork: the message after a summarization cutoff is the handoff summary, not a
+            # reply. marked on the copy below, so the WebUI shows it as a collapsed step
+            is_summary = after_cutoff
+            after_cutoff = (msg.get('_metadata') or {}).get('signal') == 'SUMMARIZATION_CUTOFF'
+
             # hidden messages (Messages.add(hide=True)) still go to the AI but aren't
             # shown. skipped here, so the remaining messages keep their real indices
             if (msg.get('_metadata') or {}).get('hide'):
@@ -38,6 +44,9 @@ class TurnCollector:
 
             # add the index to the message so that it can be directly targeted no matter which turn it is in
             msg["index"] = index
+
+            if is_summary and role == 'assistant':
+                msg["_metadata"] = {**(msg.get("_metadata") or {}), "summary": True}
 
             if role == 'user':
                 if current_assistant_turn:
@@ -165,7 +174,7 @@ class TurnCollector:
             yield {"type": "token", "content": token}
 
             # skip grouping for non-display tokens
-            if token.get("type") in ['prompt_progress', 'token_usage', 'timings', 'user_message']:
+            if token.get("type") in ['prompt_progress', 'token_usage', 'timings', 'user_message', 'compressing']:
                 continue
 
             # remove timing data from the token
