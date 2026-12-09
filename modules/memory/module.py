@@ -362,6 +362,11 @@ class Memory(core.module.Module):
             "description": "Also learn from chats where a character is active. Off by default, since roleplay usually isn't about you.",
             "depends": "auto_extract"
         },
+        "extract_before_compress": {
+            "default": True,
+            "description": "Also learn from a chat right before its context is compressed, so things from the part the AI will only see as a summary still reach your memories. Uses one extra AI request when there is something new.",
+            "depends": "auto_extract"
+        },
         "idle_extract_minutes": {
             "default": 30,
             "min": 0,
@@ -654,6 +659,22 @@ class Memory(core.module.Module):
         # the switch waits for this hook, so the ai call runs in the background
         self._spawn(self._extract_chat(old_chat_id, old_messages))
 
+    async def on_before_compress(self, chat_id, messages, metadata, cancel_token=None):
+        # fork: learn from the chat before it is compressed, so details the summary leaves
+        # out are still recalled. waited for, so they can be recalled right after.
+        # extraction only reads what's new since the last time, so a later switch
+        # doesn't read this again
+        if not self.config.get("auto_extract") or not self.config.get("extract_before_compress"):
+            return
+        if metadata.get("character") and not self.config.get("extract_from_character_chats"):
+            return
+        # an extraction already running for this user (eg. from a chat switch) would hold
+        # up the run, so skip: the chat is read when it's left or goes idle instead
+        lock = self._extract_locks.setdefault(core.current_user.get(), asyncio.Lock())
+        if lock.locked():
+            return
+        await self._extract_chat(chat_id, messages, cancel_token=cancel_token)
+
     async def on_assistant_message(self, content):
         # remember which chat just got new messages, for the idle fallback
         if not self.config.get("auto_extract") or not self.channel:
@@ -713,19 +734,21 @@ class Memory(core.module.Module):
             return  # the chat was deleted meanwhile
         await self._extract_chat(chat_id, messages)
 
-    async def _extract_chat(self, chat_id, messages):
+    async def _extract_chat(self, chat_id, messages, cancel_token=None):
         """learn from the messages added to a chat since the last extraction.
-        returns (added, updated, deleted), or an error string if it was postponed"""
+        returns (added, updated, deleted), or an error string if it was postponed.
+        cancel_token: a run's, which stops it between AI requests (then nothing is marked
+        read, so it's done again later)"""
         user = core.current_user.get()
         lock = self._extract_locks.setdefault(user, asyncio.Lock())
         async with lock:
             try:
-                return await self._extract_chat_locked(chat_id, messages)
+                return await self._extract_chat_locked(chat_id, messages, cancel_token)
             except (ExtractionError, core.embeddings.EmbeddingsError) as e:
                 self.log("memory", f"extraction for chat {chat_id} postponed: {e}")
                 return str(e)
 
-    async def _extract_chat_locked(self, chat_id, messages):
+    async def _extract_chat_locked(self, chat_id, messages, cancel_token=None):
         if not messages:
             return 0, 0, 0
         store = self._store()
@@ -743,7 +766,11 @@ class Memory(core.module.Module):
             if not core.embeddings.get().ready:
                 raise ExtractionError("the embedding model isn't ready yet")
             for chunk in chunks:
-                ops = await self._ask_for_operations(store, chunk)
+                if cancel_token is not None and cancel_token.is_set():
+                    # chunks already read stay applied; the chat is read again next time
+                    self.log("memory", f"extraction for chat {chat_id} stopped: the run was cancelled")
+                    return "cancelled"
+                ops = await self._ask_for_operations(store, chunk, cancel_token)
                 if ops is None:
                     continue
                 a, u, d = await self._apply_operations(store, ops, chat_id)
@@ -754,7 +781,7 @@ class Memory(core.module.Module):
             self.log("memory", f"learned from chat {chat_id}: +{added} new, {updated} updated, {deleted} removed")
         return added, updated, deleted
 
-    async def _ask_for_operations(self, store, transcript):
+    async def _ask_for_operations(self, store, transcript, cancel_token=None):
         """one ai call for one transcript chunk. returns the operations (with refs
         mapped to memory ids), or None if the reply couldn't be understood"""
         user_lines = "\n".join(line[6:] for line in transcript.splitlines() if line.startswith("USER: "))
@@ -769,6 +796,7 @@ class Memory(core.module.Module):
             temperature=0.2,
             # no reasoning: this is a small structured task and thinking only adds latency
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            cancel_token=cancel_token,
         )
         if isinstance(response, core.api.APIError):
             raise ExtractionError(f"the AI request failed: {response}")

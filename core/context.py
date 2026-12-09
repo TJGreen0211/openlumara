@@ -1,6 +1,59 @@
 import core
 import json
 
+# fork: long tool results from earlier turns are sent shortened (Context._prepare),
+# except the newest few
+TOOL_RESULTS_KEPT_WHOLE = 3
+SHORTEN_TOOL_RESULTS_OVER = 2000  # characters
+SHORTENED_TOOL_RESULT_CHARS = 1000
+
+# fork: compress() keeps the newest turns word for word while they fit in this share
+# of the context
+KEPT_TURNS_SHARE = 0.25
+
+
+def _signal(message):
+    return (message.get("_metadata") or {}).get("signal")
+
+
+def cutoff_start(messages):
+    """index of the first message after the last cutoff (and its summary), or 0"""
+    for i in range(len(messages) - 1, -1, -1):
+        signal = _signal(messages[i])
+        if signal == "SUMMARIZATION_CUTOFF":
+            return i + 2
+        if signal == "MEETING_CUTOFF":
+            return i + 1
+    return 0
+
+
+def _kept_start(messages, i):
+    """index of the first message a SUMMARIZATION_CUTOFF at i keeps word for word (its
+    `keep` count of the messages before it), never reaching back past an earlier
+    cutoff. i when it keeps none"""
+    keep = (messages[i].get("_metadata") or {}).get("keep")
+    if not isinstance(keep, int) or keep <= 0:
+        return i
+    start = max(i - keep, 0)
+    for j in range(i - 1, start - 1, -1):
+        signal = _signal(messages[j])
+        if signal:
+            start = j + (2 if signal == "SUMMARIZATION_CUTOFF" else 1)
+            break
+    return start
+
+
+def context_ranges(messages):
+    """the (start, end) index ranges of a chat history that apply_cutoff() keeps,
+    leaving out the handoff summary it pins in front"""
+    for i in range(len(messages) - 1, -1, -1):
+        signal = _signal(messages[i])
+        if signal == "SUMMARIZATION_CUTOFF":
+            return [(_kept_start(messages, i), i), (i + 2, len(messages))]
+        if signal == "MEETING_CUTOFF":
+            return [(i + 1, len(messages))]
+    return [(0, len(messages))]
+
 
 def apply_cutoff(messages):
     """
@@ -10,7 +63,9 @@ def apply_cutoff(messages):
     - SUMMARIZATION_CUTOFF: the message right after it is the handoff summary.
       it comes back as a user message marked `_metadata.summary`, so trimming can
       pin it at the front (upstream's summary_ref). a missing or empty summary is
-      ignored, as upstream does.
+      ignored, as upstream does. fork: a cutoff with `keep` set keeps that many of
+      the messages before it word for word, right after the summary (the newest
+      turns when it was made).
     - MEETING_CUTOFF: meeting boundary - the new meeting's context starts fresh,
       no prompt is injected.
 
@@ -18,17 +73,59 @@ def apply_cutoff(messages):
     context by the caller's signal filter, so it never reaches the model.
     """
     for i in range(len(messages) - 1, -1, -1):
-        signal = messages[i].get("_metadata", {}).get("signal")
+        signal = _signal(messages[i])
         if signal == "SUMMARIZATION_CUTOFF":
+            kept = messages[_kept_start(messages, i):i]
             summary_content = messages[i + 1].get("content") if i + 1 < len(messages) else None
             if isinstance(summary_content, str) and summary_content.strip():
                 summary_ref = {"role": "user", "content": summary_content, "_metadata": {"summary": True}}
-                return [summary_ref] + messages[i + 2:]
-            return messages[i + 2:]
+                return [summary_ref] + kept + messages[i + 2:]
+            return kept + messages[i + 2:]
         if signal == "MEETING_CUTOFF":
             return messages[i + 1:]
 
     return messages
+
+
+def shortened_tool_results(messages):
+    """fork: indices of the tool results in a chat history that the AI is sent
+    shortened: long ones from turns before the newest one, except the newest few of
+    those. the newest turn's results stay whole, so a task in progress keeps what it
+    read. only results the AI is sent at all count (apply_cutoff drops the rest).
+    off with core.shorten_old_tool_results"""
+    if not core.config.get("core", "shorten_old_tool_results"):
+        return set()
+
+    current_turn = next((i for i in range(len(messages) - 1, -1, -1) if is_turn_start(messages[i])), -1)
+    earlier = [
+        i
+        for start, end in context_ranges(messages)
+        for i in range(start, min(end, current_turn))
+        if messages[i].get("role") == "tool"
+    ]
+    older = earlier[:-TOOL_RESULTS_KEPT_WHOLE] if len(earlier) > TOOL_RESULTS_KEPT_WHOLE else []
+    return {
+        i for i in older
+        if isinstance(messages[i].get("content"), str) and len(messages[i]["content"]) > SHORTEN_TOOL_RESULTS_OVER
+    }
+
+
+def shorten_tool_result(content):
+    """the start of a long tool result, with a note saying how much was left out"""
+    left_out = len(content) - SHORTENED_TOOL_RESULT_CHARS
+    return (
+        content[:SHORTENED_TOOL_RESULT_CHARS]
+        + f"\n[... older tool result shortened: {left_out} more characters not shown."
+        " Run the tool again if you need them.]"
+    )
+
+
+def is_turn_start(message):
+    """a user message that starts a turn (not a command, signal, ghost or hidden message)"""
+    if message.get("role") != "user":
+        return False
+    metadata = message.get("_metadata") or {}
+    return not (metadata.get("is_cmd") or metadata.get("signal") or metadata.get("ghost") or metadata.get("hide"))
 
 
 def is_summary(message):
@@ -139,12 +236,16 @@ class Context:
         else:
             self._cancel_token = value
 
-    async def _prepare(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False):
+    async def _prepare(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False,
+                       history_end=None):
         """
         builds and preprocesses the three context components (system prompt,
         message history, end prompt) without trimming them for token count.
         used by both get() and get_size() so that the expensive preprocessing
         (module prompts, history filtering) only runs once per call.
+
+        history_end: only the chat history before this index (compress() summarizes
+        the part before the turns it keeps)
         """
         if not self.channel.manager.API.connected:
             # attempt to connect
@@ -176,7 +277,14 @@ class Context:
         if history:
             # Get history from the chat (the full, untrimmed version)
             # create a shallow copy of it by doing a list comprehension
-            messages = [dict(msg) for msg in await self.chat.messages.get()]
+            raw = await self.chat.messages.get()
+            messages = [dict(msg) for msg in raw[:history_end]]
+
+            # fork: long tool results the AI already read are sent shortened. picked from
+            # the whole history, so a history_end slice shortens the same ones
+            for i in shortened_tool_results(raw):
+                if i < len(messages):
+                    messages[i]["content"] = shorten_tool_result(messages[i]["content"])
 
             # we need to support chat summarization without losing the user-facing end of chat history
             # so that we can cut context without actually losing our logs..
@@ -394,7 +502,8 @@ class Context:
 
         return best_trim, reserved_tokens
 
-    async def get(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False, trim=True):
+    async def get(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False, trim=True,
+                  history_end=None):
         """
         builds the full context window using system prompt + message history + end prompt
         to the API, we send this full context.
@@ -405,11 +514,12 @@ class Context:
         context must ALWAYS follow this strict turn order: system->user->assistant->user->assistant->user->...
 
         trim=False skips trimming entirely, so is_over_threshold() can measure raw fullness.
+        history_end: see _prepare()
         """
         # Configuration
         max_tokens = int(core.config.get("api").get("max_context", 16768))
 
-        parts = await self._prepare(system_prompt, end_prompt, history, prevent_recursion)
+        parts = await self._prepare(system_prompt, end_prompt, history, prevent_recursion, history_end=history_end)
         if not isinstance(parts, dict):
             # API connect failed; pass the error object through like the original code did
             return parts
@@ -503,20 +613,70 @@ class Context:
                 return None
         return None
 
-    async def _find_active_request(self, history):
-        """the user's request still being worked on: the newest real user message, unless
-        a final assistant reply (no tool calls) already answered it.
+    def _find_active_request(self, messages):
+        """(index, text) of the user's request still being worked on: the newest real user
+        message, unless a final assistant reply (no tool calls) already answered it.
+        (None, None) without one.
         fork: upstream always quotes the newest user message, so a chat compressed between
         turns (or by /compress) summarized its answered request as pending"""
-        for msg in reversed(await history.get()):
+        for i in range(len(messages) - 1, -1, -1):
+            msg = messages[i]
             meta = msg.get("_metadata", {})
             if meta.get("is_cmd") or meta.get("signal") or meta.get("ghost"):
                 continue
             if msg.get("role") == "assistant" and msg.get("content") and not msg.get("tool_calls"):
-                return None
+                return None, None
             if msg.get("role") == "user":
-                return self.channel._extract_content(msg)
-        return None
+                return i, self.channel._extract_content(msg)
+        return None, None
+
+    def _history_view(self, messages, start, shortened):
+        """messages[start:] as the AI is sent them, for estimating their size"""
+        view = []
+        for i in range(start, len(messages)):
+            metadata = messages[i].get("_metadata") or {}
+            if metadata.get("ghost") or metadata.get("signal"):
+                continue
+            message = {k: v for k, v in messages[i].items() if k != "_metadata"}
+            if i in shortened:
+                message["content"] = shorten_tool_result(message["content"])
+            view.append(message)
+        return view
+
+    async def _kept_turns_start(self, messages):
+        """fork: index of the first message compress() keeps word for word: the start of
+        the newest core.context_compression_keep_turns turns, as many as fit in
+        KEPT_TURNS_SHARE of the context. None keeps nothing. the oldest turn since the
+        last cutoff is always summarized, so the summary covers something new"""
+        turns = int(core.config.get("core", "context_compression_keep_turns") or 0)
+        max_tokens = int(core.config.get("api", "max_context") or 0)
+        if turns <= 0 or max_tokens <= 0:
+            return None
+
+        starts = [i for i in range(cutoff_start(messages), len(messages)) if is_turn_start(messages[i])]
+        shortened = shortened_tool_results(messages)
+        budget = max_tokens * KEPT_TURNS_SHARE
+        kept_from = None
+        for start in list(reversed(starts[1:]))[:turns]:
+            if await self.count_tokens(self._history_view(messages, start, shortened)) > budget:
+                break
+            kept_from = start
+        return kept_from
+
+    async def _run_before_compress_hooks(self, chat_id, messages, chat_index):
+        """let modules act on a chat's history before it is compressed (see
+        Module.on_before_compress). they get the run's cancel token, so a stop ends them"""
+        metadata = {}
+        if chat_index is not None:
+            metadata = dict(self.chat.data[chat_index].get("metadata") or {})
+        modules = getattr(self.channel.manager, "modules", None) or {}
+        for module_name, module in modules.items():
+            if not hasattr(module, "on_before_compress"):
+                continue
+            try:
+                await module.on_before_compress(chat_id, list(messages), metadata, cancel_token=self.cancel_token)
+            except Exception as e:
+                self.channel.log("module error", f"{module_name}: in on_before_compress(): {core.detail_error(e)}")
 
     async def compress(self, active_request=None):
         """compress context using the special summarization cutoff signal (reversible non-destructive compression)
@@ -544,6 +704,18 @@ class Context:
             # request (and does not make the recount look over-limit again)
             if chat_index is not None:
                 chat.set_token_usage(0, index=chat_index)
+
+            raw = list(await history.get())
+
+            # fork: modules get the history first (the memory module learns from it, so
+            # what the summary leaves out is still in long-term memory)
+            await self._run_before_compress_hooks(chat_id, raw, chat_index)
+            # stopped while the hooks ran: no summary request
+            if self.channel.manager.API._cancelled(self.cancel_token):
+                return False
+
+            # fork: the newest turns stay word for word after the summary
+            kept_from = await self._kept_turns_start(raw)
 
             # if this chat was compacted before, its summary is merged into rather than re-summarized
             prev_summary = await self.get_latest_summary()
@@ -587,12 +759,23 @@ Hard rules:
 
             # get the user's active request and pin it in the compaction request
             if active_request is None:
-                active_request = await self._find_active_request(history)
+                request_index, active_request = self._find_active_request(raw)
+                # fork: a request in the kept turns stays in the context word for word
+                if request_index is not None and kept_from is not None and request_index >= kept_from:
+                    active_request = None
 
             if isinstance(active_request, str) and active_request.strip():
                 compress_prompt += f'\n\nThe user\'s active request is the message below. Before the numbered sections, output a line "ACTIVE USER REQUEST:" followed by this message quoted verbatim. Do NOT paraphrase it.\n"""\n{active_request}\n"""'  # noqa: E501
 
-            compress_context = await self.get(end_prompt=False)
+            if kept_from is not None:
+                compress_prompt += (
+                    "\n\nThe newest part of the conversation is not shown above: it stays in the context"
+                    " word for word right after your summary. Summarize only what is shown, and never"
+                    " call a detail missing or unknown because it isn't shown."
+                )
+
+            # fork: only the part before the kept turns is summarized
+            compress_context = await self.get(end_prompt=False, history_end=kept_from)
             if not isinstance(compress_context, list):
                 return False
 
@@ -624,8 +807,16 @@ Hard rules:
             if response.get("reasoning_content") and content != response.get("reasoning_content"):
                 summary["reasoning_content"] = response["reasoning_content"]
 
-            # add special cutoff message that gets handled by the context manager
-            await history.add(self.SUMMARIZATION_CUTOFF)
+            # add special cutoff message that gets handled by the context manager.
+            # fork: `keep` is how many of the messages before it stay in the context
+            # (apply_cutoff), counted now, as the cutoff lands right after them
+            cutoff = self.SUMMARIZATION_CUTOFF
+            keep = 0
+            if kept_from is not None:
+                keep = len(await history.get()) - kept_from
+                cutoff = {"_metadata": {"signal": "SUMMARIZATION_CUTOFF", "keep": keep}}
+            await history.add(cutoff)
+            self.channel.log("context", f"Compressed chat {chat_id}, keeping its newest {keep} messages")
 
             # add AI's summarization
             await history.add(summary)
@@ -742,10 +933,23 @@ Hard rules:
 
         # estimate only what landed after the API measured, on top of the real number.
         # strip _metadata since it's never sent to the API and would inflate the estimate
+        # fork: as the AI is sent them, with older tool results shortened
+        shortened = shortened_tool_results(messages)
         delta = 0
         if len(messages) > mark:
-            delta = await self.count_tokens([{k: v for k, v in m.items() if k != "_metadata"} for m in messages[mark:]])
-        return api_base + delta
+            delta = await self.count_tokens(self._history_view(messages, mark, shortened))
+
+        # fork: measured results that have been shortened since (or no longer are)
+        # only results the AI is sent: one before a cutoff was never in the measurement
+        measured_shortened = shortened_tool_results(messages[:mark])
+        sent = {i for start, end in context_ranges(messages) for i in range(start, end)}
+        for i in shortened ^ measured_shortened:
+            if i >= mark or i not in sent:
+                continue
+            content = messages[i]["content"]
+            change = (len(json.dumps(content)) - len(json.dumps(shorten_tool_result(content)))) // 4
+            delta += -change if i in shortened else change
+        return max(api_base + delta, 0)
 
     async def get_total_tokens(self, context=None):
         """returns the total amount of tokens taken up by the prompt + the tools array.

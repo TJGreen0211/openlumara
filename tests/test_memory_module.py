@@ -196,6 +196,7 @@ class FakeConfig:
 
 def make_module(**settings):
     values = {"auto_extract": True, "extract_from_character_chats": False, "idle_extract_minutes": 30,
+              "extract_before_compress": True,
               "core_memories_in_system_prompt": True, "max_core_memories": 20,
               "recall_relevant_memories": True, "recall_count": 5, "recall_in_character_chats": True,
               "insert_nudge_prompt": False}
@@ -390,6 +391,50 @@ class ExtractionTests(ModuleTestCase):
     async def test_auto_extract_off(self):
         self.mod.config.values["auto_extract"] = False
         await self.switch("CHAT1", msgs(("user", "I have a dog")))
+        self.assertEqual(self.api.prompts, [])
+
+    async def test_learns_before_compressing(self):
+        # fork: compress() runs on_before_compress and waits for it, so what the summary
+        # leaves out is in memory before the next request
+        self.api.queue([{"op": "add", "content": "The user has a dog named Rex", "category": "fact"}])
+        history = msgs(("user", "I have a dog named Rex"), ("assistant", "Nice!"))
+        await self.mod.on_before_compress("CHAT1", history, {})
+        self.assertEqual([m["content"] for m in self.store().list()], ["The user has a dog named Rex"])
+        # leaving the chat later doesn't read the same messages again
+        await self.switch("CHAT1", history)
+        self.assertEqual(len(self.api.prompts), 1)
+
+    async def test_before_compress_stops_with_the_run(self):
+        token = asyncio.Event()
+        self.api.queue([{"op": "add", "content": "The user has a dog named Rex", "category": "fact"}])
+        await self.mod.on_before_compress("CHAT1", msgs(("user", "I have a dog named Rex")), {}, cancel_token=token)
+        # the run's token reaches the AI request, so a stop ends it
+        self.assertIs(self.api.kwargs["cancel_token"], token)
+
+        # stopped before a request: nothing is sent, and the chat isn't marked read
+        token.set()
+        await self.mod.on_before_compress("CHAT2", msgs(("user", "I have a cat")), {}, cancel_token=token)
+        self.assertEqual(len(self.api.prompts), 1)
+        self.assertIsNone(self.store().get_processed("CHAT2"))
+
+    async def test_before_compress_skips_a_running_extraction(self):
+        # a chat switch's extraction holds the lock: the compression doesn't wait for it
+        lock = self.mod._extract_locks.setdefault("alice", asyncio.Lock())
+        async with lock:
+            await asyncio.wait_for(
+                self.mod.on_before_compress("CHAT1", msgs(("user", "I have a dog")), {}), timeout=1)
+        self.assertEqual(self.api.prompts, [])
+
+    async def test_before_compress_follows_the_settings(self):
+        cases = (
+            ({"extract_before_compress": False}, {}),
+            ({"auto_extract": False}, {}),
+            ({}, {"character": "pirate"}),
+        )
+        for values, metadata in cases:
+            self.mod.config.values.update({"auto_extract": True, "extract_before_compress": True})
+            self.mod.config.values.update(values)
+            await self.mod.on_before_compress("CHAT1", msgs(("user", "I have a dog")), metadata)
         self.assertEqual(self.api.prompts, [])
 
     async def test_ai_failure_postpones_without_losing_progress(self):

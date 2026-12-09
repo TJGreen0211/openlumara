@@ -198,6 +198,10 @@ class Module:
         """This method will run when the user leaves a conversation: switching to another chat, starting a new one, or clearing the current one (then old_chat_id == new_chat_id). old_messages is the history of the conversation that was left and old_metadata its chat metadata (eg. the active character); treat both as read-only. It does not run on startup, or when the user deletes the chat they're in. The chat switch waits for this hook, so do slow work (like calling the AI) in a background task."""
         pass
 
+    async def on_before_compress(self, chat_id: str, messages: list, metadata: dict, cancel_token=None):
+        """This method will run right before a chat's context is compressed (automatically or with /compress), so a module can act on what the AI is about to see only as a summary. messages is the chat's full history and metadata its chat metadata (eg. the active character); treat both as read-only. Compression waits for this hook, so stop when cancel_token (the run's, may be None) is set, and pass it to any AI request (API.send(..., cancel_token=cancel_token))."""
+        pass
+
     async def on_before_user_delete(self, username: str):
         """This method will run right before a user account and its data folder are deleted. Close any per-user files you hold open here (eg. database connections): on Windows an open file stops the folder from being deleted."""
         pass

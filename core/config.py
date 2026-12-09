@@ -173,6 +173,17 @@ core_settings_schema = {
         "tool_timeout": {
             "default": 30,
             "description": "Timeout in seconds for tool execution. This applies per individual tool, and is used to forcefully kill off tools that run too long."
+        },
+        # fork: the next two aren't upstream's. instance behaviour, so they're in core
+        # (admin-only), not in the per-user model section
+        "context_compression_keep_turns": {
+            "default": 2,
+            "min": 0,
+            "description": "How many of the newest turns (a user's message and everything the AI did to answer it) the AI keeps word for word when a chat's context is compressed, as long as they fit in a quarter of the context. Everything before them is summarized. 0 summarizes everything."
+        },
+        "shorten_old_tool_results": {
+            "default": True,
+            "description": "Show the AI only the start of long tool results from earlier turns, except the newest 3. Results from the turn the AI is working on are always sent whole. The full results stay in the chat, and the AI can run a tool again if it needs the rest. This keeps web pages and files from filling the context."
         }
     },
     "api": {

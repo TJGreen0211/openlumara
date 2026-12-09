@@ -15,6 +15,7 @@ Context.compress, ported from upstream) and its callers.
 Run:  venv\\Scripts\\python tests\\test_compress_token_usage.py
 """
 import asyncio
+import json
 import contextvars
 import importlib.util
 import os
@@ -118,6 +119,9 @@ class FakeAPI:
 
     async def connect(self):
         return True
+
+    def _cancelled(self, cancel_token):
+        return cancel_token is not None and cancel_token.is_set()
 
     async def send(self, messages, use_tools=True, cancel_token=None, **kwargs):
         self.requests.append({"messages": messages, "use_tools": use_tools})
@@ -407,6 +411,273 @@ class TestApiMeasurement(unittest.IsolatedAsyncioTestCase):
         size = await channel.context.measured_tokens({"token_usage": 300, "token_usage_mark": 1}, messages)
         self.assertEqual(size, 300 + await channel.context.count_tokens([messages[1]]))
         self.assertIsNone(await channel.context.measured_tokens({"token_usage": 300}, messages))
+
+
+def _turns(count, size=20):
+    messages = []
+    for i in range(count):
+        messages.append({"role": "user", "content": f"question {i} " + "x" * size})
+        messages.append({"role": "assistant", "content": f"answer {i} " + "y" * size})
+    return messages
+
+
+class TestKeptTurns(unittest.IsolatedAsyncioTestCase):
+    """fork: compress() keeps the newest turns word for word after the summary"""
+
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 1000
+        CONFIG["core"]["context_compression_keep_turns"] = 2
+
+    def tearDown(self):
+        CONFIG["core"].pop("context_compression_keep_turns", None)
+
+    def _contents(self, context):
+        return [m.get("content") for m in context if m.get("content") != " "]
+
+    async def test_newest_turns_stay_after_the_summary(self):
+        channel = _chat(_turns(4))
+        await channel.context.compress()
+
+        history = channel.context.chat.messages.data
+        self.assertEqual(history[-2]["_metadata"], {"signal": "SUMMARIZATION_CUTOFF", "keep": 4})
+        # the summary request covers only the older turns, and says so
+        summarized = str(channel.api.requests[0]["messages"])
+        self.assertIn("question 1", summarized)
+        self.assertNotIn("question 2", summarized)
+        self.assertIn("not shown above", _summary_prompt(channel.api))
+
+        context = await channel.context.get(system_prompt=False, end_prompt=False)
+        self.assertEqual(self._contents(context), [
+            "compressed summary",
+            "question 2 " + "x" * 20, "answer 2 " + "y" * 20,
+            "question 3 " + "x" * 20, "answer 3 " + "y" * 20,
+        ])
+
+    async def test_the_oldest_turn_is_always_summarized(self):
+        channel = _chat(_turns(2))
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.messages.data[-2]["_metadata"]["keep"], 2)
+
+        # a single turn since the last cutoff: nothing is kept
+        channel = _chat(_turns(1))
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.messages.data[-2], CUTOFF)
+
+    async def test_turns_that_do_not_fit_are_summarized(self):
+        # a quarter of 1000 tokens is about 1000 characters
+        messages = _turns(3)
+        messages[-1]["content"] = "z" * 1200
+        channel = _chat(messages)
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.messages.data[-2], CUTOFF)
+
+        # the newest fits on its own, the one before doesn't: only the newest is kept
+        messages = _turns(3)
+        messages[-3]["content"] = "z" * 1200
+        channel = _chat(messages)
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.messages.data[-2]["_metadata"]["keep"], 2)
+
+        CONFIG["core"]["context_compression_keep_turns"] = 0
+        channel = _chat(_turns(4))
+        await channel.context.compress()
+        self.assertEqual(channel.context.chat.messages.data[-2], CUTOFF)
+
+    async def test_a_kept_request_is_not_quoted(self):
+        channel = _chat(_turns(2) + [
+            {"role": "user", "content": "search the web for flights"},
+            {"role": "assistant", "content": "Searching.", "tool_calls": [{"id": "1"}]},
+            {"role": "tool", "tool_call_id": "1", "content": "{}"},
+        ])
+        await channel.context.compress()
+        self.assertNotIn("ACTIVE USER REQUEST", _summary_prompt(channel.api))
+        context = await channel.context.get(system_prompt=False, end_prompt=False)
+        self.assertEqual(context[-1], {"role": "tool", "tool_call_id": "1", "content": "{}"})
+
+    async def test_kept_turns_never_reach_past_an_earlier_cutoff(self):
+        messages = [
+            {"role": "user", "content": "very old"},
+            dict(CUTOFF),
+            {"role": "assistant", "content": "first summary"},
+            {"role": "user", "content": "kept question"},
+            {"role": "assistant", "content": "kept answer"},
+            {"_metadata": {"signal": "SUMMARIZATION_CUTOFF", "keep": 9}},
+            {"role": "assistant", "content": "second summary"},
+        ]
+        self.assertEqual([m.get("content") for m in ctx_mod.apply_cutoff(messages)],
+                         ["second summary", "kept question", "kept answer"])
+
+        # compressing again summarizes the kept turns with the rest
+        channel = _chat(messages + _turns(1))
+        await channel.context.compress()
+        self.assertIn("kept question", str(channel.api.requests[0]["messages"]))
+        self.assertEqual(channel.context.chat.messages.data[-2], CUTOFF)
+
+    async def test_incoming_message_lands_after_the_kept_turns(self):
+        channel = TestThresholdAndPinning._long_chat(self)
+        messages = TestCallers._messages(self, channel)
+
+        await messages.add({"role": "user", "content": "next question"})
+
+        self.assertIn('"""\nnext question\n"""', _summary_prompt(channel.api))
+        context = await channel.context.get(system_prompt=False, end_prompt=False)
+        self.assertEqual(self._contents(context), [
+            "compressed summary",
+            "question 38 " + "x" * 80, "answer 38 " + "y" * 80,
+            "question 39 " + "x" * 80, "answer 39 " + "y" * 80,
+            "next question",
+        ])
+
+
+def _tool_turn(call_id, content):
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": call_id}]},
+        {"role": "tool", "tool_call_id": call_id, "content": content},
+    ]
+
+
+class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
+    """fork: long tool results from earlier turns are sent shortened, except the newest 3.
+    the newest turn's results are always sent whole"""
+
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 100000
+        CONFIG["core"]["shorten_old_tool_results"] = True
+
+    def tearDown(self):
+        CONFIG["core"].pop("shorten_old_tool_results", None)
+        CONFIG["api"]["max_context"] = 1000
+
+    def _page_turns(self, turns=5, current=0):
+        messages = []
+        for t in range(turns):
+            messages.append({"role": "user", "content": f"read page {t}"})
+            messages += _tool_turn(str(t), f"page {t} " + "p" * 3000)
+            messages.append({"role": "assistant", "content": f"read {t}"})
+        messages.append({"role": "user", "content": "now the current task"})
+        for c in range(current):
+            messages += _tool_turn(f"c{c}", f"current {c} " + "q" * 3000)
+        return messages
+
+    def _tools(self, messages):
+        return [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+
+    def test_which_results_are_shortened(self):
+        messages = self._page_turns(turns=5)
+        tools = self._tools(messages)
+        # the two oldest; the newest 3 stay whole
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set(tools[:2]))
+
+        # short results are never shortened
+        messages[tools[0]]["content"] = "short"
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), {tools[1]})
+
+        CONFIG["core"]["shorten_old_tool_results"] = False
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+
+    def test_the_current_turn_keeps_what_it_read(self):
+        # however many calls the task makes, its own results stay whole
+        messages = self._page_turns(turns=0, current=6)
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+
+        messages = self._page_turns(turns=4, current=6)
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), {self._tools(messages)[0]})
+
+    def test_results_the_ai_is_not_sent_do_not_count(self):
+        # before the last cutoff (not kept): never sent, so never shortened
+        messages = self._page_turns(turns=5)[:-1] + [
+            dict(CUTOFF), {"role": "assistant", "content": "summary"},
+            {"role": "user", "content": "next"},
+        ]
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+
+        # kept turns are sent, so theirs count
+        messages[-3] = {"_metadata": {"signal": "SUMMARIZATION_CUTOFF", "keep": 20}}
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set(self._tools(messages)[:2]))
+
+    async def test_the_ai_is_sent_the_start_and_the_chat_keeps_all(self):
+        channel = _chat(self._page_turns(turns=4))
+        context = await channel.context.get(system_prompt=False, end_prompt=False)
+        tools = [m["content"] for m in context if m.get("role") == "tool"]
+
+        self.assertTrue(tools[0].startswith("page 0 " + "p" * 100))
+        self.assertIn("older tool result shortened: 2007 more characters not shown", tools[0])
+        self.assertLess(len(tools[0]), 1200)
+        self.assertEqual(tools[1:], [f"page {i} " + "p" * 3000 for i in (1, 2, 3)])
+        self.assertEqual(len(channel.context.chat.messages.data[2]["content"]), 3007)
+
+    async def test_measurement_follows_results_shortened_since(self):
+        channel = _chat(self._page_turns(turns=3, current=1))
+        context = channel.context
+        await context.record_api_usage(5000)
+        self.assertEqual(await context.measured_tokens(), 5000)
+
+        # the task ends and a new one starts: its result joins the earlier turns, so the
+        # oldest falls out of the newest 3
+        added = [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next task"}]
+        for message in added:
+            await context.chat.messages.add(message)
+        page = "page 0 " + "p" * 3000
+        saved = (len(json.dumps(page)) - len(json.dumps(ctx_mod.shorten_tool_result(page)))) // 4
+        self.assertEqual(await context.measured_tokens(), 5000 + await context.count_tokens(added) - saved)
+
+    async def test_measurement_ignores_results_before_a_cutoff(self):
+        # three results before the cutoff, then a new task with two calls of its own
+        history = self._page_turns(turns=3)[:-1] + [
+            dict(CUTOFF), {"role": "assistant", "content": "summary"},
+            {"role": "user", "content": "new task"},
+        ]
+        channel = _chat(history)
+        context = channel.context
+        await context.record_api_usage(4000)
+
+        added = _tool_turn("n1", "new 1 " + "n" * 3000) + _tool_turn("n2", "new 2 " + "n" * 3000) + [
+            {"role": "assistant", "content": "done"}, {"role": "user", "content": "next"},
+        ]
+        for message in added:
+            await context.chat.messages.add(message)
+        # the old results were never in the measurement: nothing is taken off for them
+        self.assertEqual(await context.measured_tokens(), 4000 + await context.count_tokens(added))
+
+
+class TestCompressHooks(unittest.IsolatedAsyncioTestCase):
+    """fork: modules get the chat's history before it is compressed (memory learns from it)"""
+
+    async def test_modules_see_the_history_first(self):
+        channel = _chat()
+        channel.context.chat.data[0]["metadata"] = {"character": "pirate"}
+        token = asyncio.Event()
+        channel.context._cancel_token = token
+        calls = []
+
+        class Module:
+            async def on_before_compress(self, chat_id, messages, metadata, cancel_token=None):
+                calls.append((chat_id, [m["content"] for m in messages], metadata, cancel_token,
+                              len(channel.api.requests)))
+
+        class Broken:
+            async def on_before_compress(self, chat_id, messages, metadata, cancel_token=None):
+                raise RuntimeError("boom")
+
+        channel.manager.modules = {"broken": Broken(), "memory": Module()}
+        self.assertTrue(await channel.context.compress())
+        self.assertEqual(calls, [("chat-1", ["find the flight to Lisbon", "found TP1234"],
+                                  {"character": "pirate"}, token, 0)])
+        self.assertTrue(any("on_before_compress" in message for _, message in channel.logs))
+
+    async def test_a_stop_during_the_hooks_skips_the_summary(self):
+        channel = _chat()
+        channel.context._cancel_token = asyncio.Event()
+        before = list(channel.context.chat.messages.data)
+
+        class Module:
+            async def on_before_compress(self, chat_id, messages, metadata, cancel_token=None):
+                cancel_token.set()
+
+        channel.manager.modules = {"memory": Module()}
+        self.assertFalse(await channel.context.compress())
+        self.assertEqual(channel.api.requests, [])
+        self.assertEqual(channel.context.chat.messages.data, before)
 
 
 class TestCallers(unittest.IsolatedAsyncioTestCase):

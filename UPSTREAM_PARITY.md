@@ -299,6 +299,13 @@ upstream changes in around them.
   year-long `immutable` header (`tests/test_service_worker_cache.js`).
 - `ui_extensions.py` caches extension discovery but reads each module's settings on
   every render, so saved settings show without a restart.
+- Compression additions upstream doesn't have (`core/context.py`): `compress()` keeps the
+  newest turns word for word (`core.context_compression_keep_turns`, the cutoff's
+  `keep` count read by `apply_cutoff()`). Long tool results from earlier turns are
+  sent shortened, except the newest 3 (`core.shorten_old_tool_results`,
+  `shortened_tool_results()`), and `measured_tokens()` corrects for that. The
+  `on_before_compress` module hook runs first, and the memory module learns from the
+  chat there (`extract_before_compress`).
 
 ## Ledger: files copied from upstream
 

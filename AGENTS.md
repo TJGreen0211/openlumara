@@ -407,6 +407,29 @@ Known gaps, highest priority first:
 - `apply_cutoff()` sends the summary as a user message marked `_metadata.summary`, and
   trimming (`_trim_start`) and `max_messages` never drop it. Without compression,
   `get()` still trims the oldest messages at 95%.
+- Fork additions (not upstream's):
+  - Both settings below are in `core` (admin-only), not the per-user `model` section.
+  - **Kept turns.** `compress()` keeps the newest `core.context_compression_keep_turns`
+    turns (default 2) word for word, as many as fit in a quarter of `api.max_context`.
+    A turn starts at a real user message. The oldest turn since the last cutoff is
+    always summarized. The summary request covers only the older part
+    (`get(history_end=...)`). The cutoff's `_metadata.keep` says how many messages
+    before it `apply_cutoff()` puts back after the summary, and it never reaches past an
+    earlier cutoff. An active request inside the kept turns isn't quoted.
+  - **Shortened tool results.** With `core.shorten_old_tool_results` on, `_prepare()`
+    sends long tool results (over 2,000 characters) as their first 1,000 characters
+    plus a note. This applies only to results from turns before the newest real user
+    message, and never to the newest 3 of those, so a task in progress keeps everything
+    it read. Only results the AI is sent count (`context_ranges()`: after the last
+    cutoff, or in its kept turns). The history keeps them whole. `measured_tokens()`
+    corrects the API measurement for sent results shortened since it was taken.
+  - **Memory first.** `compress()` runs the `on_before_compress(chat_id, messages,
+    metadata, cancel_token=...)` module hook and waits for it, and skips the summary if
+    the run was stopped meanwhile. The memory module extracts from the chat there
+    (`extract_before_compress`, under `auto_extract`). It passes the run's token to its
+    AI requests and stops between chunks without marking the chat read. It skips the
+    hook when an extraction is already running for that user. Tests:
+    `tests/test_compress_token_usage.py`, `tests/test_memory_module.py`.
 - Because the cutoff and summary can land before the user's message, `send_stream()`'s
   `user_message` token carries the message's index and the WebUI run takes it
   (`tests/test_webui_concurrent_runs.py`). Tests: `tests/test_compress_token_usage.py`,
