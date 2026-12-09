@@ -18,6 +18,13 @@
     contain-intrinsic-size: auto 400px;
 }
 
+/* a reply's first layout is real (js/directives/layout_once.js), so "auto"
+   remembers its true height instead of 400px. otherwise older turns appearing
+   above the view grow or shrink a frame later and move it */
+.turn .message.assistant.cv-measure {
+    content-visibility: visible;
+}
+
 /* the log view keeps thousands of entries on a long-running server */
 .system-logs .entry {
     content-visibility: auto;

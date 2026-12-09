@@ -365,8 +365,11 @@ Known gaps, highest priority first:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
   `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
   `node tests\test_mail_panel.js`, `node tests\test_startup_requests.js`,
-  `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js` and
-  `node tests\test_turn_steps.js` (context summaries as steps).
+  `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
+  `node tests\test_turn_steps.js` (context summaries as steps) and
+  `node tests\test_history_scroll.js` (older turns appearing above the view keep the
+  turn in view in place; each reply is laid out once, `cv-measure` + `layoutOnce`,
+  before `content-visibility: auto` may skip it).
   The sidebar suite covers rendered-tab following, background reloads, mobile close,
   viewport height, the single initial chat-summary request, the page-load freeze with
   overlapping reloads, module-off categories, folded date groups, the new-chat

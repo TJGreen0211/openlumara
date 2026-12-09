@@ -103,7 +103,9 @@
             <!-- assistant turn (multiple messages combined into one bubble) -->
             <template x-if="turnIndex >= $store.chat.renderStart && turn.role === 'assistant'">
                 <div class="message-wrapper assistant">
-                    <div class="message assistant">
+                    <!-- laid out once at its real height before content-visibility
+                         may skip it, so older turns appearing above don't move the view -->
+                    <div class="message assistant cv-measure" x-init="layoutOnce($el)">
                         <!-- reasoning/tool runs are grouped into one collapsible "steps" row -->
                         <template x-for="(seg, segIndex) in groupTurnSteps(turn.messages)" :key="segIndex">
                             {% include 'chat/turns/assistant_history.html' %}

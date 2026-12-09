@@ -30,6 +30,42 @@ function oldestTurnIndex(turns) {
     return turn ? turn.first_message_index : null;
 }
 
+function holdScrollPosition(el) {
+    /*
+     * call before older turns are added above the view; the returned function puts
+     * the view back once they are rendered. it keeps the turn at the top of the view
+     * where it was, rather than the distance from the bottom, so a reply growing
+     * below doesn't move it. it sets the position outright, so it does nothing when
+     * the browser's own scroll anchoring has already kept the turn in place (and an
+     * in-flight fling isn't cut short)
+     */
+    const viewTop = () => el.getBoundingClientRect().top;
+    const fromBottom = el.scrollHeight - el.scrollTop;
+    const top = viewTop();
+    let anchor = null;
+    for (const turnEl of el.querySelectorAll('.turn')) {
+        const rect = turnEl.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > top) {
+            anchor = { el: turnEl, offset: rect.top - top };
+            break;
+        }
+    }
+    return () => {
+        // the user may have jumped to the bottom while these were rendering;
+        // restoring the old position would throw them back up
+        if (Alpine.store('ui').shouldScroll) {
+            el.scrollTop = el.scrollHeight;
+            return;
+        }
+        if (anchor && anchor.el.isConnected && anchor.el.getBoundingClientRect().height > 0) {
+            const shift = anchor.el.getBoundingClientRect().top - viewTop() - anchor.offset;
+            if (Math.abs(shift) >= 1) { el.scrollTop += shift; }
+        } else {
+            el.scrollTop = el.scrollHeight - fromBottom;
+        }
+    };
+}
+
 // per-chat view state. switching chats only changes selectedChat; everything
 // below stays with its own chat so a background run cannot clobber the view.
 // it must be reactive: Alpine only tracks dependencies read through a proxy,
@@ -513,13 +549,10 @@ CHAT_STORE = {
         if (!el) { return; }
 
         // keep the turns the user is looking at in place while older ones appear above them
-        const fromBottom = el.scrollHeight - el.scrollTop;
-        const start = this.renderStart;
-        this.renderStart = Math.max(0, start - OLDER_TURNS_BATCH);
+        const restore = holdScrollPosition(el);
+        this.renderStart = Math.max(0, this.renderStart - OLDER_TURNS_BATCH);
         await Alpine.nextTick();
-        // the user may have jumped to the bottom while these were rendering;
-        // restoring the old position would throw them back up
-        el.scrollTop = Alpine.store('ui').shouldScroll ? el.scrollHeight : el.scrollHeight - fromBottom;
+        restore();
     },
 
     async _loadOlderTurns() {
@@ -535,14 +568,14 @@ CHAT_STORE = {
             if (!result || !Array.isArray(result.turns) || oldestTurnIndex(state.turnHistory) !== before) { return; }
 
             const el = chatId === this.selectedChat ? document.getElementById('messages') : null;
-            const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+            // keep the turns the user is looking at in place while older ones appear above them
+            const restore = el ? holdScrollPosition(el) : null;
             state.turnHistory = [...result.turns, ...state.turnHistory];
             state.turnOffset = result.turn_offset || 0;
             Alpine.store('artifact').restoreFromHistory(chatId, result.turns, { partial: true });
-            if (!el) { return; }
-            // keep the turns the user is looking at in place while older ones appear above them
+            if (!restore) { return; }
             await Alpine.nextTick();
-            el.scrollTop = Alpine.store('ui').shouldScroll ? el.scrollHeight : el.scrollHeight - fromBottom;
+            restore();
         } catch (e) {
             console.warn('failed to load older turns:', e);
         } finally {
