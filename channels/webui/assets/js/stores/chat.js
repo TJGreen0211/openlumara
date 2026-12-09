@@ -723,7 +723,9 @@ CHAT_STORE = {
     },
 
     async _newChat() {
-        // memory may have changed since page load; refresh the greeting name
+        // the page may have been open since morning: refresh the greeting clock,
+        // and the name in case memory changed since page load
+        Alpine.store('ui')._refreshClock?.();
         Alpine.store('ui').loadGreetingName(true);
         // the open chat is already a blank one in this category: reuse it
         // instead of piling up empty "New chat" entries

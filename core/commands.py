@@ -408,6 +408,14 @@ class Commands:
     
     async def cmd_compress(self, args: list):
         await self.channel.push("Compressing your chat history..")
+        chat = self.channel.context.chat
+        # the command may target a chat other than the one being viewed
+        chat_index = chat._find_index(chat.messages.chat_id)
+
+        # token_threshold reads this cached value when building the end prompt.
+        # Reset it first so the old warning is not sent with the summarization
+        # request (and does not make the recount look over-limit again).
+        await chat.set("token_usage", 0, index=chat_index)
         context = await self.channel.context.get()
 
         # use API.send() to skip all the usual convenience logic
@@ -416,10 +424,14 @@ class Commands:
         if not response or isinstance(response, core.api.APIError):
             return f"Error while compressing chat: {response or 'No response from AI'}"
         # add special cutoff message that gets handled by the context manager
-        await self.channel.context.chat.messages.add(self.channel.context.SUMMARIZATION_CUTOFF)
+        await chat.messages.add(self.channel.context.SUMMARIZATION_CUTOFF)
 
         # add AI's summarization
-        await self.channel.context.chat.messages.add({"role": "assistant", "content": response.get("content")})
+        await chat.messages.add({"role": "assistant", "content": response.get("content")})
+
+        # the old count described the history that was just cut off; recount the
+        # compressed context so the next message is not warned to compress again
+        await chat.set("token_usage", await self.channel.context.get_total_tokens(), index=chat_index)
 
         return "chat compressed"
 

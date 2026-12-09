@@ -35,6 +35,10 @@ UI_STORE = {
     // filled once at startup from the user's memories (no model call)
     greetingName: '',
     _greetingLoaded: false,
+    // Alpine only re-runs x-text when a reactive value changes. new Date() in the
+    // greeting getters is not reactive, so a tab left open from morning would keep
+    // saying "Good morning". Bump this to re-evaluate the time-of-day phrase.
+    _clockTick: Date.now(),
     welcomePhrases: [
         'Welcome back.',
         'What can I help with?',
@@ -97,7 +101,7 @@ UI_STORE = {
 
     // "Good evening, TJ." - headline carries only the time and name.
     get welcomeTitle() {
-        const now = new Date();
+        const now = new Date(this._clockTick);
         const hour = now.getHours();
         const time = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
         const name = (this.greetingName || '').trim();
@@ -107,7 +111,7 @@ UI_STORE = {
     // the rotating phrase moves to the subtitle, keeping the headline short.
     // keyed to the chat and UTC calendar day so it stays stable across re-renders
     get welcomeSubtitle() {
-        const now = new Date();
+        const now = new Date(this._clockTick);
         const day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
         const chatId = String(Alpine.store('chat')?.selectedChat ?? '');
         let hash = 0;
@@ -115,6 +119,10 @@ UI_STORE = {
             hash = (hash * 31 + chatId.charCodeAt(i)) >>> 0;
         }
         return this.welcomePhrases[(day + hash) % this.welcomePhrases.length];
+    },
+
+    _refreshClock() {
+        this._clockTick = Date.now();
     },
 
     async loadGreetingName(force = false) {
@@ -133,6 +141,12 @@ UI_STORE = {
         // check if this is a phone
         this.windowWidth = window.innerWidth;
         this.isMobile = window.innerWidth <= 768;
+
+        this._refreshClock();
+        setInterval(() => this._refreshClock(), 60_000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) this._refreshClock();
+        });
 
         // restore any open mobile navigation from history after a reload
         const navDepth = Number(history.state?.uiNavDepth) || 0;

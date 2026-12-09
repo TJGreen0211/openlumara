@@ -50,7 +50,8 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
     const stores = {};
     const context = {
         console: { log() {}, warn() {}, error() {} },
-        setTimeout, clearTimeout, Promise, JSON, Math, Date, Map, Set,
+        setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+        Promise, JSON, Math, Date, Map, Set,
         Object, Array, Number, String, Boolean, RegExp, performance,
         document: {
             getElementById: id => (id === 'messages' ? messagesEl : null),
@@ -249,6 +250,32 @@ await check('a double click on new chat makes one chat', async () => {
     chat.turnHistory = [{ id: 1 }];
     await Promise.all([chat.newChat(), chat.newChat()]);
     assert.equal(posted.filter(([url]) => url === '/api/chat/new').length, 1);
+});
+
+await check('new chat refreshes the time-of-day greeting', async () => {
+    const { chat, ui } = makeEnv({ withUi: true });
+    ui.greetingName = '';
+
+    // the getter must read the reactive tick so Alpine re-runs x-text when it changes
+    const reads = [];
+    const tracked = new Proxy(ui, {
+        get(target, prop, receiver) {
+            reads.push(prop);
+            return Reflect.get(target, prop, receiver);
+        },
+    });
+    void tracked.welcomeTitle;
+    assert.ok(reads.includes('_clockTick'), 'welcomeTitle subscribes to the clock tick');
+
+    ui._clockTick = new Date(2026, 11, 9, 9).getTime();
+    assert.equal(ui.welcomeTitle, 'Good morning.');
+    ui._clockTick = new Date(2026, 11, 9, 15).getTime();
+    assert.equal(ui.welcomeTitle, 'Good afternoon.');
+
+    // a tab left open from morning must not keep its original greeting
+    ui._clockTick = 0;
+    await chat.newChat();
+    assert.ok(ui._clockTick > 0, 'opening a new chat refreshes the greeting clock');
 });
 
 await check('module-backed chat tabs select their category and persist', async () => {
