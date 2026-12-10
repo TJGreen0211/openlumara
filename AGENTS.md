@@ -426,6 +426,10 @@ Known gaps, highest priority first:
     it read. Only results the AI is sent count (`context_ranges()`: after the last
     cutoff, or in its kept turns). The history keeps them whole. `measured_tokens()`
     corrects the API measurement for sent results shortened since it was taken.
+  - **No /compress warning.** The `token_threshold` module adds its "warn the user, suggest
+    `/compress`" prompt only while auto-compress is off; with it on, compression is
+    invisible (its 0.8 warning would otherwise fire before the 0.9 compression).
+    Test: `tests/test_token_threshold.py`.
   - **Memory first.** `compress()` runs the `on_before_compress(chat_id, messages,
     metadata, cancel_token=...)` module hook and waits for it, and skips the summary if
     the run was stopped meanwhile. The memory module extracts from the chat there

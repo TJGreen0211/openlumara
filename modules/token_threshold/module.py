@@ -15,7 +15,13 @@ class TokenThreshold(core.module.Module):
         # Check if we have a channel and context to avoid recursion
         if not hasattr(self, 'channel') or not hasattr(self.channel, 'context'):
             return None
-            
+
+        # fork: automatic compression handles a full context without the user doing anything,
+        # so the AI must not tell them to /compress. Upstream compresses at 0.7, before this
+        # 0.8 warning; the fork compresses at 0.9, which left the warning firing first.
+        if core.config.get("model", "automatically_compress_context"):
+            return None
+
         # Use prevent_recursion flag to avoid infinite recursion
         current = self.channel.context.chat.get("token_usage", 0)
         max_tokens = int(core.config.get("api", "max_context"))

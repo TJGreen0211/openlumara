@@ -306,6 +306,10 @@ upstream changes in around them.
   `shortened_tool_results()`), and `measured_tokens()` corrects for that. The
   `on_before_compress` module hook runs first, and the memory module learns from the
   chat there (`extract_before_compress`).
+- `token_threshold` adds no warning while `model.automatically_compress_context` is on:
+  compression is automatic and invisible, so the AI must not tell the user to `/compress`.
+  Upstream needs no check because its 0.7 compression threshold comes before the 0.8
+  warning; the fork's 0.9 doesn't.
 
 ## Ledger: files copied from upstream
 
