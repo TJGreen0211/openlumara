@@ -374,6 +374,21 @@ Known gaps, highest priority first:
   calendar module calls `mail._microsoft_api()` / `_microsoft_accounts()` and never holds
   tokens. Graph can't alert partway through an all-day event, so a dayless reminder is a
   9:00 event shown as free. Remote events carry `remote.provider` (missing = iCloud).
+- Reading the connected calendar: the Calendar tab, the system prompt, `read_calendar_range`
+  and `/calendar` all go through `_calendar_events()`, which reads every calendar in the
+  account live (iCloud: a CalDAV `REPORT` with a time range; Outlook: Graph's
+  `calendarView` through the mail module) and merges the local events. Events made in the
+  user's own calendar are read only (`editable: false`, no id in the prompt). A reminder
+  made here is matched by its iCloud UID or Outlook id and shows as the calendar has it; one
+  deleted there is hidden once its calendar was read. A calendar that can't be read is
+  reported (`upcoming` answers `{events, errors}`), and the local copies still show. Reads
+  are kept `REMOTE_CACHE_SECONDS` per user and range (one read in flight is shared), dropped
+  when the user changes the calendar from here, and the tab's refresh sends `fresh=1`; the
+  system prompt waits at most `PROMPT_WAIT_SECONDS`. iCloud is asked to expand repeating
+  events (`<c:expand>`); when a server sends the rule instead, `ics_occurrences()` follows
+  DAILY/WEEKLY/MONTHLY/YEARLY rules with INTERVAL, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH,
+  EXDATE, RDATE and moved occurrences, and shows only the first time of any other rule. No
+  iCalendar library is used.
 
 ## Mail
 
@@ -407,7 +422,8 @@ Known gaps, highest priority first:
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
   `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
-  `node tests\test_mail_panel.js`, `node tests\test_startup_requests.js`,
+  `node tests\test_mail_panel.js`, `node tests\test_calendar_panel.js` (connected calendar's
+  events, read only, ongoing events), `node tests\test_startup_requests.js`,
   `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
   `node tests\test_pinned_chats.js`, `node tests\test_turn_steps.js` (context summaries as steps) and
   `node tests\test_history_scroll.js` (older turns appearing above the view keep the

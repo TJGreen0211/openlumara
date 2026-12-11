@@ -15,7 +15,8 @@
         </div>
     </div>
 
-    {# fork: the connected iCloud/Outlook calendar (new events go there), or a way to connect one #}
+    {# fork: the connected iCloud/Outlook calendar (its events are listed below and new events go
+       there), or a way to connect one #}
     <button type="button" class="cal-connected" @click="openAccount()"
             :title="connectedText() ? 'Connected calendar' : 'Connect a calendar'">
         <span class="cal-connected-icon">{% include 'svg/calendar.svg' %}</span>
@@ -38,14 +39,19 @@
                     <article class="cal-card sidebar-list-card" :class="{ past: isPast(ev) }">
                         <span class="cal-time" x-text="whenText(ev)"></span>
                         <div class="cal-card-body">
-                            <span class="cal-card-title" x-text="ev.title"></span>
-                            <span class="cal-provider" x-show="ev.provider" x-text="ev.provider"
-                                  :title="'In your ' + ev.provider + ' calendar'"></span>
-                            <span class="cal-bell" x-show="ev.notify" title="notification on">
-                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
-                            </span>
+                            <div class="cal-card-line">
+                                <span class="cal-card-title" x-text="ev.title" :title="ev.title"></span>
+                                <span class="cal-provider" x-show="ev.provider" x-text="ev.provider"
+                                      :title="'In your ' + ev.provider + ' calendar'"></span>
+                                <span class="cal-bell" x-show="ev.notify" title="notification on">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+                                </span>
+                            </div>
+                            {# fork: until when, where, and which of their calendars #}
+                            <span class="cal-card-meta" x-show="metaText(ev)" x-text="metaText(ev)"></span>
                         </div>
-                        <div class="cal-actions">
+                        {# fork: events made in their own calendar are shown here, not changed #}
+                        <div class="cal-actions" x-show="ev.editable !== false">
                             <button type="button" class="cal-action icon" title="Edit event" aria-label="Edit event" @click="openEdit(ev)">
                                 {% include 'svg/pencil.svg' %}
                             </button>

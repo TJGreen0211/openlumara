@@ -173,9 +173,18 @@ After those:
     Covered by `tests/test_checkins_panel.js` (including action errors, touch/focus
     actions and Earlier rows), `tests/test_sidebar_panels.js` and the additions to
     `tests/test_scheduler.py`.
-  - Calendar: "New event" keeps today's behaviour, going to the connected iCloud or
-    Outlook calendar (`add_reminder`) and otherwise to a local event with a reminder;
-    panel reminders arrive in a Check-ins chat. Updates go through `edit_event` (moves
+  - Calendar: with an iCloud or Outlook calendar connected, the tab lists that calendar's
+    own events, read live from the provider the way the Email tab reads mail (every
+    calendar in the account; iCloud over a CalDAV `REPORT`, Outlook through Graph's
+    `calendarView` via the mail module), merged with the events kept locally. Events made
+    in the user's own calendar are read only; reminders OpenLumara made there show as the
+    calendar has them now (moved, renamed or deleted on the phone) and stay editable. A
+    calendar that can't be read is named in the tab instead of looking empty. The AI's
+    system prompt, `read_calendar_range` and `/calendar` see the same events (correction,
+    user, 2026-12-11: the panel had shown only OpenLumara's local copies, never the
+    calendar's own events). "New event" keeps today's behaviour, going to the connected
+    iCloud or Outlook calendar (`add_reminder`) and otherwise to a local event with a
+    reminder; panel reminders arrive in a Check-ins chat. Updates go through `edit_event` (moves
     the reminder job, changes the remote copy); the panel must keep all-day events
     all-day (pass no time) and use the user's timezone for "today". Event actions stay
     visible without hover on touch devices and with keyboard focus. Drop upstream's
@@ -347,7 +356,7 @@ upstream changes in around them.
 | `channels/webui/templates/svg/pencil.svg` | `c1f5a135` | none |
 | `channels/webui/assets/css/modals/modals.css` `.modal` `height: fit-content` | `c1f5a135` | `.global-search-modal.modal` keeps `height: auto` (`global_search.css`, fork) |
 | `modules/memory/webui/` | `c1f5a135` | marked `fork:`: a memory's one tag is its category (the routes send `tags: [category]`), so the filter picks a category and the edit modal has a category select instead of a tags field; forget has undo (`restore` route) instead of "cannot be undone"; an add box (`add` route); the model note (`status` route); the search tab lists every memory while nothing is typed; changes refresh the greeting name. The routes are the fork's (`modules/memory/module.py`, calling `_panel_*`), with upstream's names and item shape |
-| `modules/calendar/webui/` (`calendar.js`, `calendar.css`, `sidebars/calendar.html`, `modals/calendar_event.html`) | `c1f5a135` | marked `fork:`: "New event" goes to the connected iCloud or Outlook calendar, otherwise a local event with a reminder in a Check-ins chat; no "notify via" select; all-day events stay all-day (empty time) and count as upcoming until the day ends; a provider badge on remote events; a connected-calendar line that opens the account modal. `refresh` loads the account instead of channels. The routes are the fork's (`modules/calendar/module.py`: `upcoming`, `create`, `update`, `delete` with upstream's names, calling `_new_event`/`_edit_event`/`add_reminder`; `account*` calling `_panel_*`) |
+| `modules/calendar/webui/` (`calendar.js`, `calendar.css`, `sidebars/calendar.html`, `modals/calendar_event.html`) | `c1f5a135` | marked `fork:`: the list is the connected iCloud/Outlook calendar's own events read live plus the local ones (`upcoming` answers `{events, errors}` instead of upstream's bare list, `fresh=1` from the refresh button); events made in the user's calendar have no edit/delete actions (`editable: false`); a line under the title with the end time, location and calendar name; an event still going from an earlier day is listed under today (`day`) as "ongoing"; an event is past once it ends. "New event" goes to the connected iCloud or Outlook calendar, otherwise a local event with a reminder in a Check-ins chat; no "notify via" select; all-day events stay all-day (empty time) and count as upcoming until the day ends; a provider badge on remote events; a connected-calendar line that opens the account modal. `refresh` loads the account instead of channels. The routes are the fork's (`modules/calendar/module.py`: `upcoming` calling `_calendar_events`, `create`, `update`, `delete` with upstream's names, calling `_new_event`/`_edit_event`/`add_reminder`; `account*` calling `_panel_*`) |
 | `modules/calendar/webui/assets/js/calendar_account.js`, `templates/modals/calendar_account.html` | fork | the fork's Settings > Calendar store and template, moved into the module (no upstream counterpart); URLs are `/api/ext/calendar/account*` |
 | `modules/scheduler/webui/` (`scheduler.js`, `scheduler.css`, `sidebars/check-ins.html`, `sidebars/check-ins.svg`, `modals/scheduler_job.html`) | `c1f5a135` | marked `fork:`: the Check-ins panel is `scheduler/check-ins`, with job cards (unread dots, open-chat actions), an Earlier list for welcome/deleted-job chats and the welcome switch at the bottom; jobs are the fork's (reminder or task, a title, per user, the owner's timezone); no channel select; the form adds kind, title, a date for one-offs and days (`parse_days` names) for repeating jobs, filled in from the server's `form`; a job keeps its kind; calendar reminders can't be edited; pause / resume, run now, reloads on the `schedule-updated` event. Not copied: `chat/tool_displays.html`, `custom_tool_views/` (need upstream's tool-display core). The routes are the fork's (`modules/scheduler/module.py`: `list`, `create`, `update`, `delete` with upstream's names, plus `pause`, `run`; through `core/scheduler.py`, not `admin_only`) |
 | `channels/webui/server.py` | `c1f5a135` | App builder only: `app.state.channel`, fork auth/`current_user` middleware, session secret, selective gzip, content-hash asset headers, static mount, then `register(app, channel)` for each route group |

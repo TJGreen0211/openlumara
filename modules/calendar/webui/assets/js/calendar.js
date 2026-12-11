@@ -12,7 +12,8 @@ const CALENDAR_PANEL = {
 
     async refresh(force = false) {
         if (force || !this.loaded) {
-            await this.load();
+            // fork: the refresh button reads the connected calendar again
+            await this.load(force);
         }
         // fork: no "notify via" channels (a WebUI user's reminders come to the WebUI), so
         // upstream's loadChannels() and its /channels route are left out; the connected
@@ -20,12 +21,19 @@ const CALENDAR_PANEL = {
         await Alpine.store("calendar")?.load?.();
     },
 
-    async load() {
+    async load(fresh = false) {
         this.loading = true;
         this.error = "";
 
         try {
-            this.events = await simpleApiFetch(`/api/ext/calendar/upcoming?days=${this.days}`) || [];
+            // fork: {events, errors}: the connected iCloud/Outlook calendar is read live, and
+            // one that couldn't be read is said so instead of looking empty
+            const params = new URLSearchParams({ days: String(this.days) });
+            if (fresh) params.set("fresh", "1");
+            const data = await simpleApiFetch(`/api/ext/calendar/upcoming?${params.toString()}`) || {};
+            this.events = Array.isArray(data) ? data : (Array.isArray(data.events) ? data.events : []);
+            const errors = Array.isArray(data.errors) ? data.errors.filter(Boolean) : [];
+            if (errors.length) this.error = errors.join(" ");
             this.loaded = true;
         } catch (e) {
             this.error = this.errorText(e);
@@ -39,7 +47,8 @@ const CALENDAR_PANEL = {
         const byKey = {};
 
         for (const ev of this.events) {
-            const key = (ev.date || "").substring(0, 10);
+            // fork: an event still going from an earlier day is listed under today (`day`)
+            const key = ev.day || (ev.date || "").substring(0, 10);
             if (!byKey[key]) {
                 byKey[key] = { key: key, label: this.dayLabel(key), items: [] };
                 out.push(byKey[key]);
@@ -80,16 +89,43 @@ const CALENDAR_PANEL = {
     },
 
     isPast(ev) {
-        // fork: an all-day event lasts until the end of its day
+        // fork: an event is past once it ends; an all-day event lasts until the end of its
+        // (last) day. `end` is set for events read from the connected calendar, and an
+        // all-day event's end is the day after its last one
+        const today = this.localDateKey(new Date());
         if (ev.all_day) {
-            return (ev.date || "").substring(0, 10) < this.localDateKey(new Date());
+            if (ev.end) return ev.end.substring(0, 10) <= today;
+            return (ev.date || "").substring(0, 10) < today;
         }
-        return new Date(ev.date).getTime() < Date.now();
+        return new Date(ev.end || ev.date).getTime() < Date.now();
     },
 
     // fork: what the time column shows
     whenText(ev) {
-        return ev.all_day ? "all day" : this.fmtTime(ev.date);
+        if (ev.all_day) return "all day";
+        if (ev.day && ev.day !== (ev.date || "").substring(0, 10)) return "ongoing";
+        return this.fmtTime(ev.date);
+    },
+
+    // fork: when a longer event ends ("until 10:30", "until Fri, Dec 18")
+    untilText(ev) {
+        if (!ev.end) return "";
+        const startDay = (ev.date || "").substring(0, 10);
+        if (ev.all_day) {
+            const parts = ev.end.substring(0, 10).split("-").map(Number);
+            if (parts.length !== 3) return "";
+            const lastDay = this.localDateKey(new Date(parts[0], parts[1] - 1, parts[2] - 1));
+            return lastDay > startDay ? `until ${this.dayLabel(lastDay)}` : "";
+        }
+        if (ev.end <= ev.date) return "";
+        const endDay = ev.end.substring(0, 10);
+        if (endDay === startDay) return `until ${this.fmtTime(ev.end)}`;
+        return `until ${this.dayLabel(endDay)} ${this.fmtTime(ev.end)}`;
+    },
+
+    // fork: the line under the title: until when, where, and which of their calendars
+    metaText(ev) {
+        return [this.untilText(ev), ev.location, ev.calendar].filter(Boolean).join(" · ");
     },
 
     // fork: the connected iCloud/Outlook calendar, if any ($store.calendar, calendar_account.js)
@@ -121,6 +157,8 @@ const CALENDAR_PANEL = {
     },
 
     openEdit(ev) {
+        // fork: an event made in their own calendar is only shown here
+        if (ev.editable === false) return;
         // fork: provider and all_day decide which fields the modal shows
         this.editing = { id: ev.id, provider: ev.provider || null, all_day: !!ev.all_day };
         this.form = {
@@ -182,6 +220,7 @@ const CALENDAR_PANEL = {
     },
 
     async remove(ev) {
+        if (ev.editable === false) return;
         // fork: say when it's deleted from their own calendar too
         const where = ev.provider ? ` It's deleted from your ${ev.provider} calendar too.` : "";
         if (!window.confirm(`Delete event "${ev.title}"?${where}`)) return;

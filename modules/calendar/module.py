@@ -4,9 +4,11 @@ import asyncio
 import datetime
 import os
 import re
+import time
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+import zoneinfo
 
 import requests
 import ulid
@@ -24,6 +26,13 @@ CALENDAR_ACCOUNTS = "calendar_accounts"
 REMINDER_HOUR = 9
 # how long a reminder with a time of day lasts in the calendar
 TIMED_REMINDER_MINUTES = 30
+# the connected calendar's events are read live and kept this long (the system prompt is
+# built every turn); the Calendar tab's refresh button reads them again
+REMOTE_CACHE_SECONDS = 120
+# how long building the system prompt waits for the calendar before going on without it
+PROMPT_WAIT_SECONDS = 8
+# events read from each Outlook calendar at a time
+OUTLOOK_PAGE = 250
 
 DAV_NS = "DAV:"
 CALDAV_NS = "urn:ietf:params:xml:ns:caldav"
@@ -144,6 +153,374 @@ def _find_href(tree, tag: str):
     return (tree.findtext(f".//{tag}/{{{DAV_NS}}}href") or "").strip() or None
 
 
+# ---------------------------------------------------------------------------
+# reading events. iCloud sends iCalendar text (RFC 5545). it's asked to expand repeating
+# events itself (CalDAV's <expand>); a server that doesn't sends the rule, and
+# ics_occurrences follows the common ones (no new dependency for an iCalendar library)
+# ---------------------------------------------------------------------------
+WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+RRULE_PARTS = {"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH", "WKST"}
+# how many days/weeks/months/years of a repeating event are walked before giving up
+MAX_PERIODS = 40000
+
+
+def ics_unfold(text: str) -> list:
+    """the content lines of iCalendar text, folded lines joined"""
+    lines = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if line[:1] in (" ", "\t") and lines:
+            lines[-1] += line[1:]
+        elif line:
+            lines.append(line)
+    return lines
+
+
+def ics_property(line: str):
+    """'DTSTART;TZID=Europe/London:20261205T090000' -> ('DTSTART', {'TZID': 'Europe/London'},
+    '20261205T090000'), or None"""
+    quoted = False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            quoted = not quoted
+        elif ch == ":" and not quoted:
+            head, value = line[:i], line[i + 1:]
+            break
+    else:
+        return None
+    parts = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', head)
+    params = {}
+    for part in parts[1:]:
+        if "=" in part:
+            key, val = part.split("=", 1)
+            params[key.strip().upper()] = val.strip().strip('"')
+    return parts[0].strip().upper(), params, value
+
+
+def ics_unescape(value: str) -> str:
+    return re.sub(r"\\([\\;,nN])", lambda m: "\n" if m[1] in "nN" else m[1], value or "")
+
+
+def ics_events(text: str) -> list:
+    """the VEVENTs in iCalendar text: [{NAME: [(params, value), ..]}], with their own
+    properties only (not their alarms')"""
+    events, current, depth = [], None, 0
+    for line in ics_unfold(text):
+        prop = ics_property(line)
+        if not prop:
+            continue
+        name, params, value = prop
+        if name == "BEGIN":
+            if current is None and value.strip().upper() == "VEVENT":
+                current, depth = {}, 0
+            elif current is not None:
+                depth += 1
+        elif name == "END":
+            if current is not None:
+                if depth:
+                    depth -= 1
+                elif value.strip().upper() == "VEVENT":
+                    events.append(current)
+                    current = None
+        elif current is not None and depth == 0:
+            current.setdefault(name, []).append((params, value))
+    return events
+
+
+def _first(event: dict, name: str):
+    """(params, value) of the event's first `name` property, or None"""
+    values = event.get(name)
+    return values[0] if values else None
+
+
+def ics_zone(tzid, default):
+    """a TZID as a timezone. Apple and Microsoft use IANA names; some clients put a path
+    before them (/mozilla.org/.../Europe/London). anything else is `default`"""
+    name = (tzid or "").strip().strip('"')
+    if not name:
+        return default
+    for candidate in (name, "/".join(name.strip("/").split("/")[-2:])):
+        try:
+            return zoneinfo.ZoneInfo(candidate)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            continue
+    return default
+
+
+def ics_times(params: dict, value: str, default_tz) -> list:
+    """an iCalendar DATE or DATE-TIME value (or a comma-separated list) -> dates, or aware
+    datetimes. a floating time is in `default_tz`; values that can't be read are left out"""
+    found = []
+    tz = ics_zone(params.get("TZID"), default_tz)
+    for item in (value or "").split(","):
+        item = item.strip().upper()
+        try:
+            if (params.get("VALUE") or "").upper() == "DATE" or re.fullmatch(r"\d{8}", item):
+                found.append(datetime.datetime.strptime(item[:8], "%Y%m%d").date())
+            elif item.endswith("Z"):
+                found.append(datetime.datetime.strptime(item[:-1], "%Y%m%dT%H%M%S")
+                             .replace(tzinfo=datetime.timezone.utc))
+            else:
+                found.append(datetime.datetime.strptime(item, "%Y%m%dT%H%M%S").replace(tzinfo=tz))
+        except ValueError:
+            continue
+    return found
+
+
+def ics_duration(value: str):
+    """'PT1H30M' -> timedelta, or None"""
+    match = re.fullmatch(r"([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?",
+                         (value or "").strip().upper())
+    if not match:
+        return None
+    delta = datetime.timedelta(weeks=int(match[2] or 0), days=int(match[3] or 0), hours=int(match[4] or 0),
+                               minutes=int(match[5] or 0), seconds=int(match[6] or 0))
+    return -delta if match[1] == "-" else delta
+
+
+def parse_rrule(text: str):
+    """an RRULE -> a dict rrule_starts follows, or None for a rule it doesn't"""
+    parts = {}
+    for piece in (text or "").split(";"):
+        if "=" in piece:
+            key, val = piece.split("=", 1)
+            parts[key.strip().upper()] = val.strip().upper()
+    if parts.get("FREQ") not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY") or set(parts) - RRULE_PARTS:
+        return None
+    try:
+        rule = {
+            "FREQ": parts["FREQ"],
+            "INTERVAL": max(1, int(parts.get("INTERVAL") or 1)),
+            "COUNT": int(parts["COUNT"]) if "COUNT" in parts else None,
+            "UNTIL": parts.get("UNTIL"),
+            "BYMONTH": [int(m) for m in parts["BYMONTH"].split(",")] if parts.get("BYMONTH") else [],
+            "BYMONTHDAY": [int(d) for d in parts["BYMONTHDAY"].split(",")] if parts.get("BYMONTHDAY") else [],
+            "WKST": WEEKDAYS.get(parts.get("WKST") or "MO", 0),
+            "BYDAY": [],
+        }
+    except ValueError:
+        return None
+    if any(not 1 <= m <= 12 for m in rule["BYMONTH"]) or any(not d or abs(d) > 31 for d in rule["BYMONTHDAY"]):
+        return None
+    for item in parts["BYDAY"].split(",") if parts.get("BYDAY") else []:
+        match = re.fullmatch(r"([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)", item.strip())
+        if not match:
+            return None
+        rule["BYDAY"].append((int(match[1]) if match[1] else None, WEEKDAYS[match[2]]))
+    # "the 2nd Tuesday" is followed within a month only (not "the 20th Monday of the year")
+    if any(n for n, _ in rule["BYDAY"]) and not (
+            rule["FREQ"] == "MONTHLY" or (rule["FREQ"] == "YEARLY" and rule["BYMONTH"])):
+        return None
+    return rule
+
+
+def _days_in_month(year: int, month: int) -> int:
+    following = datetime.date(year + month // 12, month % 12 + 1, 1)
+    return (following - datetime.timedelta(days=1)).day
+
+
+def _month_dates(year: int, month: int, rule: dict, anchor_day: int) -> list:
+    """the days of one month a MONTHLY (or YEARLY) rule picks"""
+    size = _days_in_month(year, month)
+    weekdays = {wd for _, wd in rule["BYDAY"]}
+    if rule["BYMONTHDAY"]:
+        days = sorted({d if d > 0 else size + d + 1 for d in rule["BYMONTHDAY"]})
+        dates = [datetime.date(year, month, d) for d in days if 1 <= d <= size]
+        return [d for d in dates if not weekdays or d.weekday() in weekdays]
+    if rule["BYDAY"]:
+        found = set()
+        for n, weekday in rule["BYDAY"]:
+            matching = [datetime.date(year, month, d) for d in range(1, size + 1)
+                        if datetime.date(year, month, d).weekday() == weekday]
+            if n is None:
+                found.update(matching)
+            elif 0 < abs(n) <= len(matching):
+                found.add(matching[n - 1 if n > 0 else n])
+        return sorted(found)
+    return [datetime.date(year, month, anchor_day)] if anchor_day <= size else []
+
+
+def _period(rule: dict, anchor: datetime.date, k: int):
+    """-> (the first day of the k-th period after anchor's, the days in it the rule picks)"""
+    freq, step = rule["FREQ"], k * rule["INTERVAL"]
+    weekdays = {wd for _, wd in rule["BYDAY"]}
+    months = rule["BYMONTH"]
+    if freq == "DAILY":
+        day = anchor + datetime.timedelta(days=step)
+        size = _days_in_month(day.year, day.month)
+        picked = ((not months or day.month in months) and (not weekdays or day.weekday() in weekdays)
+                  and (not rule["BYMONTHDAY"]
+                       or day.day in {d if d > 0 else size + d + 1 for d in rule["BYMONTHDAY"]}))
+        return day, [day] if picked else []
+    if freq == "WEEKLY":
+        start = (anchor - datetime.timedelta(days=(anchor.weekday() - rule["WKST"]) % 7)
+                 + datetime.timedelta(weeks=step))
+        days = [start + datetime.timedelta(days=(wd - rule["WKST"]) % 7) for wd in (weekdays or {anchor.weekday()})]
+        return start, sorted(d for d in days if not months or d.month in months)
+    if freq == "MONTHLY":
+        year, month = divmod(anchor.year * 12 + anchor.month - 1 + step, 12)
+        month += 1
+        first = datetime.date(year, month, 1)
+        if months and month not in months:
+            return first, []
+        return first, _month_dates(year, month, rule, anchor.day)
+    year = anchor.year + step
+    dates = []
+    for month in months or [anchor.month]:
+        dates += _month_dates(year, month, rule, anchor.day)
+    return datetime.date(year, 1, 1), sorted(dates)
+
+
+def rrule_starts(first, rule: dict, stop, until=None):
+    """the starts of a repeating event from `first` (a date, or a naive wall-clock datetime)
+    up to `stop`. `until` (the rule's UNTIL) is the same kind as `first`"""
+    timed = isinstance(first, datetime.datetime)
+    anchor = first.date() if timed else first
+    stop_day = stop.date() if isinstance(stop, datetime.datetime) else stop
+    made = 0
+    try:
+        for k in range(MAX_PERIODS):
+            period_start, days = _period(rule, anchor, k)
+            if period_start > stop_day:
+                return
+            for day in days:
+                if day < anchor:
+                    continue
+                when = datetime.datetime.combine(day, first.time()) if timed else day
+                if (until is not None and when > until) or when > stop:
+                    return
+                made += 1
+                if rule["COUNT"] is not None and made > rule["COUNT"]:
+                    return
+                yield when
+    except (ValueError, OverflowError):
+        # walked past the last date Python has
+        return
+
+
+def _instance_key(when) -> str:
+    """the same occurrence written the same way (a RECURRENCE-ID, an EXDATE, a start)"""
+    if isinstance(when, datetime.datetime):
+        return when.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return when.isoformat()
+
+
+def _as_instant(when, tz) -> datetime.datetime:
+    if isinstance(when, datetime.datetime):
+        return when
+    return datetime.datetime.combine(when, datetime.time(), tzinfo=tz)
+
+
+def _event_spans(event: dict, start, end, default_tz, repeat: bool = True) -> list:
+    """[(starts, ends)] of one VEVENT that overlap [start, end): dates for an all-day event,
+    aware datetimes otherwise"""
+    dtstart = _first(event, "DTSTART")
+    times = ics_times(dtstart[0], dtstart[1], default_tz) if dtstart else []
+    if not times:
+        return []
+    first = times[0]
+    all_day = not isinstance(first, datetime.datetime)
+
+    length = None
+    dtend = _first(event, "DTEND")
+    ends = ics_times(dtend[0], dtend[1], default_tz) if dtend else []
+    if ends and isinstance(ends[0], datetime.datetime) != all_day:
+        length = ends[0] - first
+    elif _first(event, "DURATION"):
+        length = ics_duration(_first(event, "DURATION")[1])
+    if length is None or length < datetime.timedelta(0):
+        length = datetime.timedelta(0)
+    if all_day:
+        length = max(datetime.timedelta(days=length.days), datetime.timedelta(days=1))
+
+    starts = [first]
+    rrule = _first(event, "RRULE") if repeat else None
+    rule = parse_rrule(rrule[1]) if rrule else None
+    if rule:
+        tz = None if all_day else first.tzinfo
+
+        def wall(when):
+            return when if all_day else when.astimezone(tz).replace(tzinfo=None)
+
+        stop = end.astimezone(default_tz).date() if all_day else wall(end)
+        until = None
+        found = ics_times({}, rule["UNTIL"], tz or default_tz) if rule["UNTIL"] else []
+        if found:
+            value = found[0]
+            if all_day:
+                until = value.astimezone(default_tz).date() if isinstance(value, datetime.datetime) else value
+            elif isinstance(value, datetime.datetime):
+                until = wall(value)
+            else:
+                until = datetime.datetime.combine(value, datetime.time.max)
+        excluded = {_instance_key(t) for params, value in event.get("EXDATE", [])
+                    for t in ics_times(params, value, tz or default_tz)}
+        starts = []
+        for when in rrule_starts(wall(first), rule, stop, until):
+            when = when if all_day else when.replace(tzinfo=tz)
+            if _instance_key(when) not in excluded:
+                starts.append(when)
+        for params, value in event.get("RDATE", []):
+            starts += [t for t in ics_times(params, value, tz or default_tz)
+                       if isinstance(t, datetime.datetime) != all_day]
+
+    spans = []
+    for when in starts:
+        finish = when + length
+        a, b = _as_instant(when, default_tz), _as_instant(finish, default_tz)
+        if a < end and (b > start or (a == b and a >= start)):
+            spans.append((when, finish))
+    return spans
+
+
+def ics_occurrences(text: str, start: datetime.datetime, end: datetime.datetime, default_tz) -> list:
+    """the events in iCalendar text that overlap [start, end) (aware), repeating ones expanded:
+    [{uid, title, location, start, end, all_day}], start/end dates for all-day events and aware
+    datetimes otherwise. cancelled ones are left out"""
+    groups = {}
+    for event in ics_events(text):
+        uid = ics_unescape((_first(event, "UID") or ({}, ""))[1]).strip()
+        groups.setdefault(uid, []).append(event)
+
+    found = []
+    for uid, events in groups.items():
+        # a changed (or cancelled) occurrence of a repeating event replaces the one the rule makes
+        moved = {}
+        for event in events:
+            rid = _first(event, "RECURRENCE-ID")
+            for when in ics_times(rid[0], rid[1], default_tz)[:1] if rid else []:
+                moved[_instance_key(when)] = event
+        spans = []
+        for event in events:
+            if _first(event, "RECURRENCE-ID"):
+                spans += [(event, s, e) for s, e in _event_spans(event, start, end, default_tz, repeat=False)]
+            else:
+                spans += [(event, s, e) for s, e in _event_spans(event, start, end, default_tz)
+                          if _instance_key(s) not in moved]
+        for event, starts, ends in spans:
+            if (_first(event, "STATUS") or ({}, ""))[1].strip().upper() == "CANCELLED":
+                continue
+            found.append({
+                "uid": uid,
+                "title": ics_unescape((_first(event, "SUMMARY") or ({}, ""))[1]).strip() or "(no title)",
+                "location": ics_unescape((_first(event, "LOCATION") or ({}, ""))[1]).strip(),
+                "start": starts,
+                "end": ends,
+                "all_day": not isinstance(starts, datetime.datetime),
+            })
+    return found
+
+
+def graph_time(value):
+    """a Graph dateTimeTimeZone ({dateTime, timeZone}) -> an aware datetime, or None"""
+    try:
+        wall = datetime.datetime.fromisoformat(str(value["dateTime"])[:19])
+    except (KeyError, TypeError, ValueError):
+        return None
+    zone = str(value.get("timeZone") or "UTC")
+    utc = datetime.timezone.utc
+    return wall.replace(tzinfo=utc if zone.upper() == "UTC" else ics_zone(zone, utc))
+
+
 class CalDavClient:
     """one iCloud account over CalDAV. blocking: use it from a worker thread.
     `send(method, url, headers, body) -> (status, headers, content)` replaces the HTTP
@@ -230,11 +607,38 @@ class CalDavClient:
         if status not in (200, 204, 404):
             raise CalendarError(f"iCloud didn't delete the event (it answered {status}).")
 
+    def events(self, calendar_url: str, start: datetime.datetime, end: datetime.datetime) -> list:
+        """[(event url, iCalendar text)]: the calendar's events overlapping [start, end) (aware).
+        iCloud is asked to expand repeating events; ics_occurrences follows a rule it sends instead"""
+        utc = datetime.timezone.utc
+        span = f'start="{start.astimezone(utc):%Y%m%dT%H%M%SZ}" end="{end.astimezone(utc):%Y%m%dT%H%M%SZ}"'
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                f'<c:calendar-query xmlns:d="{DAV_NS}" xmlns:c="{CALDAV_NS}">'
+                f'<d:prop><d:getetag/><c:calendar-data><c:expand {span}/></c:calendar-data></d:prop>'
+                '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">'
+                f'<c:time-range {span}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>')
+        status, final, content = self.request(
+            "REPORT", calendar_url, body.encode("utf-8"),
+            {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"})
+        if status != 207:
+            raise CalendarError(f"iCloud didn't send the events (it answered {status}).")
+        try:
+            tree = ET.fromstring(content)
+        except ET.ParseError:
+            raise CalendarError("iCloud sent an answer that couldn't be read.")
+        found = []
+        for response in tree.findall(f"{{{DAV_NS}}}response"):
+            data = response.findtext(f".//{{{CALDAV_NS}}}calendar-data")
+            if data and data.strip():
+                href = (response.findtext(f"{{{DAV_NS}}}href") or "").strip()
+                found.append((urllib.parse.urljoin(final, href), data))
+        return found
+
 
 class Calendar(core.module.Module):
     """Lets your AI manage a calendar for you. Each user can also connect their own iCloud or Outlook calendar in \
-the sidebar's Calendar tab: then when they ask to be reminded of something, the AI puts it in their calendar with an \
-alert, so their phone or Outlook reminds them."""
+the sidebar's Calendar tab: its events show in that tab and the AI knows about them, and when they ask to be \
+reminded of something, the AI puts it in their calendar with an alert, so their phone or Outlook reminds them."""
     category = "life"
 
     settings = {
@@ -278,6 +682,8 @@ alert, so their phone or Outlook reminds them."""
         self._accounts_cache = {}
         # tests replace the HTTP call to iCloud
         self._caldav_send = None
+        # the connected calendar's events as last read, per user (_remote_events)
+        self._remote_cache = {}
 
         # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
         # survive restarts and show up in the Check-ins panel. events from before that
@@ -309,6 +715,7 @@ alert, so their phone or Outlook reminds them."""
         own cleanup)"""
         self._events.pop(username, None)
         self._accounts_cache.pop(username, None)
+        self._remote_cache.pop(username, None)
 
     # -- the user's connected calendar (iCloud, or Outlook through the mail module) --
     @property
@@ -355,6 +762,7 @@ alert, so their phone or Outlook reminds them."""
         if (store.get(OUTLOOK) or {}).get("account") == (account_id or "").strip().lower():
             store.pop(OUTLOOK, None)
             store.save()
+            self._forget_remote()
 
     def _icloud_account(self):
         account = self._account_store.get("icloud")
@@ -409,6 +817,197 @@ alert, so their phone or Outlook reminds them."""
     @staticmethod
     def _quote(value: str) -> str:
         return urllib.parse.quote(str(value), safe="")
+
+    # -- reading the connected calendar: the Calendar tab and the AI see its events --
+    def _forget_remote(self):
+        """the user's calendar changed (an event made, moved or deleted, another calendar
+        connected): read it again next time"""
+        self._remote_cache.pop(core.current_user.get(), None)
+
+    async def _remote_events(self, start, end, fresh: bool = False, wait: float = None) -> dict:
+        """the connected calendar's events from `start` to `end` (naive, the user's wall clock),
+        as _fetch_remote reads them. kept REMOTE_CACHE_SECONDS; one read at a time per range,
+        so the tab and the system prompt share it. `wait`: give up waiting after that many
+        seconds (the read goes on and is kept for next time)"""
+        owner = core.current_user.get()
+        cache = self._remote_cache.setdefault(owner, {})
+        key = (start.isoformat(), end.isoformat())
+        now = time.monotonic()
+        entry = cache.get(key)
+        if entry is None or fresh or (entry["task"].done() and now - entry["at"] > REMOTE_CACHE_SECONDS):
+            for old in [k for k, e in cache.items() if e["task"].done() and now - e["at"] > REMOTE_CACHE_SECONDS]:
+                del cache[old]
+            entry = {"at": now, "task": asyncio.ensure_future(self._fetch_remote(owner, start, end))}
+            cache[key] = entry
+        task = entry["task"]
+        if task.done():
+            return task.result()
+        try:
+            if wait is None:
+                return await asyncio.shield(task)
+            return await asyncio.wait_for(asyncio.shield(task), wait)
+        except asyncio.TimeoutError:
+            return {"events": [], "errors": ["your calendar didn't answer in time"], "fetched": set(),
+                    "provider": None, "account": None}
+
+    async def _fetch_remote(self, owner, start, end) -> dict:
+        """reads the connected calendar (every calendar in the account) -> {events, errors,
+        fetched: the calendars read (iCloud urls, Outlook names), provider, account}. never raises"""
+        result = {"events": [], "errors": [], "fetched": set(), "provider": None, "account": None}
+        try:
+            account = self._connected()
+            if account is None:
+                outlook = self._outlook_entry()
+                if outlook:
+                    result["errors"].append(self._outlook_problem(outlook))
+                return result
+            tz = core.scheduler.user_timezone(owner)
+            begin, until = start.replace(tzinfo=tz), end.replace(tzinfo=tz)
+            provider = account.get("provider") or "icloud"
+            result["provider"], result["account"] = provider, account.get("account")
+            if provider == OUTLOOK:
+                calendars = [c for c in account.get("calendars") or [] if c.get("id")]
+                reads = [self._read_outlook(account["account"], c, begin, until, tz) for c in calendars]
+            else:
+                calendars = [c for c in account.get("calendars") or [] if c.get("url")]
+                client = self._client(account)
+                reads = [self._read_icloud(client, c, begin, until, tz) for c in calendars]
+            failed = {}
+            for calendar, outcome in zip(calendars, await asyncio.gather(*reads, return_exceptions=True)):
+                if isinstance(outcome, BaseException):
+                    if not isinstance(outcome, CalendarError):
+                        self.log("calendar", f"reading {provider} failed: {type(outcome).__name__}: {outcome}")
+                    failed.setdefault(str(outcome) or type(outcome).__name__, []).append(calendar.get("name") or "")
+                    continue
+                result["events"] += outcome
+                result["fetched"].add(calendar["id"] if provider == OUTLOOK else calendar["url"])
+                result["fetched"].add(calendar.get("name"))
+            name = provider_name(provider)
+            for message, names in failed.items():
+                result["errors"].append(f"Couldn't read your {name} calendar \"{', '.join(names)}\": {message}")
+        except Exception as e:
+            self.log("calendar", f"reading the calendar failed: {type(e).__name__}: {e}")
+            result["errors"].append(f"Couldn't read your calendar ({type(e).__name__}).")
+        return result
+
+    def _remote_item(self, provider: str, ref: str, found: dict, calendar: str, tz) -> dict:
+        """an event read from the connected calendar, with times on the user's wall clock"""
+        def local(when):
+            if isinstance(when, datetime.datetime):
+                return when.astimezone(tz).replace(tzinfo=None).isoformat()
+            return datetime.datetime.combine(when, datetime.time()).isoformat()
+
+        return {
+            "ref": (provider, ref),
+            "key": f"{provider}:{ref}:{_instance_key(found['start'])}",
+            "title": found["title"],
+            "date": local(found["start"]),
+            "end": local(found["end"]),
+            "all_day": found["all_day"],
+            "location": found.get("location") or "",
+            "calendar": calendar,
+        }
+
+    async def _read_icloud(self, client, calendar, begin, until, tz) -> list:
+        found = await asyncio.to_thread(client.events, calendar["url"], begin, until)
+        return [self._remote_item("icloud", occurrence["uid"], occurrence, calendar.get("name"), tz)
+                for _, text in found for occurrence in ics_occurrences(text, begin, until, tz)]
+
+    async def _read_outlook(self, account_id, calendar, begin, until, tz) -> list:
+        """calendarView expands repeating events; times come back in UTC"""
+        utc = datetime.timezone.utc
+        reply = await self._outlook(account_id, "GET", f"/me/calendars/{self._quote(calendar['id'])}/calendarView", {
+            "startDateTime": begin.astimezone(utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "endDateTime": until.astimezone(utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "$select": "id,subject,start,end,isAllDay,location,isCancelled",
+            "$orderby": "start/dateTime",
+            "$top": str(OUTLOOK_PAGE),
+        })
+        events = []
+        for item in reply.get("value") or []:
+            starts, ends = graph_time(item.get("start")), graph_time(item.get("end"))
+            if item.get("isCancelled") or not item.get("id") or starts is None:
+                continue
+            ends = ends or starts
+            all_day = bool(item.get("isAllDay"))
+            if all_day:
+                # an all-day event is a whole day wherever the user is
+                starts, ends = starts.date(), max(ends.date(), starts.date() + datetime.timedelta(days=1))
+            found = {"title": (item.get("subject") or "").strip() or "(no title)", "start": starts, "end": ends,
+                     "all_day": all_day, "location": ((item.get("location") or {}).get("displayName") or "").strip()}
+            events.append(self._remote_item(OUTLOOK, item["id"], found, calendar.get("name"), tz))
+        return events
+
+    @staticmethod
+    def _local_ref(event):
+        """(provider, uid or Outlook id) of one of our events that's in the user's calendar"""
+        remote = event.get("remote")
+        if not remote:
+            return None
+        provider = remote.get("provider") or "icloud"
+        return (provider, remote.get("id") if provider == OUTLOOK else remote.get("uid"))
+
+    @staticmethod
+    def _was_read(remote: dict, read: dict) -> bool:
+        """whether the calendar one of our events went to was read just now (so if the event
+        wasn't in it, it was deleted or moved there)"""
+        provider = remote.get("provider") or "icloud"
+        if provider != read["provider"]:
+            return False
+        if provider == OUTLOOK:
+            return remote.get("account") == read["account"] and remote.get("calendar") in read["fetched"]
+        return any(remote.get("url", "").startswith(url) for url in read["fetched"] if url and "://" in url)
+
+    def _local_when(self, event, owner) -> datetime.datetime:
+        when = datetime.datetime.fromisoformat(event["date"])
+        if when.tzinfo is not None:
+            when = when.astimezone(core.scheduler.user_timezone(owner)).replace(tzinfo=None)
+        return when
+
+    async def _calendar_events(self, start, end, fresh: bool = False, wait: float = None):
+        """the user's events from `start` to `end` (naive, their wall clock): their connected
+        calendar's, read live, and the ones kept here. -> (events sorted by date, problems reading
+        the calendar). one of our reminders shows as its calendar has it now (moved or renamed on
+        the phone), and not at all once deleted there"""
+        owner = core.current_user.get()
+        read = await self._remote_events(start, end, fresh=fresh, wait=wait)
+        ours = {}
+        for event in self.events:
+            ref = self._local_ref(event)
+            if ref:
+                ours[ref] = event
+
+        items, shown = [], set()
+        for found in read["events"]:
+            event = ours.get(found["ref"])
+            if event is None:
+                # made in the calendar itself: shown, but not changed from here
+                items.append({"id": found["key"], "title": found["title"], "date": found["date"],
+                              "end": found["end"], "all_day": found["all_day"], "notify": False,
+                              "provider": provider_name(found["ref"][0]), "calendar": found["calendar"],
+                              "location": found["location"], "editable": False})
+            elif event["id"] not in shown:
+                shown.add(event["id"])
+                # an all-day reminder stays all-day (in Outlook it's a 9:00 event)
+                all_day = bool(event.get("all_day")) or found["all_day"]
+                items.append({**self._ui_event(event, owner), "title": found["title"],
+                              "date": found["date"][:10] + "T00:00:00" if all_day else found["date"],
+                              "end": found["end"], "all_day": all_day, "location": found["location"],
+                              "calendar": found["calendar"]})
+
+        for event in self.events:
+            if event.get("id") in shown:
+                continue
+            try:
+                when = self._local_when(event, owner)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not start <= when <= end:
+                continue
+            if event.get("remote") and self._was_read(event["remote"], read):
+                continue
+            items.append(self._ui_event(event, owner))
+        return sorted(items, key=lambda item: item["date"]), read["errors"]
 
     @property
     def events(self):
@@ -536,8 +1135,6 @@ alert, so their phone or Outlook reminds them."""
 
     async def _get_events_in_range(self):
         # display appointments between certain range
-        matches = []
-
         date_range = int(self.config.get("range", default=7))
         include_past = self.config.get("include_past_events")
 
@@ -553,12 +1150,9 @@ alert, so their phone or Outlook reminds them."""
         else:
             past_boundary = today
 
-        for event in self.events:
-            event_date = datetime.datetime.fromisoformat(event["date"])
-            if past_boundary <= event_date <= future_boundary:
-                matches.append(event)
-
-        return matches
+        # fork: their connected calendar's events too, read live (not waiting long for it)
+        matches, errors = await self._calendar_events(past_boundary, future_boundary, wait=PROMPT_WAIT_SECONDS)
+        return matches, errors
 
     async def _get_event_by_id(self, id: str):
         for index, event in enumerate(self.events):
@@ -567,14 +1161,28 @@ alert, so their phone or Outlook reminds them."""
 
         return -1
 
-    def _event_line(self, event) -> str:
-        if event.get("all_day"):
-            when = f"{event['date'][:10]} (all day)"
+    def _event_line(self, item) -> str:
+        """one event (from _calendar_events) for the AI. events it can't change have no id"""
+        date = item["date"]
+        end = item.get("end") or ""
+        if item.get("all_day"):
+            when = f"{date[:10]} (all day)"
+            if end:
+                # the end is the day after the last one
+                last = (datetime.date.fromisoformat(end[:10]) - datetime.timedelta(days=1)).isoformat()
+                if last > date[:10]:
+                    when = f"{date[:10]} to {last} (all day)"
         else:
-            when = event["date"]
-        remote = event.get("remote")
-        where = f" [in their {provider_name(remote.get('provider'))} calendar]" if remote else ""
-        return f"{event.get('id')}: on {when}: {event['title']}{where}"
+            when = date
+            if end > date:
+                when += f" to {end[11:16] if end[:10] == date[:10] else end}"
+        where = ""
+        if item.get("provider"):
+            name = f" \"{item['calendar']}\"" if item.get("calendar") else ""
+            where = f" [in their {item['provider']} calendar{name}]"
+        place = f" at {item['location']}" if item.get("location") else ""
+        line = f"on {when}: {item['title']}{place}{where}"
+        return f"{item['id']}: {line}" if item.get("editable", True) else line
 
     async def on_system_prompt(self):
         parts = []
@@ -586,9 +1194,17 @@ alert, so their phone or Outlook reminds them."""
                 "something they need to do, use calendar_add_reminder: it goes in that calendar with an alert, so "
                 "they get reminded there. Don't also schedule a reminder for it.")
 
-        output = [self._event_line(event) for event in await self._get_events_in_range()]
-        if output:
-            parts.append("\n".join(output))
+        if self.config.get("insert_system_prompt", True):
+            items, errors = await self._get_events_in_range()
+            output = [self._event_line(item) for item in items]
+            if output:
+                if any(not item.get("editable", True) for item in items):
+                    output.insert(0, "Their upcoming events (the ones without an id were made in their own calendar "
+                                     "and can't be changed with your calendar tools):")
+                parts.append("\n".join(output))
+            if errors:
+                parts.append("Their calendar couldn't be read just now, so events in it may be missing: "
+                             + " ".join(errors))
 
         return "\n\n".join(parts) or None
 
@@ -697,6 +1313,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
             return self.result(f"Couldn't add it to the user's {name} calendar: {e}", success=False)
         self.events.append(event)
         self.events.save()
+        self._forget_remote()
 
         if at is None and provider == OUTLOOK:
             when = f"on {day.isoformat()} as a {REMINDER_HOUR}:00 event (shown as free) with an alert then"
@@ -790,6 +1407,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
                 return self.result(f"Couldn't change it in the user's {name} calendar: {e}", success=False)
             event.update(changed)
             self.events.save()
+            self._forget_remote()
             return self.result(f"event {event['id']} edited in the user's {name} calendar")
 
         event["title"] = title or event['title']
@@ -846,12 +1464,15 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         event = self.events.pop(index)
         self._disarm_reminder(event, core.current_user.get())
         self.events.save()
+        if remote:
+            self._forget_remote()
         return self.result(f"event {id} deleted.{note}")
 
     @core.module.command("calendar", send_to_ai=False)
     async def cmd_calendar(self, args: list):
         """Look up calendar events in a date range. Without dates, uses configured range."""
-        today = datetime.datetime.today()
+        # fork: the user's clock, as the system prompt and the Calendar tab use
+        today = self._ui_now(core.current_user.get()).replace(hour=0, minute=0, second=0, microsecond=0)
 
         # No args = configured range
         if not args:
@@ -870,49 +1491,44 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
             except ValueError:
                 return "Error: Invalid date format. Use ISO format (e.g., 2024-01-15)."
 
-        matches = []
-        for event in self.events:
-            try:
-                event_date = datetime.datetime.fromisoformat(event["date"])
-                if past_boundary <= event_date <= future_boundary:
-                    matches.append(event)
-            except (ValueError, KeyError):
-                continue
-
-        if not matches:
-            return "No events found in this range."
-
+        # fork: their connected calendar's events too
+        matches, errors = await self._calendar_events(past_boundary, future_boundary)
         output = []
         for event in matches:
-            date_str = datetime.datetime.fromisoformat(event['date']).strftime("%x at %X")
+            when = datetime.datetime.fromisoformat(event["date"])
+            date_str = when.strftime("%x") + (" (all day)" if event.get("all_day") else when.strftime(" at %X"))
             output.append(f"{date_str}: {event['title']}")
+        output += errors
 
-        return "\n".join(output)
+        return "\n".join(output) or "No events found in this range."
 
     @core.module.tool
     async def read_calendar_range(self, start_date: str, end_date: str):
-        """Read calendar events within a date range. Both dates are required."""
-        today = datetime.datetime.today()
-
+        """Read calendar events within a date range, including the ones in the user's connected iCloud or Outlook \
+calendar. Both dates are required (YYYY-MM-DD; the end date's whole day is included)."""
+        owner = core.current_user.get()
         try:
-            past_boundary = datetime.datetime.fromisoformat(start_date)
-            future_boundary = datetime.datetime.fromisoformat(end_date)
-        except ValueError:
+            past_boundary = datetime.datetime.fromisoformat(start_date.strip())
+            future_boundary = datetime.datetime.fromisoformat(end_date.strip())
+        except (AttributeError, ValueError):
             return self.result("Error: Invalid date format. Use ISO format (e.g., 2024-01-15).", success=False)
+        # fork: times on the user's clock, and a bare end date means to the end of that day
+        tz = core.scheduler.user_timezone(owner)
+        past_boundary, future_boundary = (
+            when.astimezone(tz).replace(tzinfo=None) if when.tzinfo else when
+            for when in (past_boundary, future_boundary))
+        if len(end_date.strip()) == 10:
+            future_boundary += datetime.timedelta(days=1, microseconds=-1)
 
-        matches = []
-        for event in self.events:
-            try:
-                event_date = datetime.datetime.fromisoformat(event["date"])
-                if past_boundary <= event_date <= future_boundary:
-                    matches.append(event)
-            except (ValueError, KeyError):
-                continue
-
+        matches, errors = await self._calendar_events(past_boundary, future_boundary)
         if not matches:
-            return self.result("No events found in this range.", success=False)
+            return self.result(" ".join(["No events found in this range."] + errors), success=False)
 
-        return self.result("\n".join(self._event_line(event) for event in matches))
+        lines = [self._event_line(event) for event in matches]
+        if any(not event.get("editable", True) for event in matches):
+            lines.insert(0, "(Events without an id were made in the user's own calendar and can't be changed with "
+                            "the calendar tools.)")
+        return self.result("\n".join(lines + errors))
 
     # -- the connected calendar (the Calendar tab's account modal, through the routes at the end);
     # always the logged-in user's own account --
@@ -980,6 +1596,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         }
         store.save()
         self.log("calendar", f"connected iCloud for user {core.current_user.get() or '(global)'}")
+        self._forget_remote()
         return self._panel_view()
 
     async def _panel_connect_outlook(self, account_id: str) -> dict:
@@ -1013,6 +1630,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         }
         store.save()
         self.log("calendar", f"connected Outlook calendar for user {core.current_user.get() or '(global)'}")
+        self._forget_remote()
         return self._panel_view()
 
     async def _panel_choose_calendar(self, calendar_id: str) -> dict:
@@ -1045,6 +1663,8 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         if chosen is not None:
             account["calendar_name"] = chosen["name"]
         self._account_store.save()
+        # the calendars read for the Calendar tab may have changed
+        self._forget_remote()
         if chosen is None:
             raise CalendarError(f"The calendar \"{account.get('calendar_name')}\" isn't in this "
                                 f"{provider_name(key)} account any more. Pick another one.")
@@ -1060,6 +1680,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
                 changed = True
         if changed:
             store.save()
+            self._forget_remote()
         return self._panel_view()
 
     # ------------------
@@ -1083,6 +1704,11 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
             "all_day": bool(event.get("all_day")),
             "notify": reminding,
             "provider": provider_name(remote.get("provider")) if remote else None,
+            # fork: the fields of an event read from the connected calendar (_calendar_events)
+            "end": None,
+            "location": "",
+            "calendar": remote.get("calendar") if remote else None,
+            "editable": True,
         }
 
     def _ui_now(self, owner) -> datetime.datetime:
@@ -1099,26 +1725,26 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
     @webui.route("upcoming")
     async def _route_upcoming(self, body=None, query=None):
-        """the user's events from the start of today (their timezone) to `days` ahead"""
+        """the user's events from the start of today (their timezone) through `days` days ahead:
+        fork: their connected iCloud/Outlook calendar's, read live (`fresh=1` skips the copy kept
+        for a couple of minutes), and the local ones. -> {events, errors}: errors say which
+        calendar couldn't be read, so the tab doesn't look empty without saying why. `day` is the
+        day an event is listed under (today for one that began earlier and is still going)"""
         owner = core.current_user.get()
+        query = query if isinstance(query, dict) else {}
         try:
-            days = max(1, min(int((query or {}).get("days", 14) or 14), 366))
+            days = max(1, min(int(query.get("days", 14) or 14), 366))
         except (TypeError, ValueError):
             days = 14
-        now = self._ui_now(owner)
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = now + datetime.timedelta(days=days)
-        found = []
-        for event in self.events:
-            try:
-                when = datetime.datetime.fromisoformat(event["date"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if when.tzinfo is not None:
-                when = when.astimezone(core.scheduler.user_timezone(owner)).replace(tzinfo=None)
-            if start <= when <= end:
-                found.append(self._ui_event(event, owner))
-        return sorted(found, key=lambda e: e["date"])
+        fresh = str(query.get("fresh") or "").strip().lower() in ("1", "true", "yes")
+        start = self._ui_now(owner).replace(hour=0, minute=0, second=0, microsecond=0)
+        # whole days, so the copy of the calendar kept for a while is the same range all day
+        end = start + datetime.timedelta(days=days + 1)
+        events, errors = await self._calendar_events(start, end, fresh=fresh)
+        today = start.date().isoformat()
+        for event in events:
+            event["day"] = max(event["date"][:10], today)
+        return {"events": events, "errors": errors}
 
     @webui.route("create", method="POST")
     async def _route_create(self, body=None, query=None):

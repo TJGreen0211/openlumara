@@ -24,6 +24,7 @@ import types
 import unittest
 import urllib.parse
 import zoneinfo
+from xml.sax.saxutils import escape as xml_escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -983,6 +984,20 @@ class FakeICloud:
         self.events = {}     # url -> ics
         self.reject = False
         self.redirect_to = None
+        self.unreadable = set()  # calendar urls whose events can't be listed
+
+    def report(self, url):
+        """a calendar-query REPORT: every event in the calendar (the time range is ignored, and
+        repeating events are sent as their rule, like a server that doesn't expand them)"""
+        if url in self.unreadable:
+            return 500, {}, b""
+        responses = "".join(
+            f"<d:response><d:href>{urllib.parse.urlsplit(event).path}</d:href><d:propstat><d:prop>"
+            f"<d:getetag>\"1\"</d:getetag><c:calendar-data>{xml_escape(ics)}</c:calendar-data>"
+            "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            for event, ics in self.events.items() if event.startswith(url))
+        return 207, {}, ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" '
+                         f'xmlns:c="urn:ietf:params:xml:ns:caldav">{responses}</d:multistatus>').encode()
 
     def __call__(self, method, url, headers, body):
         self.requests.append((method, url, body))
@@ -1007,6 +1022,8 @@ class FakeICloud:
             return (201 if created else 204), {}, b""
         if method == "DELETE":
             return (204 if self.events.pop(url, None) else 404), {}, b""
+        if method == "REPORT":
+            return self.report(url)
         return 404, {}, b""
 
     def calls(self, method):
@@ -1143,7 +1160,7 @@ class CalendarICloudTests(unittest.TestCase):
         self._connect()
         self.assertIn("calendar_add_reminder", run(self.calendar.on_system_prompt()))
         self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
-        self.assertIn("2026-12-05 (all day): Renew passport [in their iCloud calendar]",
+        self.assertIn("2026-12-05 (all day): Renew passport [in their iCloud calendar \"Home\"]",
                       run(self.calendar.on_system_prompt()))
 
     def test_editing_and_deleting_change_the_icloud_event(self):
@@ -1196,6 +1213,8 @@ class FakeOutlookMail:
         ]
         self.calls = []     # (account id, method, path, body)
         self.events = {}    # graph event id -> body (+ its calendar)
+        self.views = []     # (calendar id, params) of each calendarView read
+        self.unreadable = set()  # calendar ids whose events can't be listed
 
     def _microsoft_ready(self):
         return True
@@ -1207,6 +1226,17 @@ class FakeOutlookMail:
         self.calls.append((account_id, method, path, body))
         if path == "/me/calendars":
             return {"value": self.calendars}
+        match = re.fullmatch(r"/me/calendars/([^/]+)/calendarView", path)
+        if match and method == "GET":
+            calendar = urllib.parse.unquote(match[1])
+            self.views.append((calendar, dict(params or {})))
+            if calendar in self.unreadable:
+                raise GraphError("Outlook is having trouble.", 503)
+            # graph expands repeating events itself, and answers in UTC
+            return {"value": [{"id": event_id, "subject": body.get("subject"), "start": body["start"],
+                               "end": body["end"], "isAllDay": body.get("isAllDay", False),
+                               "isCancelled": body.get("isCancelled", False), "location": body.get("location")}
+                              for event_id, body in self.events.items() if body.get("calendar") == calendar]}
         match = re.fullmatch(r"/me/calendars/([^/]+)/events", path)
         if match and method == "POST":
             event_id = f"AAMk/ev{len(self.events) + 1}="
@@ -1311,7 +1341,7 @@ class CalendarOutlookTests(unittest.TestCase):
         self.assertEqual(event["remote"], {"provider": "outlook", "account": "alice@contoso.com",
                                            "id": "AAMk/ev1=", "calendar": "Calendar"})
         self.assertEqual(self.manager.scheduler.jobs("alice"), [])
-        self.assertIn("2026-12-05 (all day): Renew passport [in their Outlook calendar]",
+        self.assertIn("2026-12-05 (all day): Renew passport [in their Outlook calendar \"Calendar\"]",
                       run(self.calendar.on_system_prompt()))
         self.assertIn("Outlook calendar \"Calendar\"", run(self.calendar.on_system_prompt()))
 
@@ -1441,7 +1471,8 @@ class CalendarPanelLocalTests(unittest.TestCase):
         # 03:00 utc on the 4th is still the 3rd (22:00) in new york
         self.clock.now = at("2026-12-04T03:00:00")
         found = run(self.calendar._route_upcoming(query={"days": "14"}))
-        self.assertEqual([e["title"] for e in found], ["this morning", "later"])
+        self.assertEqual([e["title"] for e in found["events"]], ["this morning", "later"])
+        self.assertEqual(found["errors"], [])
 
     def test_update_moves_the_reminder_and_can_turn_it_off(self):
         view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
@@ -1481,7 +1512,7 @@ class CalendarPanelLocalTests(unittest.TestCase):
     def test_the_bell_shows_only_while_the_reminder_job_exists(self):
         view = run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
         self.manager.scheduler.remove("alice", self._jobs()[0]["id"])  # deleted in the jobs list
-        (listed,) = run(self.calendar._route_upcoming(query={}))
+        (listed,) = run(self.calendar._route_upcoming(query={}))["events"]
         self.assertEqual(listed["id"], view["id"])
         self.assertFalse(listed["notify"])
 
@@ -1489,10 +1520,10 @@ class CalendarPanelLocalTests(unittest.TestCase):
         run(self.calendar._route_create(body={"title": "Dentist", "date": "2026-12-03", "time": "15:00"}))
         alices = self.calendar.events[0]["id"]
         core.current_user.set("bob")
-        self.assertEqual(run(self.calendar._route_upcoming(query={})), [])
+        self.assertEqual(run(self.calendar._route_upcoming(query={}))["events"], [])
         self.assertTrue(_failed(run(self.calendar._route_delete(body={"id": alices}))))
         core.current_user.set("alice")
-        self.assertEqual(len(run(self.calendar._route_upcoming(query={}))), 1)
+        self.assertEqual(len(run(self.calendar._route_upcoming(query={}))["events"]), 1)
 
     def test_routes_are_for_every_user_and_not_tools(self):
         for name in ("upcoming", "create", "update", "delete", "account", "account_icloud", "account_outlook",
@@ -1517,8 +1548,9 @@ class CalendarPanelICloudTests(unittest.TestCase):
         self.assertTrue(event["all_day"])
         self.assertEqual(event["remote"]["provider"], "icloud")
         self.assertEqual(self.manager.scheduler.jobs("alice"), [])
-        (listed,) = run(self.calendar._route_upcoming(query={}))
+        (listed,) = run(self.calendar._route_upcoming(query={}))["events"]
         self.assertEqual((listed["all_day"], listed["notify"], listed["provider"]), (True, False, "iCloud"))
+        self.assertEqual((listed["id"], listed["editable"], listed["calendar"]), (event["id"], True, "Home"))
 
     def test_an_all_day_reminder_stays_all_day_until_given_a_time(self):
         self._connect()
@@ -1559,6 +1591,353 @@ class CalendarPanelICloudTests(unittest.TestCase):
         self.assertIsNone(run(self.calendar._route_account_disconnect(body={}))["account"])
         with self.assertRaises(calendar_module.CalendarError):
             run(self.calendar._route_account_icloud(body={"username": "not an email", "password": "x"}))
+
+
+# ---- reading the connected calendar ------------------------------------------------
+ICS_FEED = "\r\n".join([
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    # a weekly meeting: one week skipped, one moved
+    "BEGIN:VEVENT",
+    "UID:standup",
+    "DTSTART;TZID=America/New_York:20261116T093000",
+    "DTEND;TZID=America/New_York:20261116T094500",
+    "RRULE:FREQ=WEEKLY;BYDAY=MO,WE",
+    "EXDATE;TZID=America/New_York:20261207T093000",
+    "SUMMARY:Standup",
+    "LOCATION:Room 4\\, Floor 2",
+    "BEGIN:VALARM",
+    "TRIGGER:-PT5M",
+    "SUMMARY:not the event's title",
+    "END:VALARM",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:standup",
+    "RECURRENCE-ID;TZID=America/New_York:20261209T093000",
+    "DTSTART;TZID=America/New_York:20261209T110000",
+    "DTEND;TZID=America/New_York:20261209T111500",
+    "SUMMARY:Standup (moved)",
+    "END:VEVENT",
+    # the second Tuesday of the month, three times, at a floating time (the user's clock)
+    "BEGIN:VEVENT",
+    "UID:book-club",
+    "DTSTART:20261110T180000",
+    "DURATION:PT2H",
+    "RRULE:FREQ=MONTHLY;BYDAY=2TU;COUNT=3",
+    "SUMMARY:Book club",
+    "END:VEVENT",
+    # all day for three days, from the day before the range
+    "BEGIN:VEVENT",
+    "UID:trip",
+    "DTSTART;VALUE=DATE:20261202",
+    "DTEND;VALUE=DATE:20261205",
+    "SUMMARY:Trip to Boston and a summary long enough that the server has to fold i",
+    " t over two lines",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:birthday",
+    "DTSTART;VALUE=DATE:19901211",
+    "RRULE:FREQ=YEARLY",
+    "SUMMARY:Sam's birthday",
+    "END:VEVENT",
+    # daily until 07:59:59Z on the 4th: London's 8:00 is UTC's in December
+    "BEGIN:VEVENT",
+    "UID:course",
+    "DTSTART;TZID=Europe/London:20261201T080000",
+    "DTEND;TZID=Europe/London:20261201T083000",
+    "RRULE:FREQ=DAILY;UNTIL=20261204T075959Z",
+    "SUMMARY:Course",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:called-off",
+    "DTSTART:20261210T150000Z",
+    "STATUS:CANCELLED",
+    "SUMMARY:Called off",
+    "END:VEVENT",
+    # an occurrence the server expanded itself (no rule, a RECURRENCE-ID, UTC)
+    "BEGIN:VEVENT",
+    "UID:expanded",
+    "RECURRENCE-ID:20261210T150000Z",
+    "DTSTART:20261210T150000Z",
+    "DTEND:20261210T160000Z",
+    "SUMMARY:Expanded by the server",
+    "END:VEVENT",
+    # a rule this doesn't follow: at least its first time is shown
+    "BEGIN:VEVENT",
+    "UID:hourly",
+    "DTSTART:20261204T150000Z",
+    "RRULE:FREQ=HOURLY;COUNT=3",
+    "SUMMARY:Hourly",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:too-late",
+    "DTSTART:20261215T050000Z",
+    "SUMMARY:After the range",
+    "END:VEVENT",
+    "END:VCALENDAR",
+]) + "\r\n"
+
+
+def phone_event(uid, title, start, end, all_day=False):
+    """an event made on the user's phone, as iCloud keeps it"""
+    kind = ";VALUE=DATE" if all_day else ""
+    return "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", f"UID:{uid}",
+                        f"DTSTART{kind}:{start}", f"DTEND{kind}:{end}", f"SUMMARY:{title}",
+                        "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
+
+
+class IcsReadingTests(unittest.TestCase):
+    """the iCalendar text iCloud sends, read into the events in a range (repeating ones expanded)"""
+
+    def test_events_in_the_range_with_repeats_followed(self):
+        start = datetime.datetime(2026, 12, 3, tzinfo=NEW_YORK)
+        end = datetime.datetime(2026, 12, 15, tzinfo=NEW_YORK)
+        found = calendar_module.ics_occurrences(ICS_FEED, start, end, NEW_YORK)
+
+        def when(value):
+            if isinstance(value, datetime.datetime):
+                return value.astimezone(NEW_YORK).strftime("%Y-%m-%d %H:%M")
+            return value.isoformat()
+
+        got = sorted((when(f["start"]), when(f["end"]), f["title"]) for f in found)
+        self.assertEqual(got, [
+            ("2026-12-02", "2026-12-05", "Trip to Boston and a summary long enough that the server has to fold it "
+                                         "over two lines"),
+            ("2026-12-03 03:00", "2026-12-03 03:30", "Course"),
+            ("2026-12-04 10:00", "2026-12-04 10:00", "Hourly"),
+            ("2026-12-08 18:00", "2026-12-08 20:00", "Book club"),
+            ("2026-12-09 11:00", "2026-12-09 11:15", "Standup (moved)"),
+            ("2026-12-10 10:00", "2026-12-10 11:00", "Expanded by the server"),
+            ("2026-12-11", "2026-12-12", "Sam's birthday"),
+            ("2026-12-14 09:30", "2026-12-14 09:45", "Standup"),
+        ])
+        standup = next(f for f in found if f["title"] == "Standup")
+        self.assertEqual((standup["uid"], standup["location"], standup["all_day"]),
+                         ("standup", "Room 4, Floor 2", False))
+        self.assertTrue(next(f for f in found if f["uid"] == "trip")["all_day"])
+
+    def test_a_count_that_ends_before_the_range_and_a_weekly_rule_across_dst(self):
+        start = datetime.datetime(2026, 12, 3, tzinfo=NEW_YORK)
+        end = datetime.datetime(2026, 12, 15, tzinfo=NEW_YORK)
+        ended = ICS_FEED.replace("COUNT=3", "COUNT=1")
+        titles = [f["title"] for f in calendar_module.ics_occurrences(ended, start, end, NEW_YORK)]
+        self.assertNotIn("Book club", titles)
+        # a 9:00 meeting stays at 9:00 on the wall clock after the clocks change
+        weekly = phone_event("w", "Weekly", "20261019T090000", "20261019T100000").replace(
+            "DTSTART:20261019T090000", "DTSTART;TZID=America/New_York:20261019T090000\r\nRRULE:FREQ=WEEKLY").replace(
+            "DTEND:20261019T100000", "DTEND;TZID=America/New_York:20261019T100000")
+        (found,) = calendar_module.ics_occurrences(weekly, datetime.datetime(2026, 11, 9, tzinfo=NEW_YORK),
+                                                   datetime.datetime(2026, 11, 10, tzinfo=NEW_YORK), NEW_YORK)
+        self.assertEqual(found["start"].astimezone(NEW_YORK).hour, 9)
+        self.assertEqual(found["start"].astimezone(UTC).hour, 14)  # 13:00 UTC before the change
+
+    def test_rules_it_follows(self):
+        self.assertIsNone(calendar_module.parse_rrule("FREQ=WEEKLY;BYSETPOS=1"))
+        self.assertIsNone(calendar_module.parse_rrule("FREQ=WEEKLY;BYDAY=2TU"))
+        rule = calendar_module.parse_rrule("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH")
+        starts = list(calendar_module.rrule_starts(datetime.datetime(2020, 11, 26, 12), rule,
+                                                   datetime.datetime(2027, 1, 1)))
+        self.assertEqual(starts[-1], datetime.datetime(2026, 11, 26, 12))  # thanksgiving
+        rule = calendar_module.parse_rrule("FREQ=MONTHLY;BYMONTHDAY=-1;INTERVAL=2")
+        self.assertEqual(list(calendar_module.rrule_starts(datetime.date(2026, 1, 31), rule,
+                                                           datetime.date(2026, 7, 1))),
+                         [datetime.date(2026, 1, 31), datetime.date(2026, 3, 31), datetime.date(2026, 5, 31)])
+        # the 31st only in months that have one
+        rule = calendar_module.parse_rrule("FREQ=MONTHLY")
+        self.assertEqual(len(list(calendar_module.rrule_starts(datetime.date(2026, 1, 31), rule,
+                                                               datetime.date(2026, 12, 31)))), 7)
+
+
+class CalendarReadICloudTests(unittest.TestCase):
+    """the connected iCloud calendar's own events show in the Calendar tab and the AI's prompt"""
+    setUp = CalendarICloudTests.setUp
+    tearDown = CalendarICloudTests.tearDown
+    _connect = CalendarICloudTests._connect
+    _ok = CalendarICloudTests._ok
+    HOME = FakeICloud.SHARD + ":443/1234/calendars/home/"
+    WORK = FakeICloud.SHARD + ":443/1234/calendars/work/"
+
+    def _upcoming(self, **query):
+        return run(self.calendar._route_upcoming(query=query))
+
+    def _phone(self):
+        """events the user made on their phone, in two of their calendars"""
+        self.icloud.events[self.HOME + "dentist.ics"] = phone_event(
+            "dentist", "Dentist", "20261204T150000Z", "20261204T160000Z")
+        self.icloud.events[self.WORK + "standup.ics"] = ICS_FEED
+        self.icloud.events[self.WORK + "conference.ics"] = phone_event(
+            "conference", "Conference", "20261201", "20261205", all_day=True)
+
+    def test_the_tab_lists_every_calendars_events_read_only(self):
+        self._connect()
+        self._phone()
+        data = self._upcoming()
+        self.assertEqual(data["errors"], [])
+        events = {e["title"]: e for e in data["events"]}
+        dentist = events["Dentist"]
+        self.assertEqual({k: dentist[k] for k in ("date", "end", "all_day", "provider", "calendar", "editable",
+                                                  "notify", "day")},
+                         {"date": "2026-12-04T10:00:00", "end": "2026-12-04T11:00:00", "all_day": False,
+                          "provider": "iCloud", "calendar": "Home", "editable": False, "notify": False,
+                          "day": "2026-12-04"})
+        self.assertEqual(events["Standup"]["location"], "Room 4, Floor 2")
+        self.assertEqual(events["Standup"]["calendar"], "Work")
+        # began before today and still going: listed under today
+        self.assertEqual((events["Conference"]["date"], events["Conference"]["day"]),
+                         ("2026-12-01T00:00:00", "2026-12-03"))
+        self.assertNotIn("Called off", events)
+        self.assertEqual([e["date"] for e in data["events"]], sorted(e["date"] for e in data["events"]))
+        # each occurrence of a repeating event has its own id
+        ids = [e["id"] for e in data["events"]]
+        self.assertEqual(len(ids), len(set(ids)))
+
+        reports = self.icloud.calls("REPORT")
+        self.assertEqual(sorted(url for _, url, _ in reports), sorted([self.HOME, self.WORK]))
+        body = reports[0][2].decode()
+        # today in new york to 15 days ahead, asked of iCloud in UTC
+        self.assertIn('<c:time-range start="20261203T050000Z" end="20261218T050000Z"/>', body)
+        self.assertIn("<c:expand ", body)
+
+    def test_a_reminder_made_here_is_shown_as_the_calendar_has_it(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Call mom", date="2026-12-05", time="15:00")))
+        event = self.calendar.events[0]
+        (listed,) = self._upcoming()["events"]
+        self.assertEqual((listed["id"], listed["editable"], listed["date"], listed["calendar"]),
+                         (event["id"], True, "2026-12-05T15:00:00", "Home"))
+
+        # moved and renamed on the phone: shown that way, still the same event here
+        url = event["remote"]["url"]
+        self.icloud.events[url] = self.icloud.events[url].replace("20261205T200000Z", "20261206T170000Z").replace(
+            "20261205T203000Z", "20261206T173000Z").replace("SUMMARY:Call mom", "SUMMARY:Call mom and dad")
+        self.assertEqual(len(self._upcoming()["events"]), 1)  # the copy read a moment ago
+        (listed,) = self._upcoming(fresh="1")["events"]
+        self.assertEqual((listed["id"], listed["title"], listed["date"]),
+                         (event["id"], "Call mom and dad", "2026-12-06T12:00:00"))
+
+        # deleted on the phone: gone from the tab
+        del self.icloud.events[url]
+        self.assertEqual(self._upcoming(fresh="1")["events"], [])
+
+        # while iCloud can't be read, the copy kept here is shown, and why the rest may be missing
+        self.icloud.unreadable.add(self.HOME)
+        data = self._upcoming(fresh="1")
+        self.assertEqual([e["id"] for e in data["events"]], [event["id"]])
+        self.assertEqual(data["errors"], ["Couldn't read your iCloud calendar \"Home\": iCloud didn't send the "
+                                          "events (it answered 500)."])
+
+    def test_the_copy_is_kept_until_something_changes(self):
+        self._connect()
+        self._phone()
+        self._upcoming()
+        self._upcoming()
+        self.assertEqual(len(self.icloud.calls("REPORT")), 2)  # one read of each calendar
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        self.assertIn("Renew passport", [e["title"] for e in self._upcoming()["events"]])
+        self.assertEqual(len(self.icloud.calls("REPORT")), 4)
+        run(self.calendar._panel_disconnect())
+        data = self._upcoming()
+        self.assertNotIn("Dentist", [e["title"] for e in data["events"]])
+        # the reminder made here is still listed, as before connecting
+        self.assertEqual([e["title"] for e in data["events"]], ["Renew passport"])
+
+    def test_a_wrong_password_is_said_once(self):
+        self._connect()
+        self.icloud.reject = True
+        data = self._upcoming()
+        self.assertEqual(data["events"], [])
+        self.assertEqual(data["errors"], ["Couldn't read your iCloud calendar \"Home, Work\": iCloud didn't accept "
+                                          "that Apple ID and app-specific password."])
+
+    def test_the_ai_sees_the_calendars_events(self):
+        self._connect()
+        self._phone()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        prompt = run(self.calendar.on_system_prompt())
+        self.assertIn("on 2026-12-04T10:00:00 to 11:00: Dentist [in their iCloud calendar \"Home\"]", prompt)
+        self.assertIn("on 2026-12-01 to 2026-12-04 (all day): Conference [in their iCloud calendar \"Work\"]",
+                      prompt)
+        self.assertIn(f"{self.calendar.events[0]['id']}: on 2026-12-05 (all day): Renew passport", prompt)
+        self.assertIn("the ones without an id were made in their own calendar", prompt)
+
+        content = self._ok(run(self.calendar.read_calendar_range("2026-12-14", "2026-12-14")))
+        self.assertIn("on 2026-12-14T09:30:00 to 09:45: Standup at Room 4, Floor 2", content)
+        self.assertNotIn("Dentist", content)
+        self.assertIn("can't be changed", content)
+
+        self.calendar._settings["insert_system_prompt"] = False
+        self.assertNotIn("Dentist", run(self.calendar.on_system_prompt()))
+
+    def test_the_prompt_says_when_the_calendar_couldnt_be_read(self):
+        self._connect()
+        self.icloud.unreadable.update({self.HOME, self.WORK})
+        prompt = run(self.calendar.on_system_prompt())
+        self.assertIn("couldn't be read just now", prompt)
+
+
+class CalendarReadOutlookTests(unittest.TestCase):
+    """the connected Outlook calendar's events, read through the mail module's Graph calls"""
+    setUp = CalendarOutlookTests.setUp
+    tearDown = CalendarOutlookTests.tearDown
+    _connect = CalendarOutlookTests._connect
+    _ok = CalendarOutlookTests._ok
+
+    def test_the_tab_lists_the_accounts_calendars(self):
+        self._connect()
+        self.mail.events["AAMk/team="] = {
+            "calendar": "cal-work", "subject": "Team sync",
+            "start": {"dateTime": "2026-12-04T15:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-04T15:30:00.0000000", "timeZone": "UTC"},
+            "location": {"displayName": "Teams"}}
+        self.mail.events["AAMk/off="] = {
+            "calendar": "AAMk/cal=", "subject": "Day off", "isAllDay": True,
+            "start": {"dateTime": "2026-12-07T00:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-08T00:00:00.0000000", "timeZone": "UTC"}}
+        self.mail.events["AAMk/gone="] = {
+            "calendar": "cal-work", "subject": "Cancelled", "isCancelled": True,
+            "start": {"dateTime": "2026-12-04T15:00:00", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-04T16:00:00", "timeZone": "UTC"}}
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+
+        data = run(self.calendar._route_upcoming(query={}))
+        self.assertEqual(data["errors"], [])
+        events = {e["title"]: e for e in data["events"]}
+        self.assertEqual(sorted(events), ["Day off", "Renew passport", "Team sync"])
+        self.assertEqual({k: events["Team sync"][k] for k in ("date", "end", "location", "calendar", "editable")},
+                         {"date": "2026-12-04T10:00:00", "end": "2026-12-04T10:30:00", "location": "Teams",
+                          "calendar": "Work", "editable": False})
+        self.assertEqual((events["Day off"]["date"], events["Day off"]["all_day"]), ("2026-12-07T00:00:00", True))
+        # made here: a 9:00 event in Outlook, still an all-day reminder here
+        passport = events["Renew passport"]
+        self.assertEqual((passport["id"], passport["all_day"], passport["date"], passport["editable"]),
+                         (self.calendar.events[0]["id"], True, "2026-12-05T00:00:00", True))
+
+        (view, params) = self.mail.views[0]
+        self.assertEqual(sorted(c for c, _ in self.mail.views), ["AAMk/cal=", "cal-work"])
+        self.assertEqual((params["startDateTime"], params["endDateTime"]),
+                         ("2026-12-03T05:00:00Z", "2026-12-18T05:00:00Z"))
+        self.assertIn(("alice@contoso.com", "GET", "/me/calendars/AAMk%2Fcal%3D/calendarView", None),
+                      self.mail.calls)
+
+        # deleted in Outlook: gone from the tab
+        passport_id = self.calendar.events[0]["remote"]["id"]
+        del self.mail.events[passport_id]
+        self.assertNotIn("Renew passport",
+                         [e["title"] for e in run(self.calendar._route_upcoming(query={"fresh": "1"}))["events"]])
+
+    def test_a_calendar_that_cant_be_read_or_a_removed_account_is_said(self):
+        self._connect()
+        self._ok(run(self.calendar.add_reminder("Renew passport", date="2026-12-05")))
+        self.mail.unreadable.add("cal-work")
+        data = run(self.calendar._route_upcoming(query={"fresh": "1"}))
+        self.assertEqual(data["errors"], ["Couldn't read your Outlook calendar \"Work\": Outlook is having trouble."])
+        self.assertEqual([e["title"] for e in data["events"]], ["Renew passport"])
+
+        self.mail.accounts.clear()
+        data = run(self.calendar._route_upcoming(query={"fresh": "1"}))
+        self.assertIn("removed from Settings > Email", data["errors"][0])
+        # the copy kept here is still shown
+        self.assertEqual([e["title"] for e in data["events"]], ["Renew passport"])
 
 
 if __name__ == "__main__":
