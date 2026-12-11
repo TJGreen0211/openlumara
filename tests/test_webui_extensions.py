@@ -392,6 +392,24 @@ class ExtensionAssetVersioningTest(unittest.IsolatedAsyncioTestCase):
         for url in expected:
             self.assertIn(url, response.text)
 
+    def test_artifacts_menu_entry_follows_the_coder_module(self):
+        # fork: the kebab menu's artifacts entry; the panel's routes need the coder
+        from channels.webui.routes.pages import _coder_enabled
+
+        self.assertFalse(_coder_enabled(self.channel))
+        self.channel.manager.modules["coder"] = _SidebarFixtureModule("coder")
+        self.assertFalse(_coder_enabled(self.channel))   # loaded but disabled (until a restart)
+        original_enabled = _global_config["modules"]["enabled"]
+        self.addCleanup(lambda: _global_config["modules"].__setitem__("enabled", original_enabled))
+        _global_config["modules"]["enabled"] = original_enabled + ["coder"]
+        self.assertTrue(_coder_enabled(self.channel))
+
+        header = self.channel.templates.env.get_template("chat/header.html")
+        shown = header.render(config=_FakeConfig({}), artifacts_enabled=True)
+        self.assertIn('id="kebab-artifacts"', shown)
+        self.assertIn("$store.artifact.openPanel()", shown)
+        self.assertNotIn('id="kebab-artifacts"', header.render(config=_FakeConfig({}), artifacts_enabled=False))
+
     def test_sw_asset_list_includes_versioned_extension_assets(self):
         sw_assets = self.channel._compute_sw_assets()
         expected = [self._versioned(url) for url in self._expected_urls()]

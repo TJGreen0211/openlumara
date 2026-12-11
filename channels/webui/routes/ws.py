@@ -227,7 +227,8 @@ def register(app, channel):
 
                             ws_mgr.deferred_switches.pop((ws_username, chat_id), None)
                             await ws_mgr.cancel_chat_runs(ws_username, chat_id)
-                            await uctx.chat.delete(chat_id)
+                            if await uctx.chat.delete(chat_id) is not False:
+                                await utils.delete_chat_files(channel, chat_id)
                             current_index = uctx.chat._current
                             current_id = (uctx.chat.data[current_index].get("id")
                                           if current_index is not None else None)
@@ -264,10 +265,21 @@ def register(app, channel):
                             # media attachments get saved there. the note rides along in
                             # metadata so it reaches the AI without showing in the bubble
                             message = text
+                            coder = utils.enabled_coder(channel)
                             attachment_note = await utils.save_attachments_to_site(
-                                channel.manager.modules.get("coder"), data.get("site"), files_list)
-                            if attachment_note:
-                                message = {"content": text or "", "_metadata": {"attachment_note": attachment_note}}
+                                coder, data.get("site"), files_list)
+                            # fork: every attachment is also kept in the chat's files, for the AI's
+                            # file tools and the artifacts panel's Files tab. only for one of this
+                            # user's chats: nothing ever deletes files saved under another id
+                            chat_known = bool(target_chat_id) and uctx.chat._find_index(target_chat_id) is not None
+                            files_note, files_location = (await utils.save_attachments_to_chat(
+                                coder, target_chat_id, files_list) if chat_known else (None, None))
+                            notes = "\n".join(n for n in (files_note, attachment_note) if n)
+                            if notes:
+                                metadata = {"attachment_note": notes}
+                                if files_location:
+                                    metadata["chat_files"] = files_location
+                                message = {"content": text or "", "_metadata": metadata}
 
                             # no view switch and no cancel: meeting transcripts and
                             # background chats target their chat by id directly
@@ -323,6 +335,15 @@ def register(app, channel):
                                         continue
                                     content.append(block)
                                     filenames.append(filename)
+
+                                # fork: files added in an edit join the chat's files too
+                                files_note, files_location = await utils.save_attachments_to_chat(
+                                    utils.enabled_coder(channel), data_chat_id, files_list)
+                                if files_note:
+                                    meta = message.setdefault("_metadata", {})
+                                    meta["attachment_note"] = "\n".join(
+                                        n for n in (meta.get("attachment_note"), files_note) if n)
+                                    meta["chat_files"] = files_location
 
                             message["content"] = content
 

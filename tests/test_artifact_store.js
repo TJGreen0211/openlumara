@@ -7,9 +7,10 @@ const source = fs.readFileSync(
     'utf8'
 );
 
-function makeStore() {
+function makeStore({ chatFiles = {} } = {}) {
     const values = new Map();
     let selectedChat = 'chat-1';
+    const fetched = [];
     const context = {
         Alpine: { store: () => ({ get selectedChat() { return selectedChat; } }) },
         localStorage: {
@@ -18,13 +19,22 @@ function makeStore() {
         },
         URLSearchParams,
         document: { getElementById: () => null },
-        // /api/artifact-token
-        simpleApiFetch: async url => ({ token: `T(${new URLSearchParams(url.split('?')[1]).get('folder')})` })
+        simpleApiFetch: async url => {
+            fetched.push(url);
+            const params = new URLSearchParams(url.split('?')[1]);
+            // /api/chat-files
+            if (url.startsWith('/api/chat-files?')) {
+                const chatId = params.get('chat_id');
+                return { sandbox: 'coder', folder: `chat-files/${chatId}`, files: chatFiles[chatId] || [] };
+            }
+            // /api/artifact-token
+            return { token: `T(${params.get('folder')})` };
+        }
     };
     vm.runInNewContext(`${source}\nthis.artifactStore = ARTIFACT_STORE;`, context);
     const store = context.artifactStore;
     store.init();
-    return { store, values, selectChat: id => { selectedChat = id; } };
+    return { store, values, fetched, selectChat: id => { selectedChat = id; } };
 }
 
 const call = (name, sandbox, path, id) => ({
@@ -172,6 +182,174 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
     store.cancelRun('run-x');
     assert.equal(store.pendingByRun['run-x'], undefined);
     assert.equal(store._seenByRun.get('run-x'), undefined);
+}
+
+// a chat with attachments (no site) offers the panel with only the files tab
+{
+    const { store } = makeStore();
+    assert.equal(store.available, false);
+    store.restoreFromHistory('chat-1', [
+        { role: 'user', messages: [{ role: 'user', content: [], _metadata: { chat_files: { sandbox: 'coder', folder: 'chat-files/chat-1' } } }] }
+    ]);
+    assert.equal(store.current, null);
+    assert.equal(store.hasFiles, true);
+    assert.equal(store.available, true);
+    assert.equal(store.activeTab, 'files');
+    assert.equal(store.siteLabel(store.current), 'Chat files');
+    store.toggle();
+    assert.equal(store.open, true);
+
+    // a later full reload never forgets the files (they may sit in an older page)
+    store.restoreFromHistory('chat-1', history(call('coder_file_read', 'coder', 'notes.txt')));
+    assert.equal(store.hasFiles, true);
+}
+
+// with a site, the chosen tab is used; files are flagged by tool calls on the chat's folder
+{
+    const { store } = makeStore();
+    store.restoreFromHistory('chat-1', history(call('coder_file_create', 'coder', 'site/index.html')));
+    assert.equal(store.hasFiles, false);
+    store.tab = 'media';
+    assert.equal(store.activeTab, 'media');
+
+    const pdfCall = {
+        id: 'p',
+        function: { name: 'pdf_assemble', arguments: JSON.stringify({ sandbox: 'coder', output_path: 'out.pdf', parts: [{ path: 'coder/chat-files/chat-1/a.pdf' }] }) }
+    };
+    assert.equal(store._touchesChatFiles(pdfCall, 'chat-1'), 'write');
+    assert.equal(store._touchesChatFiles(pdfCall, 'chat-2'), null);
+    assert.equal(store._touchesChatFiles(call('coder_file_read', 'coder', 'chat-files/chat-1/a.pdf'), 'chat-1'), 'read');
+    assert.equal(store._touchesChatFiles({ function: { name: 'coder_file_create', arguments: '{"sandbox":"coder","path":"chat-files/chat-1/a' } }, 'chat-1'), null);
+
+    store.restoreFromHistory('chat-1', history(call('coder_file_create', 'coder', 'site/index.html'),
+        call('coder_file_read', 'coder', 'chat-files/chat-1/brief.pdf')));
+    assert.equal(store.hasFiles, true);
+    assert.equal(store.current.folder, 'site');
+}
+
+// a run that writes into the chat's files opens the files tab when it ends; reads don't
+{
+    const { store, fetched } = makeStore({ chatFiles: { 'chat-1': [{ name: 'brief-edited.pdf', kind: 'pdf', size: 10 }] } });
+    store.recordToolCall(call('coder_file_read', 'coder', 'chat-files/chat-1/brief.pdf', 'r'), 'r', 'run-1', 'chat-1');
+    store.finalize('run-1');
+    assert.equal(store.open, false);
+    assert.equal(store.hasFiles, true);
+
+    const made = {
+        id: 'w',
+        function: { name: 'pdf_create', arguments: JSON.stringify({ sandbox: 'coder', path: 'chat-files/chat-1/brief-edited.pdf', content: 'x' }) }
+    };
+    store.recordToolCall(made, 'w', 'run-2', 'chat-1');
+    assert.equal(store.open, false);
+    store.finalize('run-2');
+    assert.equal(store.open, true);
+    assert.equal(store.activeTab, 'files');
+    // the list is only fetched once the tab reads it
+    assert.equal(fetched.filter(u => u.startsWith('/api/chat-files')).length, 0);
+    assert.equal(store.chatFiles, null);
+    await settle();
+    assert.deepEqual(plain(store.chatFiles.files.map(f => f.name)), ['brief-edited.pdf']);
+    assert.equal(store.chatFiles.folder, 'chat-files/chat-1');
+
+    // a background refresh only touches lists already loaded
+    await store.refreshFiles('chat-2', { load: false });
+    assert.equal(fetched.filter(u => u.includes('chat_id=chat-2')).length, 0);
+    await store.refreshFiles('chat-1', { load: false });
+    assert.equal(fetched.filter(u => u.includes('chat_id=chat-1')).length, 2);
+}
+
+// deletes refresh a loaded list without opening the panel; so does a stopped run
+{
+    const { store, fetched } = makeStore({ chatFiles: { 'chat-1': [] } });
+    const del = call('coder_file_delete', 'coder', 'chat-files/chat-1/old.pdf', 'd');
+    assert.equal(store._touchesChatFiles(del, 'chat-1'), 'remove');
+    assert.equal(store._touchesChatFiles(call('coder_folder_delete', 'coder', 'chat-files/chat-1/out'), 'chat-1'), 'remove');
+    const placeholder = { function: { name: 'coder_media_placeholder', arguments: JSON.stringify({ sandbox: 'coder', site_folder: 'chat-files/chat-1', name: 'hero' }) } };
+    assert.equal(store._touchesChatFiles(placeholder, 'chat-1'), 'write');
+
+    await store.refreshFiles('chat-1');
+    const count = () => fetched.filter(u => u.includes('chat_id=chat-1')).length;
+    assert.equal(count(), 1);
+
+    store.recordToolCall(del, 'd', 'run-4', 'chat-1');
+    store.finalize('run-4');
+    assert.equal(store.open, false);
+    await settle();
+    assert.equal(count(), 2);
+
+    store.recordToolCall(call('coder_file_delete', 'coder', 'chat-files/chat-1/b.pdf', 'd2'), 'd2', 'run-5', 'chat-1');
+    store.cancelRun('run-5');
+    await settle();
+    assert.equal(count(), 3);
+}
+
+// a site run wins over files: the panel opens on the preview
+{
+    const { store } = makeStore();
+    store.recordToolCall(call('coder_file_create', 'coder', 'chat-files/chat-1/page.html', 's'), 's', 'run-3', 'chat-1');
+    store.finalize('run-3');
+    assert.equal(store.open, true);
+    assert.equal(store.activeTab, 'preview');
+    assert.equal(store.hasFiles, true);
+}
+
+// the files tab: urls, what it shows itself, and the shown file following the chat
+{
+    const { store, selectChat } = makeStore({ chatFiles: { 'chat-1': [{ name: 'a b.pdf', kind: 'pdf' }, { name: 'logo.svg', kind: 'image' }] } });
+    const pdf = { name: 'a b.pdf', kind: 'pdf' };
+    assert.equal(store.chatFileUrl(pdf), '/api/chat-files/file?chat_id=chat-1&name=a+b.pdf');
+    assert.equal(store.chatFileUrl(pdf, { download: true }), '/api/chat-files/file?chat_id=chat-1&name=a+b.pdf&download=1');
+    assert.equal(store.canPreview(pdf), true);
+    assert.equal(store.canPreview({ name: 'logo.svg', kind: 'image' }), false);
+    assert.equal(store.canPreview({ name: 'x.zip', kind: 'file' }), false);
+    assert.equal(store.fileExtension({ name: 'out/report.docx' }), 'DOCX');
+    assert.equal(store.fileExtension({ name: 'v1.2/README' }), 'FILE');
+    assert.equal(store.formatSize(2048), '2.0 KB');
+
+    await store.refreshFiles('chat-1');
+    store.openChatFile(pdf);
+    assert.equal(store.previewedFile.name, 'a b.pdf');
+    selectChat('chat-2');
+    assert.equal(store.previewedFile, null);
+    selectChat('chat-1');
+    store.closeFilePreview();
+    assert.equal(store.previewedFile, null);
+}
+
+// the kebab menu opens the panel for any chat, even one with nothing in it yet
+{
+    const { store, selectChat, fetched } = makeStore();
+    assert.equal(store.available, false);
+    store.toggle();                       // the header button has nothing to open
+    assert.equal(store.visible, false);
+
+    store.openPanel();
+    assert.equal(store.visible, true);
+    assert.equal(store.activeTab, 'files');
+    // the tab reading its list while the first load runs doesn't queue a second one
+    assert.equal(store.chatFiles, null);
+    await settle();
+    await settle();
+    assert.equal(fetched.filter(u => u.includes('chat_id=chat-1')).length, 1);
+
+    // it belongs to that chat: another empty chat doesn't show it
+    selectChat('chat-2');
+    assert.equal(store.visible, false);
+    selectChat('chat-1');
+    assert.equal(store.visible, true);
+
+    // the header button and the menu entry both close it
+    store.toggle();
+    assert.equal(store.visible, false);
+    assert.equal(store.shownFor, null);
+    store.openPanel();
+    store.openPanel();
+    assert.equal(store.visible, false);
+
+    // no chat, nothing to open
+    selectChat(null);
+    store.openPanel();
+    assert.equal(store.open, false);
 }
 
 console.log('artifact store: ok');

@@ -235,9 +235,14 @@ header {
             flex: 1;
         }
 
-        &:hover {
+        &:hover:not(:disabled) {
             background: var(--bg-tertiary);
             color: var(--text-primary);
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: default;
         }
     }
 }

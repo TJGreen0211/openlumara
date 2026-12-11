@@ -29,16 +29,25 @@
 
     <!-- tabs + actions wrap onto their own row as one group when the panel is narrow -->
     <div class="preview-controls">
-    <div class="preview-tabs" role="tablist">
-        <button role="tab" :aria-selected="$store.artifact.tab === 'preview'"
-            :class="{'active': $store.artifact.tab === 'preview'}"
+    <!-- Preview and Site files belong to a site; without one, Chat files is all there is (the title says so).
+         the names say whose files each tab holds: the site's, or the chat's -->
+    <div class="preview-tabs" role="tablist" x-show="$store.artifact.current">
+        <button role="tab"
+            :aria-selected="$store.artifact.activeTab === 'preview'"
+            :class="{'active': $store.artifact.activeTab === 'preview'}"
             @click="$store.artifact.setTab('preview')">Preview</button>
-        <button role="tab" :aria-selected="$store.artifact.tab === 'media'"
-            :class="{'active': $store.artifact.tab === 'media'}"
-            @click="$store.artifact.setTab('media')">Media</button>
+        <button role="tab"
+            :aria-selected="$store.artifact.activeTab === 'media'"
+            :class="{'active': $store.artifact.activeTab === 'media'}"
+            title="Files this site's pages use: images, videos, fonts, downloads"
+            @click="$store.artifact.setTab('media')">Site files</button>
+        <button role="tab" :aria-selected="$store.artifact.activeTab === 'files'"
+            :class="{'active': $store.artifact.activeTab === 'files'}"
+            title="Files you attached in this chat and files the AI made for it, like an edited PDF"
+            @click="$store.artifact.setTab('files')">Chat files</button>
     </div>
 
-    <template x-if="$store.artifact.tab === 'preview'">
+    <template x-if="$store.artifact.activeTab === 'preview'">
         <span class="preview-actions">
             <button title="Refresh" @click="$store.artifact.refresh()">
                 {% include 'svg/reload.svg' %}
@@ -51,20 +60,20 @@
             </button>
         </span>
     </template>
-    <button title="Close preview" @click="$store.artifact.close()">
+    <button title="Close artifacts" aria-label="Close artifacts" @click="$store.artifact.close()">
         {% include 'svg/cross.svg' %}
     </button>
     </div>
 </div>
 
 <iframe id="preview-iframe"
-        x-show="$store.artifact.tab === 'preview'"
+        x-show="$store.artifact.activeTab === 'preview'"
         :src="$store.artifact.entryUrl"
         :class="{'no-src': !$store.artifact.entryUrl}"
         title="Site preview"></iframe>
 
 <!-- media manager: the site's media/ folder -->
-<div class="preview-media" x-show="$store.artifact.tab === 'media'" x-cloak
+<div class="preview-media" x-show="$store.artifact.activeTab === 'media'" x-cloak
     x-data="{ dragging: false }"
     :class="{'dragging': dragging}"
     @dragover.prevent="dragging = true"
@@ -75,7 +84,7 @@
         <button class="btn" :disabled="$store.artifact.mediaBusy" @click="$refs.mediaInput.click()">
             {% include 'svg/add.svg' %} Upload
         </button>
-        <input type="file" x-ref="mediaInput" hidden multiple accept="image/*,video/mp4,video/webm"
+        <input type="file" x-ref="mediaInput" hidden multiple
             @change="$store.artifact.uploadMedia($event.target.files); $event.target.value = ''">
 
         <form class="media-import" @submit.prevent="$store.artifact.importFromUrl()">
@@ -86,20 +95,26 @@
     </div>
 
     <p class="media-hint">
-        Files live in <code x-text="($store.artifact.current?.folder ? $store.artifact.current.folder + '/' : '') + 'media/'"></code>.
-        Drop images here, then tell the AI where to use them. Placeholders can be replaced with a real photo directly.
+        Files this site's pages use, kept in
+        <code x-text="($store.artifact.current?.folder ? $store.artifact.current.folder + '/' : '') + 'media/'"></code>.
+        Drop images, videos, fonts or downloads here, then tell the AI where to use them. Placeholders can be replaced with a real photo directly.
+        For a document the AI should read or edit, use Chat files.
     </p>
 
     <p class="media-error" x-show="$store.artifact.mediaError" x-text="$store.artifact.mediaError"></p>
 
     <div class="media-grid">
         <template x-for="item in $store.artifact.media" :key="item.name">
-            <figure class="media-item" :class="{'placeholder': item.placeholder}">
-                <template x-if="!item.video">
+            <figure class="media-item" :class="{'placeholder': item.placeholder}"
+                x-data="{ get kind() { return item.kind || (item.video ? 'video' : 'image') } }">
+                <template x-if="kind === 'image'">
                     <img :src="$store.artifact.mediaUrl(item)" :alt="item.name" loading="lazy">
                 </template>
-                <template x-if="item.video">
+                <template x-if="kind === 'video'">
                     <video :src="$store.artifact.mediaUrl(item)" muted preload="metadata"></video>
+                </template>
+                <template x-if="kind !== 'image' && kind !== 'video'">
+                    <div class="file-tile" x-text="$store.artifact.fileExtension(item)"></div>
                 </template>
 
                 <figcaption :title="item.path">
@@ -128,6 +143,123 @@
 
     <p class="media-empty"
         x-show="!$store.artifact.mediaLoading && !$store.artifact.media.length && !$store.artifact.mediaError">
-        No media yet. Upload images, import one from a URL, or attach them in chat.
+        No site files yet. Upload files, import an image from a URL, or attach images in chat while the site is open.
     </p>
 </div>
+
+<!--
+    the chat's files: every attachment sent in this chat, plus what the AI saves
+    next to them (the coder's chat-files/<chat id> folder). x-if, not x-show, so
+    the list is only fetched while this tab is open
+-->
+<template x-if="$store.artifact.open && $store.artifact.activeTab === 'files'">
+    <div class="preview-media preview-files"
+        x-data="{ dragging: false }"
+        :class="{'dragging': dragging}"
+        @dragover.prevent="dragging = true"
+        @dragleave.self="dragging = false"
+        @drop.prevent="dragging = false; $store.artifact.uploadChatFiles($event.dataTransfer.files)">
+
+        <!-- one file, shown inside the panel -->
+        <template x-if="$store.artifact.previewedFile">
+            <div class="file-viewer">
+                <div class="file-viewer-bar">
+                    <button class="btn" @click="$store.artifact.closeFilePreview()">All files</button>
+                    <span class="name" x-text="$store.artifact.previewedFile.name"
+                        :title="$store.artifact.previewedFile.path"></span>
+                    <button title="Open in a new tab"
+                        @click="$store.artifact.openChatFileInNewTab($store.artifact.previewedFile)">
+                        {% include 'svg/external.svg' %}
+                    </button>
+                    <button title="Download"
+                        @click="$store.artifact.downloadChatFile($store.artifact.previewedFile)">
+                        {% include 'svg/download.svg' %}
+                    </button>
+                </div>
+                <template x-if="$store.artifact.previewedFile.kind === 'image'">
+                    <img class="file-viewer-body" :src="$store.artifact.chatFileUrl($store.artifact.previewedFile)"
+                        :alt="$store.artifact.previewedFile.name">
+                </template>
+                <template x-if="$store.artifact.previewedFile.kind === 'video'">
+                    <video class="file-viewer-body" controls
+                        :src="$store.artifact.chatFileUrl($store.artifact.previewedFile)"></video>
+                </template>
+                <template x-if="$store.artifact.previewedFile.kind === 'audio'">
+                    <audio controls :src="$store.artifact.chatFileUrl($store.artifact.previewedFile)"></audio>
+                </template>
+                <template x-if="['pdf', 'text'].includes($store.artifact.previewedFile.kind)">
+                    <iframe class="file-viewer-body" :title="$store.artifact.previewedFile.name"
+                        :src="$store.artifact.chatFileUrl($store.artifact.previewedFile)"></iframe>
+                </template>
+            </div>
+        </template>
+
+        <template x-if="!$store.artifact.previewedFile">
+            <div class="files-browser">
+                <div class="media-actions">
+                    <button class="btn" :disabled="$store.artifact.filesBusy" @click="$refs.filesInput.click()">
+                        {% include 'svg/add.svg' %} Upload
+                    </button>
+                    <input type="file" x-ref="filesInput" hidden multiple
+                        @change="$store.artifact.uploadChatFiles($event.target.files); $event.target.value = ''">
+                </div>
+
+                <p class="media-hint">
+                    Files you attach in this chat, and files the AI makes for it (like an edited PDF). The AI can read and edit them
+                    <template x-if="$store.artifact.chatFiles?.folder">
+                        <span>(in <code x-text="$store.artifact.chatFiles.folder + '/'"></code>)</span>
+                    </template>.
+                    Drop files here to add them.
+                    <template x-if="$store.artifact.current">
+                        <span>They aren't part of the site: files its pages use go in Site files.</span>
+                    </template>
+                </p>
+
+                <p class="media-error" x-show="$store.artifact.chatFiles?.error || $store.artifact.chatFiles?.actionError"
+                    x-text="$store.artifact.chatFiles?.error || $store.artifact.chatFiles?.actionError"></p>
+
+                <ul class="files-list" x-show="$store.artifact.chatFiles?.files?.length">
+                    <template x-for="item in ($store.artifact.chatFiles?.files || [])" :key="item.name">
+                        <li class="file-row">
+                            <button class="file-open" @click="$store.artifact.openChatFile(item)"
+                                :title="$store.artifact.canPreview(item) ? 'Open ' + item.name : 'Download ' + item.name">
+                                <template x-if="item.kind === 'image' && $store.artifact.canPreview(item)">
+                                    <img class="file-thumb" :src="$store.artifact.chatFileUrl(item)" alt="" loading="lazy">
+                                </template>
+                                <template x-if="!(item.kind === 'image' && $store.artifact.canPreview(item))">
+                                    <span class="file-thumb file-tile" :class="'kind-' + item.kind"
+                                        x-text="$store.artifact.fileExtension(item)"></span>
+                                </template>
+                                <span class="file-meta">
+                                    <span class="name" x-text="item.name"></span>
+                                    <span class="size" x-text="$store.artifact.formatSize(item.size)"></span>
+                                </span>
+                            </button>
+                            <span class="file-actions">
+                                <button title="Mention in chat" @click="$store.artifact.insertIntoChat(item)">
+                                    {% include 'svg/chat.svg' %}
+                                </button>
+                                <button title="Download" @click="$store.artifact.downloadChatFile(item)">
+                                    {% include 'svg/download.svg' %}
+                                </button>
+                                <button title="Delete" :disabled="$store.artifact.filesBusy"
+                                    @click="$store.artifact.deleteChatFile(item)">
+                                    {% include 'svg/trash.svg' %}
+                                </button>
+                            </span>
+                        </li>
+                    </template>
+                </ul>
+                <p class="media-empty"
+                    x-show="($store.artifact.chatFiles?.total || 0) > ($store.artifact.chatFiles?.files?.length || 0)"
+                    x-text="`Showing the newest ${$store.artifact.chatFiles?.files?.length} of ${$store.artifact.chatFiles?.total} files. The AI can still reach the older ones.`"></p>
+
+                <p class="media-empty" x-show="!$store.artifact.chatFiles">Loading files…</p>
+                <p class="media-empty"
+                    x-show="$store.artifact.chatFiles && !$store.artifact.chatFiles.files?.length && !$store.artifact.chatFiles.error">
+                    No files yet. Attach files in chat or upload them here, and the AI can read and edit them.
+                </p>
+            </div>
+        </template>
+    </div>
+</template>

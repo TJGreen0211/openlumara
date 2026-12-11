@@ -27,13 +27,14 @@
         -->
 
         <!--
-            live site preview toggle. contextual: only shown for the current chat
-            when it has an artifact, and intentionally never folded into the kebab menu
+            artifacts panel toggle (site preview, media, chat files). contextual: only
+            shown for the current chat when it has a site or files (or the panel is
+            open). the kebab menu below has the always-there way in
         -->
         <button class="btn" id="preview-toggle-btn"
-            title="Toggle site preview"
-            x-show="$store.artifact.current" x-cloak
-            :class="{'active': $store.artifact.open}"
+            title="Toggle artifacts" aria-label="Toggle artifacts"
+            x-show="$store.artifact.available || $store.artifact.visible" x-cloak
+            :class="{'active': $store.artifact.visible}"
             @click="$store.artifact.toggle()">
             {% include 'svg/folder.svg' %}
         </button>
@@ -96,6 +97,14 @@
                         <span class="status-dot" aria-hidden="true"></span>
                         <span x-text="$store.ui.connectionState === 'connected' ? 'Backend connected' : 'Reconnecting...'"></span>
                     </div>
+                    {# fork: the artifacts panel needs the coder module (it keeps sites and chat files) #}
+                    {% if artifacts_enabled %}
+                        <button id="kebab-artifacts" :disabled="!$store.chat.selectedChat"
+                            title="Site preview, media and this chat's files"
+                            @click="pick(() => $store.artifact.openPanel())">
+                            {% include 'svg/folder.svg' %}<span x-text="$store.artifact.visible ? 'Close artifacts' : 'Artifacts & files'"></span>
+                        </button>
+                    {% endif %}
                     <button @click="pick(() => $store.chat.export())">
                         {% include 'svg/download.svg' %}<span>Export chat</span>
                     </button>

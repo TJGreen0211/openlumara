@@ -78,6 +78,18 @@ def _get_data_path(subpath=None, user=None):
 
 
 _core_mod.get_data_path = _get_data_path
+
+# the modules switched on in config.yml (utils.enabled_coder reads it)
+_enabled_modules = ["coder"]
+
+
+def _config_get(section, key=None, default=None):
+    if (section, key) == ("modules", "enabled"):
+        return list(_enabled_modules)
+    return default
+
+
+_core_mod.config = types.SimpleNamespace(get=_config_get)
 sys.modules["core"] = _core_mod
 
 _spec = importlib.util.spec_from_file_location(
@@ -129,6 +141,7 @@ def _make_coder(tmp_dir, **extra):
         "enable_builtin_templates": False,
         "per_user_sandboxes": True,
         "max_media_size_mb": 1,
+        "global_line_limit": 1000,
         "folder_blacklist": ["venv", "__pycache__"],
         **extra,
     })
@@ -306,6 +319,24 @@ class SiteMediaTest(_TmpSandbox):
             await self.coder._save_site_media(self.sb, "bakery", "evil.png", b"<html><script>x</script></html>")
         with self.assertRaises(ValueError):
             await self.coder._save_site_media(self.sb, "bakery", "huge.png", PNG + b"\x00" * (1024 * 1024))
+        with self.assertRaises(ValueError):
+            await self.coder._save_site_media(self.sb, "bakery", "huge.pdf", b"%PDF" + b"\x00" * (1024 * 1024),
+                                              any_type=True)
+
+    async def test_any_type_keeps_a_safe_extension(self):
+        pdf = await self.coder._save_site_media(self.sb, "bakery", "Menu Card.PDF", b"%PDF-1.4", any_type=True)
+        self.assertEqual(pdf, {"name": "menu-card.pdf", "path": "media/menu-card.pdf"})
+        # images and videos still get the extension of what they really are
+        png = await self.coder._save_site_media(self.sb, "bakery", "photo.txt", PNG, any_type=True)
+        self.assertEqual(png["name"], "photo.png")
+        odd = await self.coder._save_site_media(self.sb, "bakery", "x.t@r.g$z!", b"data", any_type=True)
+        self.assertEqual(odd["name"], "x-t-r.gz")
+        bare = await self.coder._save_site_media(self.sb, "bakery", "README", b"data", any_type=True)
+        self.assertEqual(bare["name"], "readme.bin")
+
+        kinds = {i["name"]: i["kind"] for i in await self.coder._list_site_media(self.sb, "bakery")}
+        self.assertEqual(kinds, {"menu-card.pdf": "pdf", "photo.png": "image", "x-t-r.gz": "file",
+                                 "readme.bin": "file"})
 
     async def test_list_and_delete(self):
         await self.coder._save_site_media(self.sb, "bakery", "hero.jpg", JPEG)
@@ -371,9 +402,228 @@ class SaveAttachmentsTest(_TmpSandbox):
             None, {"sandbox": self.sb, "folder": "x"}, [("a.png", PNG)]))
 
 
+def _text_pdf(text):
+    """a one-page pdf showing text in helvetica, built by hand (no pdf library needed)"""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def _docx(*paragraphs, body=None):
+    import io
+    import zipfile
+    if body is None:
+        body = "".join(f'<w:p><w:r><w:t xml:space="preserve">{p}</w:t></w:r></w:p>' for p in paragraphs)
+    xml = ('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+           ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+           f"<w:body>{body}</w:body></w:document>")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    return buffer.getvalue()
+
+
+class ChatFilesTest(_TmpSandbox):
+    async def test_save_keeps_the_name_and_never_overwrites(self):
+        first = await self.coder._save_chat_file("abc123", "Q3 Report.pdf", b"%PDF-1")
+        self.assertEqual(first, {"name": "Q3 Report.pdf", "path": "chat-files/abc123/Q3 Report.pdf",
+                                 "sandbox": self.sb})
+        # the same file again reuses its copy; a different one with the same name doesn't overwrite it
+        self.assertEqual((await self.coder._save_chat_file("abc123", "Q3 Report.pdf", b"%PDF-1"))["name"],
+                         "Q3 Report.pdf")
+        self.assertEqual((await self.coder._save_chat_file("abc123", "Q3 Report.pdf", b"%PDF-2"))["name"],
+                         "Q3 Report-2.pdf")
+        self.assertEqual(_read(os.path.join(self.tmp, "chat-files", "abc123", "Q3 Report.pdf")), "%PDF-1")
+
+    async def test_names_are_made_safe(self):
+        cases = {"../../etc/passwd": "passwd", "a<b>:c.txt": "a_b_c.txt", "CON.txt": "_CON.txt",
+                 ".env": "env", "": "file", "C:\\Users\\x\\notes.md": "notes.md"}
+        for given, expected in cases.items():
+            saved = await self.coder._save_chat_file("c1", given, given.encode() or b"x")
+            self.assertEqual(saved["name"], expected, given)
+        for bad in ("../x", "a/b", "", "x" * 65, None):
+            with self.assertRaises(ValueError):
+                await self.coder._save_chat_file(bad, "a.txt", b"x")
+
+    async def test_list_read_and_delete(self):
+        await self.coder._save_chat_file("c1", "old.csv", b"a,b\n1,2")
+        os.utime(os.path.join(self.tmp, "chat-files", "c1", "old.csv"), (1, 1))
+        await self.coder._save_chat_file("c1", "photo.png", PNG)
+        os.makedirs(os.path.join(self.tmp, "chat-files", "c1", "out"))
+        with open(os.path.join(self.tmp, "chat-files", "c1", "out", "summary.md"), "w") as f:
+            f.write("# hi")
+        with open(os.path.join(self.tmp, "chat-files", "c1", ".hidden"), "w") as f:
+            f.write("x")
+
+        listing = await self.coder._list_chat_files("c1")
+        self.assertEqual((listing["sandbox"], listing["folder"]), (self.sb, "chat-files/c1"))
+        names = [f["name"] for f in listing["files"]]
+        self.assertEqual(sorted(names), ["old.csv", "out/summary.md", "photo.png"])
+        self.assertEqual(names[-1], "old.csv")   # newest first
+        kinds = {f["name"]: f["kind"] for f in listing["files"]}
+        self.assertEqual(kinds, {"old.csv": "text", "out/summary.md": "text", "photo.png": "image"})
+        self.assertEqual((await self.coder._list_chat_files("nothing-here"))["files"], [])
+
+        # the AI reads them with its normal file tools
+        read = await self.coder.file_read(self.sb, "chat-files/c1/old.csv")
+        self.assertEqual(read["content"], "a,b\n1,2")
+
+        await self.coder._delete_chat_file("c1", "out/summary.md")
+        for bad in ("../c2/x.txt", "out/../old.csv", ".hidden", "", "missing.txt"):
+            with self.assertRaises(Exception):
+                await self.coder._delete_chat_file("c1", bad)
+
+        await self.coder._delete_chat_files("c1")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "chat-files", "c1")))
+
+    async def test_users_have_their_own_chat_files(self):
+        self._as("alice")
+        await self.coder._save_chat_file("c1", "a.txt", b"alice")
+        self._as("bob")
+        self.assertEqual((await self.coder._list_chat_files("c1"))["files"], [])
+
+    async def test_file_read_extracts_pdf_and_word_text(self):
+        folder = os.path.join(self.tmp, "chat-files", "c1")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "invoice.pdf"), "wb") as f:
+            f.write(_text_pdf("Total due 42 EUR"))
+        with open(os.path.join(folder, "letter.docx"), "wb") as f:
+            f.write(_docx("Dear Sam,", "Thanks &amp; regards"))
+        with open(os.path.join(folder, "blob.bin"), "wb") as f:
+            f.write(b"\xff\xfe\x00\x81" * 10)
+
+        pdf = await self.coder.file_read(self.sb, "chat-files/c1/invoice.pdf")
+        self.assertIn("--- page 1 of 1 ---", pdf["content"])
+        self.assertIn("Total due 42 EUR", pdf["content"])
+        docx = await self.coder.file_read(self.sb, "chat-files/c1/letter.docx")
+        self.assertEqual(docx["content"], "Dear Sam,\nThanks & regards")
+        binary = await self.coder.file_read(self.sb, "chat-files/c1/blob.bin")
+        self.assertFalse(binary["success"])
+        self.assertIn("can't be read as text", binary["data"])
+
+    async def test_pdf_with_bytes_before_its_header_is_read(self):
+        folder = os.path.join(self.tmp, "chat-files", "c1")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "scan.pdf"), "wb") as f:
+            f.write(b"\x00\xffjunk\r\n" + _text_pdf("Paid in full"))
+        read = await self.coder.file_read(self.sb, "chat-files/c1/scan.pdf")
+        self.assertIn("Paid in full", read["content"])
+
+    async def test_word_text_boxes_are_read_once_and_keep_the_rest_of_the_paragraph(self):
+        box = ('<w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent>')
+        body = (
+            '<w:p><w:r><w:t>Before</w:t></w:r>'
+            '<w:r><mc:AlternateContent>'
+            f'<mc:Choice Requires="wps"><w:drawing>{box}</w:drawing></mc:Choice>'
+            f'<mc:Fallback><w:pict>{box}</w:pict></mc:Fallback>'
+            '</mc:AlternateContent></w:r>'
+            '<w:r><w:tab/><w:t>Total: $500</w:t><w:br/><w:t>next line</w:t></w:r></w:p>'
+            '<w:p/>'
+            '<w:p><w:r><w:t>Tom &amp; Jerry</w:t></w:r></w:p>'
+        )
+        folder = os.path.join(self.tmp, "chat-files", "c1")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "form.docx"), "wb") as f:
+            f.write(_docx(body=body))
+        read = await self.coder.file_read(self.sb, "chat-files/c1/form.docx")
+        self.assertEqual(read["content"], "Before\tTotal: $500\nnext line\nBoxed\n\nTom & Jerry")
+
+    async def test_system_prompt_lists_the_current_chats_files(self):
+        await self.coder._save_chat_file("c1", "brief.pdf", b"%PDF-1")
+        execution = types.SimpleNamespace(chat_id="c1", active=True)
+        _core_mod.current_execution = contextvars.ContextVar("current_execution", default=None)
+        self.addCleanup(delattr, _core_mod, "current_execution")
+
+        self.assertIsNone(await self.coder._chat_files_prompt())   # no run
+        token = _core_mod.current_execution.set(execution)
+        self.addCleanup(_core_mod.current_execution.reset, token)
+        prompt = await self.coder._chat_files_prompt()
+        self.assertIn(f"sandbox '{self.sb}', folder 'chat-files/c1/': brief.pdf", prompt)
+        self.assertIn("save the result as a new file", prompt)
+        # read-only mode doesn't tell the AI to write files
+        self.coder.config.set("read-only", True)
+        self.assertNotIn("save the result", await self.coder._chat_files_prompt())
+        self.coder.config.set("read-only", False)
+        execution.chat_id = "empty"
+        self.assertIsNone(await self.coder._chat_files_prompt())
+
+    async def test_listing_counts_files_past_its_limit(self):
+        for number in range(40):
+            await self.coder._save_chat_file("c1", f"f{number}.txt", str(number).encode())
+        listing = await self.coder._list_chat_files("c1", limit=10)
+        self.assertEqual((len(listing["files"]), listing["total"]), (10, 40))
+
+        execution = types.SimpleNamespace(chat_id="c1", active=True)
+        _core_mod.current_execution = contextvars.ContextVar("current_execution", default=None)
+        self.addCleanup(delattr, _core_mod, "current_execution")
+        token = _core_mod.current_execution.set(execution)
+        self.addCleanup(_core_mod.current_execution.reset, token)
+        original = self.coder._list_chat_files
+
+        async def limited(chat_id, limit=500):
+            return await original(chat_id, limit=35)
+        self.coder._list_chat_files = limited
+        # 30 named, and the other 10 counted from the total, not the 35 listed
+        self.assertIn("(and 10 more)", await self.coder._chat_files_prompt())
+
+    def test_enabled_coder_needs_the_module_switched_on(self):
+        channel = types.SimpleNamespace(manager=_FakeManager({"coder": self.coder}))
+        self.assertIs(webui_mod.webui_utils.enabled_coder(channel), self.coder)
+        _enabled_modules.remove("coder")
+        self.addCleanup(_enabled_modules.append, "coder")
+        # loaded, but turned off until a restart
+        self.assertIsNone(webui_mod.webui_utils.enabled_coder(channel))
+        self.assertIsNone(webui_mod.webui_utils.enabled_coder(types.SimpleNamespace()))
+
+    async def test_attachments_are_saved_to_the_chat(self):
+        note, location = await webui_mod.webui_utils.save_attachments_to_chat(
+            self.coder, "c9", [("brief.pdf", b"%PDF-1"), ("empty.txt", b""), ("logo.png", PNG)])
+        self.assertEqual(location, {"sandbox": self.sb, "folder": "chat-files/c9"})
+        self.assertIn("chat-files/c9/brief.pdf, chat-files/c9/logo.png", note)
+        self.assertNotIn("empty.txt", note)
+
+        self.coder.config.set("save_chat_files", False)
+        self.assertEqual(await webui_mod.webui_utils.save_attachments_to_chat(
+            self.coder, "c9", [("a.txt", b"x")]), (None, None))
+        self.assertEqual(await webui_mod.webui_utils.save_attachments_to_chat(
+            None, "c9", [("a.txt", b"x")]), (None, None))
+
+    async def test_deleting_a_chat_deletes_its_files(self):
+        await self.coder._save_chat_file("c1", "a.txt", b"x")
+        channel = types.SimpleNamespace(manager=_FakeManager({"coder": self.coder}))
+        await webui_mod.webui_utils.delete_chat_files(channel, "c1")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "chat-files", "c1")))
+        # no coder (or a bare test channel) is fine
+        await webui_mod.webui_utils.delete_chat_files(types.SimpleNamespace(), "c1")
+
+
 class _FakeManager:
     def __init__(self, modules):
         self.modules = modules
+
+
+class _FakeChats:
+    def __init__(self, ids):
+        self.ids = set(ids)
+
+    def _find_index(self, chat_id):
+        return 0 if chat_id in self.ids else None
 
 
 class _FakeChannel:
@@ -383,6 +633,8 @@ class _FakeChannel:
         self.assets_path = tmp_dir
         self.path = tmp_dir
         self.manager = _FakeManager(modules)
+        # login is off, so routes use this context: its chats are c1 and c2
+        self.context = types.SimpleNamespace(chat=_FakeChats({"c1", "c2"}))
 
     def log(self, *args, **kwargs):
         pass
@@ -403,11 +655,12 @@ class SiteMediaRouteTest(_TmpSandbox):
                                        ("files", ("page.html", b"<html></html>", "text/html"))])
         body = resp.json()
         self.assertTrue(body["success"])
-        self.assertEqual([s["name"] for s in body["data"]["saved"]], ["hero.png"])
-        self.assertEqual(len(body["data"]["errors"]), 1)
+        # the media tab takes every kind of file
+        self.assertEqual([s["name"] for s in body["data"]["saved"]], ["hero.png", "page.html"])
+        self.assertEqual(body["data"]["errors"], [])
 
         items = self.client.get("/api/site-media", params={"sandbox": self.sb, "folder": "bakery"}).json()["data"]
-        self.assertEqual([i["name"] for i in items], ["hero.png"])
+        self.assertEqual([(i["name"], i["kind"]) for i in items], [("hero.png", "image"), ("page.html", "text")])
 
         # the preview iframe/thumbnails load it through the artifact route
         token = self.client.get("/api/artifact-token",
@@ -417,6 +670,94 @@ class SiteMediaRouteTest(_TmpSandbox):
         resp = self.client.post("/api/site-media/delete",
                                 json={"sandbox": self.sb, "folder": "bakery", "name": "hero.png"})
         self.assertTrue(resp.json()["success"])
+
+    def test_chat_files_upload_list_serve_delete(self):
+        resp = self.client.post("/api/chat-files/upload", data={"chat_id": "c1"},
+                                files=[("files", ("contract.pdf", _text_pdf("Signed"), "application/pdf")),
+                                       ("files", ("page.html", b"<script>alert(1)</script>", "text/html")),
+                                       ("files", ("notes.md", b"# notes", "text/markdown")),
+                                       ("files", ("logo.svg", SVG, "image/svg+xml"))])
+        body = resp.json()
+        self.assertTrue(body["success"])
+        self.assertEqual(sorted(s["name"] for s in body["data"]["saved"]),
+                         ["contract.pdf", "logo.svg", "notes.md", "page.html"])
+
+        listing = self.client.get("/api/chat-files", params={"chat_id": "c1"}).json()["data"]
+        self.assertEqual(listing["folder"], "chat-files/c1")
+        self.assertEqual(len(listing["files"]), 4)
+
+        def get(name, **params):
+            return self.client.get("/api/chat-files/file", params={"chat_id": "c1", "name": name, **params})
+
+        pdf = get("contract.pdf")
+        self.assertEqual(pdf.headers["content-type"], "application/pdf")
+        self.assertTrue(pdf.headers["content-disposition"].startswith("inline"))
+        self.assertEqual(pdf.headers["x-content-type-options"], "nosniff")
+        text = get("notes.md")
+        self.assertEqual(text.headers["content-type"], "text/plain; charset=utf-8")
+        self.assertIn("sandbox", text.headers["content-security-policy"])
+        # nothing can run script in the app's origin: html shows as its source, svg is a download
+        html = get("page.html")
+        self.assertEqual(html.headers["content-type"], "text/plain; charset=utf-8")
+        self.assertEqual(html.headers["x-content-type-options"], "nosniff")
+        self.assertIn("sandbox", html.headers["content-security-policy"])
+        svg = get("logo.svg")
+        self.assertEqual(svg.headers["content-type"], "application/octet-stream")
+        self.assertTrue(svg.headers["content-disposition"].startswith("attachment"))
+        self.assertTrue(get("contract.pdf", download="1").headers["content-disposition"].startswith("attachment"))
+        for bad in ("../c2/x", "missing.pdf", ""):
+            self.assertEqual(get(bad).status_code, 404, bad)
+        self.assertEqual(self.client.get("/api/chat-files/file",
+                                         params={"chat_id": "../x", "name": "a"}).status_code, 404)
+
+        resp = self.client.post("/api/chat-files/delete", json={"chat_id": "c1", "name": "page.html"})
+        self.assertTrue(resp.json()["success"])
+        self.assertEqual(get("page.html").status_code, 404)
+        self.assertFalse(self.client.post("/api/chat-files/delete",
+                                          json={"chat_id": "c1", "name": "../../x"}).json()["success"])
+
+    def test_chat_files_need_one_of_the_users_chats(self):
+        resp = self.client.post("/api/chat-files/upload", data={"chat_id": "gone"},
+                                files=[("files", ("a.txt", b"x", "text/plain"))])
+        self.assertEqual(resp.json(), {"success": False, "data": "Chat not found"})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "chat-files", "gone")))
+
+        # a folder left from before is out of reach too
+        os.makedirs(os.path.join(self.tmp, "chat-files", "gone"))
+        with open(os.path.join(self.tmp, "chat-files", "gone", "a.txt"), "w") as f:
+            f.write("x")
+        self.assertFalse(self.client.get("/api/chat-files", params={"chat_id": "gone"}).json()["success"])
+        self.assertEqual(self.client.get("/api/chat-files/file",
+                                         params={"chat_id": "gone", "name": "a.txt"}).status_code, 404)
+        self.assertFalse(self.client.post("/api/chat-files/delete",
+                                          json={"chat_id": "gone", "name": "a.txt"}).json()["success"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "chat-files", "gone", "a.txt")))
+
+    def test_audio_and_video_have_set_types(self):
+        self.client.post("/api/chat-files/upload", data={"chat_id": "c2"},
+                         files=[("files", ("memo.m4a", b"audio", "audio/mp4")),
+                                ("files", ("song.opus", b"audio", "audio/ogg")),
+                                ("files", ("clip.mov", b"video", "video/quicktime"))])
+        for name, expected in (("memo.m4a", "audio/mp4"), ("song.opus", "audio/ogg"),
+                               ("clip.mov", "video/quicktime")):
+            resp = self.client.get("/api/chat-files/file", params={"chat_id": "c2", "name": name})
+            self.assertEqual(resp.headers["content-type"], expected, name)
+            self.assertTrue(resp.headers["content-disposition"].startswith("inline"), name)
+
+    def test_the_browser_keeps_no_copy(self):
+        self.client.post("/api/chat-files/upload", data={"chat_id": "c1"},
+                         files=[("files", ("photo.png", PNG, "image/png"))])
+        for params in ({}, {"download": "1"}):
+            resp = self.client.get("/api/chat-files/file", params={"chat_id": "c1", "name": "photo.png", **params})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers["cache-control"], "no-store")
+
+    def test_routes_are_off_with_the_coder_switched_off(self):
+        _enabled_modules.remove("coder")
+        self.addCleanup(_enabled_modules.append, "coder")
+        self.assertFalse(self.client.get("/api/chat-files", params={"chat_id": "c1"}).json()["success"])
+        self.assertFalse(self.client.post("/api/chat-files/upload", data={"chat_id": "c1"},
+                                          files=[("files", ("a.txt", b"x", "text/plain"))]).json()["success"])
 
     def test_import_blocks_localhost(self):
         resp = self.client.post("/api/site-media/import",

@@ -1,5 +1,5 @@
 /* ==========================================================================
- *  Live site preview panel
+ *  Artifacts panel: site preview, media and the chat's files
  *  ========================================================================== */
 
 #preview-panel {
@@ -61,6 +61,8 @@
             font-size: var(--text-xs);
             padding: 3px 10px;
             color: var(--text-muted);
+            /* "Site files" / "Chat files" stay on one line; the strip wraps as a whole */
+            white-space: nowrap;
 
             &.active {
                 background: var(--bg-tertiary);
@@ -178,7 +180,7 @@
 
         &.placeholder { border-style: dashed; }
 
-        img, video {
+        img, video, .file-tile {
             width: 100%;
             aspect-ratio: 4 / 3;
             object-fit: cover;
@@ -234,6 +236,146 @@
             svg { width: 14px; height: 14px; }
             &:hover { background: var(--bg-tertiary); color: var(--text-primary); }
         }
+    }
+}
+
+/* a file that isn't an image or video: its extension on a tile */
+.preview-media .file-tile {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    background: var(--bg-tertiary);
+}
+
+/* files tab: the chat's files as a list, or one file shown in the panel */
+.preview-files {
+    .files-browser {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .files-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .file-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+
+        &:hover { border-color: var(--accent); }
+    }
+
+    .file-open {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        align-items: center;
+        gap: 10px;
+        padding: 2px;
+        text-align: left;
+        color: var(--text-primary);
+        background: transparent;
+        border: none;
+        cursor: pointer;
+    }
+
+    .file-thumb {
+        flex-shrink: 0;
+        width: 40px;
+        height: 40px;
+        aspect-ratio: auto;
+        object-fit: cover;
+        border-radius: var(--radius-sm);
+        font-size: var(--text-xs);
+
+        &.kind-pdf { color: var(--error); }
+    }
+
+    .file-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+
+        .name {
+            font-size: var(--text-sm);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .size {
+            font-size: var(--text-xs);
+            color: var(--text-muted);
+        }
+    }
+
+    .file-actions, .file-viewer-bar {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+
+        button:not(.btn) {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            padding: 4px;
+            border-radius: var(--radius-sm);
+
+            svg { width: 14px; height: 14px; }
+            &:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
+            &:disabled { opacity: 0.5; cursor: default; }
+        }
+    }
+
+    .file-viewer {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .file-viewer-bar {
+        gap: 6px;
+
+        .name {
+            flex: 1;
+            min-width: 0;
+            font-size: var(--text-sm);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+    }
+
+    .file-viewer-body {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+        background: #fff;
+    }
+
+    img.file-viewer-body, video.file-viewer-body {
+        object-fit: contain;
+        background: var(--bg-tertiary);
     }
 }
 

@@ -45,6 +45,11 @@ def _page_assets(channel):
     return assets
 
 
+def _coder_enabled(channel):
+    """whether the coder module is loaded and on (a disabled one can stay loaded until a restart)"""
+    return utils.enabled_coder(channel) is not None
+
+
 def register(app, channel):
     # main page
     @app.get("/")
@@ -64,6 +69,8 @@ def register(app, channel):
             # fork: meeting UI pieces left in core are shown only while the
             # module and its WebUI extension are both on.
             "meetings_enabled": security.meetings_enabled(channel),
+            # fork: the kebab menu's artifacts entry; the panel's routes need the coder
+            "artifacts_enabled": _coder_enabled(channel),
         })
 
     # ---- login

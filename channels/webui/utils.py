@@ -157,3 +157,58 @@ async def save_attachments_to_site(coder, site, files_list):
     where = f"'{folder}'" if folder else "the sandbox root"
     return (f"[The attached media was saved into the site in {where} (sandbox '{sandbox}'). "
             f"Use these paths, relative to that folder:\n" + "\n".join(saved) + "]")
+
+
+def enabled_coder(channel):
+    """
+    fork: the coder module while it's on, else None. a module turned off at runtime
+    stays loaded until a restart, so being loaded isn't enough
+    """
+    modules = getattr(getattr(channel, "manager", None), "modules", None) or {}
+    coder = modules.get("coder")
+    if coder is None or "coder" not in (core.config.get("modules", "enabled", []) or []):
+        return None
+    return coder
+
+
+async def save_attachments_to_chat(coder, chat_id, files_list):
+    """
+    fork: saves every attachment of a message into the chat's files (the coder's
+    chat-files/<chat id> folder), so the AI can read and edit them with its file
+    tools and the user finds them in the artifacts panel's Files tab.
+    returns (note for the AI, {"sandbox", "folder"}) or (None, None)
+    """
+    if not coder or not files_list or not coder.config.get("save_chat_files", True):
+        return None, None
+
+    saved = []
+    location = None
+    for filename, data in files_list:
+        if not data:
+            continue
+        try:
+            result = await coder._save_chat_file(chat_id, filename, data)
+        except Exception as e:
+            core.log("webui", f"could not save attachment '{filename}' to the chat's files: {core.detail_error(e)}")
+            continue
+        location = {"sandbox": result["sandbox"], "folder": result["path"].rsplit("/", 1)[0]}
+        saved.append(result["path"])
+
+    if not saved:
+        return None, None
+
+    note = (f"[The attached files were saved in this chat's files (sandbox '{location['sandbox']}'): "
+            + ", ".join(saved) + "]")
+    return note, location
+
+
+async def delete_chat_files(channel, chat_id):
+    """fork: a deleted chat's files (artifacts panel, Files tab) go with it"""
+    modules = getattr(getattr(channel, "manager", None), "modules", None) or {}
+    coder = modules.get("coder")
+    if not coder or not hasattr(coder, "_delete_chat_files"):
+        return
+    try:
+        await coder._delete_chat_files(chat_id)
+    except Exception as e:
+        core.log("webui", f"could not delete the files of chat {chat_id}: {core.detail_error(e)}")

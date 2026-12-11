@@ -1165,8 +1165,9 @@ CHAT_STORE = {
             run_id: runId,
             client_id: CLIENT_ID,
             sid: SESSION_ID,
-            // image/video attachments also get saved into the site open in the
-            // preview panel, so the AI can use them in the html
+            // every attachment is saved into the chat's files (artifacts panel, Files
+            // tab); image/video ones also into the site open in the panel, so the AI
+            // can use them in the html
             site: files ? Alpine.store('artifact').attachTarget : null
         });
 

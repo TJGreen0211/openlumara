@@ -409,6 +409,8 @@ async function handleWebSocketMessage(data) {
             const index = data.index ?? data.message?.index;
             if (run && typeof index === 'number') { run.cutoffIndex = index; }
             await chat.reloadChat(chatId, { follow: false });
+            // its attachments were saved into the chat's files: refresh a files tab already loaded
+            Alpine.store('artifact')?.refreshFiles?.(chatId, { load: false });
             // the history shows the message now: drop the stand-in shown while compressing
             if (run) { run.userMessageAdded = true; }
             if (visible) { await scrollForMessage(run, ui); }
@@ -564,6 +566,8 @@ async function handleWebSocketMessage(data) {
                 run.cutoffIndex = data.index ?? null;
             }
             await chat.reloadChat(chatId);
+            // an edit can attach files to the chat: refresh a files tab already loaded
+            Alpine.store('artifact')?.refreshFiles?.(chatId, { load: false });
             if (visible) {
                 if (ui.scrollToTurnIndex) {
                     await ui.scrollToTurn(ui.scrollToTurnIndex);

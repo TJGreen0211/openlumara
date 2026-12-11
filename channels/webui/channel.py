@@ -29,6 +29,7 @@ import secrets
 
 # webui extensions (module-provided templates, assets and api routes; copied from upstream)
 import channels.webui.ui_extensions as ui_extensions
+import channels.webui.utils as webui_utils
 
 # fork: compatibility names now live in the canonical split modules. Keeping
 # them here avoids breaking callers that patch channels.webui.channel.*.
@@ -574,7 +575,8 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         if enable is False:
             if exists:
                 await self.websocket_manager.cancel_chat_runs(owner, chat_id)
-                await uctx.chat.delete(chat_id)
+                if await uctx.chat.delete(chat_id) is not False:
+                    await webui_utils.delete_chat_files(self, chat_id)
             state.update({"chat_id": None, "dismissed": True})
             state.save()
             return False

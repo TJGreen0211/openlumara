@@ -176,8 +176,9 @@
                     {% include 'chat/index.html' %}
                 </section>
 
-                <!-- live site preview (auto-opens when the AI writes an HTML file) -->
-                <section id="preview-panel" x-show="$store.artifact.open && $store.artifact.current" x-cloak>
+                <!-- artifacts panel: site preview, media and the chat's files (auto-opens when
+                     the AI writes an HTML file, or a file into the chat's files) -->
+                <section id="preview-panel" x-show="$store.artifact.visible" x-cloak>
                     {% include 'chat/preview_panel.html' %}
                 </section>
             </section>

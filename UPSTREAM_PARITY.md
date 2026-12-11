@@ -306,6 +306,13 @@ upstream changes in around them.
   `shortened_tool_results()`), and `measured_tokens()` corrects for that. The
   `on_before_compress` module hook runs first, and the memory module learns from the
   chat there (`extract_before_compress`).
+- The artifacts panel (fork-only: `templates/chat/preview_panel.html`, `stores/artifact.js`,
+  `routes/artifact.py`, `routes/site_media.py`) with its Preview, Media and Files tabs.
+  Every WebUI chat attachment is also saved into the coder's `chat-files/<chat id>`
+  folder (the coder's `save_chat_files` setting), where the AI's file tools reach it.
+  `coder_file_read` returns PDF and Word text. The `pdf` module writes and edits PDFs.
+  Upstream has no per-chat file store. Its `on_upload` hook replaces a file's message
+  block and has no chat id, so it can't carry this.
 - `token_threshold` adds no warning while `model.automatically_compress_context` is on:
   compression is automatic and invisible, so the AI must not tell the user to `/compress`.
   Upstream needs no check because its 0.7 compression threshold comes before the 0.8

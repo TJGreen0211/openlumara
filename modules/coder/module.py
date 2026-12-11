@@ -45,7 +45,11 @@ class Coder(core.module.Module):
             "default": 15,
             "min": 1,
             "max": 100,
-            "description": "Largest image or video (in MB) that can be added to a site's media folder, through uploads or URL imports."
+            "description": "Largest file (in MB) that can be uploaded to a site's media folder or a chat's files from the artifacts panel, or imported from a URL. Files attached in chat have their own limit."
+        },
+        "save_chat_files": {
+            "default": True,
+            "description": "Saves every file attached in a WebUI chat into that chat's files (`chat-files/<chat id>` in the first sandbox), so the AI can read, edit and build on them, and you can open and download them from the Files tab of the artifacts panel."
         },
 
         "template_paths": {
@@ -124,6 +128,12 @@ class Coder(core.module.Module):
     # files that get their media references rewritten when a placeholder is replaced
     site_text_extensions = (".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg")
 
+    # every chat's attachments (and what the AI makes from them) live in
+    # <first sandbox>/chat-files/<chat id>/
+    chat_files_folder = "chat-files"
+    # the most file names listed in the system prompt for the current chat
+    chat_files_prompt_limit = 30
+
     # -------------
     # events
     # -------------
@@ -197,6 +207,10 @@ class Coder(core.module.Module):
 
         if self.config.get("show_preview_hint") and not self.config.get("read-only"):
             final_output.append("After building a website the user should see in the WebUI, show it with coder_open_preview.")
+
+        chat_files = await self._chat_files_prompt()
+        if chat_files:
+            final_output.append(chat_files)
 
         if self.config.get("read-only"):
             final_output.append("## IMPORTANT: Read-Only Mode\nYour coder module is in read-only mode and you cannot write to files. Provide output code to the user directly in your messages.")
@@ -384,13 +398,26 @@ class Coder(core.module.Module):
         if len(data) > max_mb * 1024 * 1024:
             raise ValueError(f"File is larger than the {max_mb}MB media limit")
 
-    async def _save_site_media(self, sandbox: str, site_folder: str, filename: str, data: bytes):
+    def _file_extension(self, filename: str, data: bytes):
         """
-        saves an image/video into a site's media folder under a safe, unique name.
+        the extension a saved file gets: the sniffed one for images and videos (so a
+        renamed file can't pass as one), otherwise the upload's own, made safe
+        """
+        ext = self._sniff_media(data)
+        if ext:
+            return ext
+        ext = os.path.splitext(os.path.basename((filename or "").replace("\\", "/")))[1]
+        return regex.sub(r"[^a-z0-9]+", "", ext.lower())[:10] or "bin"
+
+    async def _save_site_media(self, sandbox: str, site_folder: str, filename: str, data: bytes,
+                               any_type: bool = False):
+        """
+        saves a file into a site's media folder under a safe, unique name. only images and
+        videos unless any_type (the media tab's upload takes every kind of file).
         returns {"name", "path"} where path is relative to the site folder (what the html uses).
         """
         self._check_media_size(data)
-        ext = self._sniff_media(data)
+        ext = self._file_extension(filename, data) if any_type else self._sniff_media(data)
         if not ext:
             raise ValueError(f"'{filename}' is not a supported image or video "
                              f"({', '.join(sorted(set(self.media_types.values())))})")
@@ -398,7 +425,8 @@ class Coder(core.module.Module):
         media_dir = await self._site_media_dir(sandbox, site_folder)
         os.makedirs(media_dir, exist_ok=True)
 
-        base = self._media_slug(os.path.splitext(os.path.basename(filename or ""))[0])
+        base = self._media_slug(os.path.splitext(os.path.basename(filename or ""))[0],
+                                fallback="file" if any_type else "image")
         # 'x' mode: never overwrite, even if another upload races us for the same name
         while True:
             name = self._unique_media_name(media_dir, base, ext)
@@ -421,14 +449,38 @@ class Coder(core.module.Module):
             full = os.path.join(media_dir, name)
             if not os.path.isfile(full) or name.startswith("."):
                 continue
+            kind = self._file_kind(name)
             items.append({
                 "name": name,
                 "path": f"{self.media_folder}/{name}",
                 "size": os.path.getsize(full),
                 "placeholder": name.startswith("placeholder-") and name.endswith(".svg"),
-                "video": name.rsplit(".", 1)[-1].lower() in ("mp4", "webm"),
+                "video": kind == "video",
+                "kind": kind,
             })
         return items
+
+    def _file_kind(self, name: str):
+        """what the panel shows a file as, from its extension: image, video, audio, pdf, text or file"""
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext in ("png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "svg", "bmp"):
+            return "image"
+        if ext in ("mp4", "webm", "mov", "m4v"):
+            return "video"
+        if ext in ("mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus"):
+            return "audio"
+        if ext == "pdf":
+            return "pdf"
+        if ext in self.text_extensions:
+            return "text"
+        return "file"
+
+    # served inline as plain text by the files tab, and readable by file_read
+    text_extensions = {
+        "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
+        "log", "xml", "html", "htm", "css", "js", "mjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java",
+        "c", "h", "cpp", "hpp", "cs", "php", "sh", "bat", "ps1", "sql", "tex", "rst", "srt", "vtt",
+    }
 
     async def _media_file_path(self, sandbox: str, site_folder: str, name: str):
         """path of one existing file in a site's media folder. name must be a bare filename."""
@@ -481,6 +533,261 @@ class Coder(core.module.Module):
 
         os.remove(old_path)
         return {**saved, "files_updated": updated}
+
+    # ----------------------------
+    # helper functions: chat files
+    # ----------------------------
+    def _valid_chat_id(self, chat_id):
+        return isinstance(chat_id, str) and bool(regex.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat_id))
+
+    async def _chat_files_location(self, chat_id: str):
+        """(sandbox, folder) holding one chat's files: chat-files/<chat id> in the first sandbox"""
+        if not self._valid_chat_id(chat_id):
+            raise ValueError("Invalid chat id")
+        sandboxes = await self._get_sandbox_paths()
+        if not sandboxes:
+            raise ValueError("The coder has no sandbox to keep chat files in")
+        return sandboxes[0], f"{self.chat_files_folder}/{chat_id}"
+
+    async def _chat_files_dir(self, chat_id: str):
+        sandbox, folder = await self._chat_files_location(chat_id)
+        return await self._get_sandbox_subpath(sandbox, folder)
+
+    def _chat_file_name(self, filename: str):
+        """
+        an attachment keeps its own name, since the user and the AI refer to it by it,
+        minus anything a filesystem refuses. returns (stem, extension)
+        """
+        name = os.path.basename((filename or "").replace("\\", "/"))
+        name = regex.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", name).strip(" .")
+        stem, ext = os.path.splitext(name)
+        stem = stem.strip(" .") or "file"
+        reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+        if stem.split(".")[0].upper() in reserved:
+            stem = f"_{stem}"
+        return stem[:100], ext[:16]
+
+    async def _save_chat_file(self, chat_id: str, filename: str, data: bytes):
+        """
+        saves a file into a chat's files under its own name (name-2.ext etc. when taken).
+        the same file sent again reuses its copy. returns {"name", "path", "sandbox"},
+        path being relative to the sandbox
+        """
+        sandbox, folder = await self._chat_files_location(chat_id)
+        folder_path = await self._get_sandbox_subpath(sandbox, folder)
+        stem, ext = self._chat_file_name(filename)
+        # disk work runs in a worker thread, off the event loop
+        name = await asyncio.to_thread(self._write_chat_file, folder_path, stem, ext, data)
+        return {"name": name, "path": f"{folder}/{name}", "sandbox": sandbox}
+
+    def _write_chat_file(self, folder_path: str, stem: str, ext: str, data: bytes):
+        """writes data under the first free name (or the name of an identical copy). returns the name"""
+        os.makedirs(folder_path, exist_ok=True)
+        n = 1
+        while True:
+            name = f"{stem}{ext}" if n == 1 else f"{stem}-{n}{ext}"
+            full = os.path.join(folder_path, name)
+            try:
+                # 'x' mode: never overwrite, even if another upload races us for the same name
+                with open(full, "xb") as f:
+                    f.write(data)
+                return name
+            except FileExistsError:
+                if self._same_contents(full, data):
+                    return name
+                n += 1
+
+    def _same_contents(self, full: str, data: bytes):
+        """whether a file holds exactly data. compares in chunks, after the size, so a
+        different file is rarely read and never read whole"""
+        try:
+            if os.path.getsize(full) != len(data):
+                return False
+            view = memoryview(data)
+            offset = 0
+            with open(full, "rb") as f:
+                while chunk := f.read(1024 * 1024):
+                    if view[offset:offset + len(chunk)] != chunk:
+                        return False
+                    offset += len(chunk)
+            return offset == len(data)
+        except OSError:
+            return False
+
+    async def _list_chat_files(self, chat_id: str, limit: int = 500):
+        """every file in a chat's files folder (sub-folders included), newest first"""
+        sandbox, folder = await self._chat_files_location(chat_id)
+        root = await self._get_sandbox_subpath(sandbox, folder)
+        # walking and statting the folder runs in a worker thread, off the event loop
+        files = await asyncio.to_thread(self._scan_chat_files, root, folder)
+        # total counts every file, also those past the limit
+        return {"sandbox": sandbox, "folder": folder, "files": files[:limit], "total": len(files)}
+
+    def _scan_chat_files(self, root: str, folder: str):
+        """every file under root, newest first"""
+        files = []
+        if os.path.isdir(root):
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for filename in filenames:
+                    if filename.startswith("."):
+                        continue
+                    full = os.path.join(dirpath, filename)
+                    try:
+                        stat = os.stat(full)
+                    except OSError:
+                        continue
+                    rel = os.path.relpath(full, root).replace(os.sep, "/")
+                    files.append({
+                        "name": rel,
+                        "path": f"{folder}/{rel}",
+                        "size": stat.st_size,
+                        "modified": stat.st_mtime,
+                        "kind": self._file_kind(filename),
+                    })
+
+        files.sort(key=lambda f: f["modified"], reverse=True)
+        return files
+
+    async def _chat_file_path(self, chat_id: str, name: str):
+        """path of one existing file in a chat's files. name is relative to that folder"""
+        parts = (name or "").replace("\\", "/").split("/")
+        if not name or any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+            raise ValueError("Invalid file name")
+        full = core.sandbox_path(await self._chat_files_dir(chat_id), "/".join(parts))
+        if not os.path.isfile(full):
+            raise FileNotFoundError(f"{name} is not in this chat's files")
+        return full
+
+    async def _delete_chat_file(self, chat_id: str, name: str):
+        os.remove(await self._chat_file_path(chat_id, name))
+
+    async def _delete_chat_files(self, chat_id: str):
+        """removes a chat's whole files folder (the chat was deleted)"""
+        root = await self._chat_files_dir(chat_id)
+        if os.path.isdir(root):
+            await asyncio.to_thread(shutil.rmtree, root, ignore_errors=True)
+
+    async def _chat_files_prompt(self):
+        """tells the AI where the chat it's answering keeps its files, when it has any"""
+        try:
+            execution = core.current_execution.get()
+            chat_id = execution.chat_id if execution is not None and execution.active else None
+            if not chat_id:
+                return None
+            listing = await self._list_chat_files(chat_id)
+        except Exception:
+            return None
+
+        files = listing["files"]
+        if not files:
+            return None
+
+        names = ", ".join(f["name"] for f in files[:self.chat_files_prompt_limit])
+        more = listing.get("total", len(files)) - self.chat_files_prompt_limit
+        if more > 0:
+            names += f" (and {more} more)"
+        if self.config.get("read-only"):
+            # the read-only prompt says no files can be written
+            editing = ""
+        else:
+            editing = ("When you change a file, save the result as a new file in that folder "
+                       "(e.g. report-edited.pdf) unless the user asks you to replace it. ")
+        return (
+            "## Files in this chat\n"
+            f"This chat's files are in sandbox '{listing['sandbox']}', folder '{listing['folder']}/': {names}. "
+            "Read them with coder_file_read (PDF and Word files come back as text). "
+            f"{editing}The user opens and downloads everything in that folder "
+            "from the Files tab of the artifacts panel."
+        )
+
+    # ------------------------------
+    # helper functions: reading text
+    # ------------------------------
+    def _read_text(self, path: str):
+        """a file's text: PDF and Word documents are extracted, anything else is read as utf-8"""
+        with open(path, "rb") as f:
+            head = f.read(1024)
+        # a pdf may have junk before its header, within the first 1024 bytes
+        if b"%PDF-" in head:
+            return self._pdf_text(path)
+        if head.startswith(b"PK") and path.lower().endswith(".docx"):
+            return self._docx_text(path)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        except UnicodeDecodeError:
+            kind = filetype.guess(path)
+            what = f"a {kind.mime} file" if kind else "a binary file"
+            raise ValueError(f"This is {what}, which can't be read as text")
+
+    def _pdf_text(self, path: str):
+        from pypdf import PdfReader
+
+        reader = PdfReader(path)
+        texts = [(page.extract_text() or "").strip() for page in reader.pages]
+        text = "\n\n".join(f"--- page {number} of {len(texts)} ---\n{page_text}"
+                           for number, page_text in enumerate(texts, start=1))
+        if not any(texts):
+            text += "\n\n[This PDF has no text layer: its pages are probably scanned images.]"
+        return text
+
+    # the Word XML names _docx_text reads
+    _w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    _mc_fallback = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+    _docx_xml_limit = 64 * 1024 * 1024
+
+    def _docx_text(self, path: str):
+        """
+        the paragraphs of a Word document, without needing python-docx. a text box's
+        paragraphs follow the paragraph it sits in; the Fallback copy Word keeps of
+        each box (mc:AlternateContent) is skipped, so its text isn't read twice
+        """
+        import zipfile
+        import xml.etree.ElementTree as ET
+
+        with zipfile.ZipFile(path) as archive:
+            if archive.getinfo("word/document.xml").file_size > self._docx_xml_limit:
+                raise ValueError("This Word document is too large to read as text")
+            root = ET.fromstring(archive.read("word/document.xml"))
+
+        w = self._w_ns
+        breaks = (w + "br", w + "cr")
+        paragraphs = []
+
+        def paragraph(element, out):
+            parts, nested = [], []
+
+            def collect(parent):
+                for child in parent:
+                    if child.tag == self._mc_fallback:
+                        continue
+                    if child.tag == w + "p":
+                        paragraph(child, nested)
+                        continue
+                    if child.tag == w + "t":
+                        parts.append(child.text or "")
+                    elif child.tag == w + "tab":
+                        parts.append("\t")
+                    elif child.tag in breaks:
+                        parts.append("\n")
+                    collect(child)
+
+            collect(element)
+            out.append("".join(parts))
+            out.extend(nested)
+
+        def walk(parent):
+            for child in parent:
+                if child.tag == self._mc_fallback:
+                    continue
+                if child.tag == w + "p":
+                    paragraph(child, paragraphs)
+                else:
+                    walk(child)
+
+        walk(root)
+        return "\n".join(paragraphs)
 
     async def _assert_public_host(self, host: str, port: int):
         """
@@ -898,14 +1205,14 @@ class Coder(core.module.Module):
 
     @core.module.tool
     async def file_read(self, sandbox: str, path: str, line_start: int = None, line_end: int = None):
-        """reads file, or part of file. use line_start and line_end to read in chunks."""
+        """reads file, or part of file. use line_start and line_end to read in chunks. PDF and Word (.docx)
+        files are returned as their text."""
         target_path = await self._get_sandbox_subpath(sandbox, path)
 
         # protect against tocccc touh
         try:
-            content = None
-            with open(target_path, 'r', encoding="utf-8") as f:
-                content = f.read()
+            # fork: PDF and Word documents (e.g. files attached in chat) come back as text
+            content = await asyncio.to_thread(self._read_text, target_path)
 
             if not content:
                 return self.result("File was empty", success=False)

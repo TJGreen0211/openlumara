@@ -567,6 +567,7 @@ def register(app, channel):
         was_current = listing._current_chat_id(uctx) == chat_id
         if await uctx.chat.delete(chat_id) is False:
             return utils.api_result(success=True)
+        await utils.delete_chat_files(channel, chat_id)
         # fork: other tabs and devices drop it from their lists; if it was the open
         # chat they follow the backend to the one it moved to, as upstream's
         # op_chat_delete does

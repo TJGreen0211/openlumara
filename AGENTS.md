@@ -65,7 +65,7 @@ over time. Don't add new per-user settings unless they are personal preferences.
 
 Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
 notes, calendar, connected iCloud or Outlook calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
-timezone, coder sandboxes (`per_user_sandboxes`, default on), and config in
+timezone, coder sandboxes (`per_user_sandboxes`, default on) including each chat's files, and config in
 `PER_USER_KEYS` / `PER_USER_CORE_KEYS` (`core/config.py`).
 
 Known gaps, highest priority first:
@@ -165,6 +165,30 @@ Known gaps, highest priority first:
   `tests/test_memory_module.py`, `tests/test_scheduler.py` (calendar and Check-ins),
   `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
+- The artifacts panel (the header's "Toggle artifacts" button; fork-only, core WebUI:
+  `chat/preview_panel.html`, `stores/artifact.js`) has Preview and Site files tabs for a site
+  the AI built and a Chat files tab for the chat's files (the store keeps the tab ids
+  `media` and `files`). Name tabs by whose files they hold, the site's or the chat's: "Media"
+  and "Files" read as the same thing. The button shows for a chat with a site or
+  files; without a site only Files is shown, with no tab strip. The kebab menu's
+  "Artifacts & files" entry (`openPanel()`, shown while the coder module is on:
+  `artifacts_enabled` in `routes/pages.py`) opens it for any chat, even an empty one
+  (`shownFor`; `visible` is what the page shows). Every WebUI attachment is
+  saved into `chat-files/<chat id>` in the coder's first sandbox
+  (`utils.save_attachments_to_chat`, the coder's `save_chat_files` setting). The message
+  keeps `_metadata.chat_files` and an `attachment_note` listing the paths. The coder's
+  system prompt lists the running chat's files. `coder_file_read` returns PDF and Word
+  text. Deleting a chat deletes its folder (`utils.delete_chat_files`, all three delete
+  paths). The chat-file routes and attachment saving take only one of the user's own chats
+  (nothing would ever delete files saved under another id), and only while the coder module
+  is on (`utils.enabled_coder`: a module switched off stays loaded until a restart). The `pdf` module (`fpdf2`, off by default) writes PDFs from Markdown-style text
+  and builds, rotates, merges and form-fills them through coder paths. Files are served by
+  `GET /api/chat-files/file`, session-authenticated and same-origin. So only PDFs, media
+  (not SVG) and text (HTML as its source, `text/plain` + `nosniff` + a sandbox CSP) are
+  shown inline; everything else is an `octet-stream` download. The Site files tab's upload
+  takes every file type (`_save_site_media(any_type=True)`). Its URL import, placeholder
+  replace and chat-attachment copies stay images/video only. Tests:
+  `tests/test_site_media.py`, `tests/test_pdf_module.py`, `node tests\test_artifact_store.js`.
 - Check-ins and Calendar card actions stay visible on touch/coarse-pointer devices and
   with keyboard focus (`:focus-within`), rather than only on hover. A Check-ins action
   error survives the panel reload that follows the action.

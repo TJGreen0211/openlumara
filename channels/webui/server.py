@@ -40,7 +40,8 @@ class SelectiveGZipMiddleware:
     response breaks seeking. streamed speech is left alone too: gzip holds bytes
     back until it has enough to compress, which delays live audio"""
 
-    SKIP_PREFIXES = ("/api/artifact/", "/api/site-media", "/icon-", "/favicon", "/api/voice/speak")
+    SKIP_PREFIXES = ("/api/artifact/", "/api/site-media", "/api/chat-files/file", "/icon-", "/favicon",
+                     "/api/voice/speak")
 
     def __init__(self, app):
         self.app = app
