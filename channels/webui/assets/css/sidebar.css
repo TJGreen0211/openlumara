@@ -532,6 +532,29 @@ body:has(.sidebar-resizer:active) {
             gap: var(--gap);
         }
 
+        /* fork: the Pinned section's heading icon, and its rows while dragged into order */
+        .chat-group-pin {
+            display: inline-flex;
+            flex: 0 0 auto;
+
+            svg {
+                width: 12px;
+                height: 12px;
+            }
+        }
+
+        .item.dragging {
+            opacity: 0.45;
+        }
+
+        .item.pinned-item.drop-before {
+            box-shadow: 0 -3px 0 -1px var(--accent);
+        }
+
+        .item.pinned-item.drop-after {
+            box-shadow: 0 3px 0 -1px var(--accent);
+        }
+
         .chat-group:first-child .chat-group-label {
             margin-top: 0;
         }
@@ -603,7 +626,8 @@ body:has(.sidebar-resizer:active) {
                     min-width: 0;
                 }
 
-                .chat-mic-badge {
+                .chat-mic-badge,
+                .chat-pin-badge {
                     display: inline-flex;
                     align-items: center;
                     color: var(--accent);
@@ -613,6 +637,16 @@ body:has(.sidebar-resizer:active) {
                         width: 13px;
                         height: 13px;
                     }
+                }
+
+                /* fork: a filled pin marks a pinned chat */
+                .chat-pin-badge svg,
+                .item-pin-btn.pinned svg {
+                    fill: currentColor;
+                }
+
+                .item-pin-btn.pinned {
+                    color: var(--accent);
                 }
             }
 
@@ -1197,6 +1231,24 @@ body:has(.sidebar-resizer:active) {
             visibility: visible;
             padding-left: 0;
             background: transparent;
+        }
+
+        /* the pin button is always shown here, so only on pinned rows (where it
+           replaces the badge): every row with one would crowd the titles */
+        .item-pin-btn:not(.pinned),
+        .chat-pin-badge {
+            display: none;
+        }
+
+        .item-pin-btn {
+            width: 40px;
+            height: 40px;
+            margin: -8px 0;
+
+            svg {
+                width: 16px;
+                height: 16px;
+            }
         }
 
         .item-menu-btn {

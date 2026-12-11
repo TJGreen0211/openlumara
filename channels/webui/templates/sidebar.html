@@ -287,6 +287,9 @@
                          :class="{ 'collapsed': $store.chat.isChatGroupCollapsed(group.key, query) }">
                         <path d="m6 9 6 6 6-6"/>
                     </svg>
+                    <template x-if="group.pinned">
+                        <span class="chat-group-pin" aria-hidden="true">{% include 'svg/pin.svg' %}</span>
+                    </template>
                     <span class="chat-group-title" x-text="group.label"></span>
                     <span class="chat-group-count" x-text="group.chats.length" aria-hidden="true"></span>
                 </button>
@@ -319,7 +322,7 @@
                                 if (!rect) return;
                                 const width = 210;
                                 const height = this.$refs.chatMenu?.offsetHeight ||
-                                    (this.menuView === 'categories' ? 280 : 140);
+                                    (this.menuView === 'categories' ? 280 : 240);
                                 let top = rect.bottom + 6;
                                 if (top + height > window.innerHeight - 8) {
                                     top = Math.max(8, rect.top - height - 6);
@@ -360,8 +363,19 @@
                         class="item"
                         :class="{
                             'active': chat.id === $store.chat.selectedChat,
-                            'renaming': renaming
+                            'renaming': renaming,
+                            'pinned-item': group.pinned,
+                            'dragging': $store.chat.pinnedDrag.id === chat.id,
+                            'drop-before': group.pinned && $store.chat.pinnedDrag.over === chat.id && !$store.chat.pinnedDrag.after,
+                            'drop-after': group.pinned && $store.chat.pinnedDrag.over === chat.id && $store.chat.pinnedDrag.after
                         }"
+                        {# fork: pinned rows are dragged into order, and other rows into the Pinned
+                           section to pin them (a search shows only some of them, so not then) #}
+                        :draggable="!query && !renaming && $store.chat.canDragChats() ? 'true' : 'false'"
+                        @dragstart="if (!query && !renaming && $store.chat.canDragChats()) { $store.chat.startChatDrag($event, chat) } else { $event.preventDefault() }"
+                        @dragover="group.pinned && $store.chat.pinnedDragOver($event, chat.id)"
+                        @drop="group.pinned && $store.chat.dropPinned($event)"
+                        @dragend="$store.chat.endPinnedDrag()"
                         @click="
                             if (!renaming) {
                                 active = !active;
@@ -390,6 +404,10 @@
                                             </span>
                                         </template>
                                     {% endif %}
+                                    {# fork: marks a pinned chat while the hover actions are hidden #}
+                                    <template x-if="$store.chat.isPinned(chat)">
+                                        <span class="chat-pin-badge" title="Pinned">{% include 'svg/pin.svg' %}</span>
+                                    </template>
                                     <!-- one menu button for every device; it fades in on hover/focus and is always visible on touch -->
                                     <div class="item-actions" @click.stop>
                                         <template x-if="$store.runs.isBusy(chat.id)">
@@ -403,6 +421,15 @@
                                                 </button>
                                             </span>
                                         </template>
+                                        {# fork: pin/unpin in one click, next to the menu (touch shows it only on pinned rows) #}
+                                        <button type="button" class="action-btn item-pin-btn"
+                                                :class="{ 'pinned': $store.chat.isPinned(chat) }"
+                                                :aria-pressed="$store.chat.isPinned(chat) ? 'true' : 'false'"
+                                                :title="$store.chat.isPinned(chat) ? 'Unpin' : 'Pin'"
+                                                :aria-label="$store.chat.isPinned(chat) ? 'Unpin chat' : 'Pin chat'"
+                                                @click.stop="$store.chat.setPinned(chat.id, !$store.chat.isPinned(chat))">
+                                            {% include 'svg/pin.svg' %}
+                                        </button>
                                         <button class="action-btn item-menu-btn" x-ref="menuBtn" aria-haspopup="true"
                                                 :class="{ 'active': menuOpen }" :aria-expanded="menuOpen"
                                                 @click.stop="toggleMenu()" title="Chat actions" aria-label="Chat actions">
@@ -463,6 +490,30 @@
                                             {% include 'svg/edit.svg' %}
                                             <span>Rename</span>
                                         </button>
+                                        <button type="button"
+                                                @click="closeMenu(); $store.chat.setPinned(chat.id, !$store.chat.isPinned(chat))">
+                                            {% include 'svg/pin.svg' %}
+                                            <span x-text="$store.chat.isPinned(chat) ? 'Unpin' : 'Pin'"></span>
+                                        </button>
+                                        {# fork: Move up/down orders pinned chats where there's no drag (touch, keyboard) #}
+                                        <template x-if="$store.chat.isPinned(chat) && $store.chat.canMovePinned(chat.id, -1)">
+                                            <button type="button" @click="closeMenu(); $store.chat.movePinned(chat.id, -1)">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                    <path d="m18 15-6-6-6 6"/>
+                                                </svg>
+                                                <span>Move up</span>
+                                            </button>
+                                        </template>
+                                        <template x-if="$store.chat.isPinned(chat) && $store.chat.canMovePinned(chat.id, 1)">
+                                            <button type="button" @click="closeMenu(); $store.chat.movePinned(chat.id, 1)">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                    <path d="m6 9 6 6 6-6"/>
+                                                </svg>
+                                                <span>Move down</span>
+                                            </button>
+                                        </template>
                                         <button type="button"
                                                 @click="showCategories()">
                                             {% include 'svg/folder.svg' %}

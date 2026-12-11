@@ -784,6 +784,26 @@ class Chat:
         metadata[key] = value
         self.data.save()
 
+    def set_pinned(self, position, index=None):
+        """fork: pin a chat at `position` in its category's Pinned section (lower is
+        higher up), or unpin it with None. set() refuses keys a chat doesn't have yet,
+        and unpinned chats have no `pinned` key at all"""
+        if index is None:
+            index = self.current
+        if index is None:
+            raise Exception("No chat is currently loaded!")
+
+        entry = self.data[index]
+        if position is None:
+            if "pinned" not in entry:
+                return
+            del entry["pinned"]
+        else:
+            if entry.get("pinned") == position:
+                return
+            entry["pinned"] = position
+        self._schedule_index_save()
+
     def get_all(self):
         """returns all chats in the storage, sorted by updated date (most recent first)"""
         return sorted(self.data, key=lambda c: c.get("updated", ""), reverse=True)

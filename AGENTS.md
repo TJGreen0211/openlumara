@@ -26,7 +26,9 @@ row whenever you copy from upstream.
   `--insecure_tls`, `--disable_auto_installer`. `--tmp` stops chat, memory and job
   storage, but some writes still reach `data/`: a WebUI login updates `last_login` in
   `data/users.json`, and the detected timezone and each chat store's `current` pointer
-  are rewritten. It also logs in with the real `users.json`. Before a browser check,
+  are rewritten. With login off, the global WebUI chat store's current chat is saved
+  again too: its history file and `index.mp`, with its `updated` set to now (chats made
+  during the run stay out of the index). It also logs in with the real `users.json`. Before a browser check,
   copy `config.yml` and note what is in `data/`. Settings like
   `--channels.settings.webui.port 3017` and `--channels.settings.webui.network_mode local`
   change the running config without editing `config.yml`. Enabling modules/channels can pip
@@ -305,6 +307,23 @@ Known gaps, highest priority first:
   the current chat moves the sidebar only while a chat list is showing
   (`ui.showsChatList()`), so a saved Calendar or Email tab stays. A failed
   `/api/chat/current` still loads the list.
+  Pinned chats (fork-only) sit in a Pinned section above the date headings, showing
+  the selected category's pins in the user's order. A chat's `pinned` field is its
+  position (`Chat.set_pinned()`); unpinned chats have no such field. The Chats panel
+  asks for pages with `exclude_pinned=1`, and `/api/chats/summary` sends the category's
+  pinned chats whole, so a pin on a later page still shows. The Check-ins and Meetings
+  panels ask without the flag. Each row's hover actions have a pin button next to the
+  menu, and pinned rows keep a filled pin badge. On touch, only pinned rows show the
+  button. The row menu also has Pin/Unpin and Move up/down. With a mouse or pen
+  (`canDragChats()`; never on touch, where a long press would start a drag), pinned rows
+  can be dragged into order, and any other row dropped on a pinned one is pinned at that
+  spot. There is deliberately no "Drop to pin" zone: the user found it annoying, because
+  it pushed the list down on every drag. The chat window's upload overlay ignores a
+  dragged chat row. A pinned chat moved to another category goes last among that category's pins.
+  `/api/chats?exclude_pinned=1` also returns `pinned`, so the sidebar's fallback when the
+  summary fails keeps the pins. Routes: `/api/chat/pin/{id}` (body `{"pinned": bool}`)
+  and `/api/chats/pinned/order`, both CSRF-checked. Look chats up with `listedChat()`,
+  not `visibleChats`. Tests: `tests/test_pinned_chats.py`, `node tests\test_pinned_chats.js`.
   Date headings in Chats can be folded. A folded heading still shows the open chat and
   chats with an unread result (`chatShownInGroup`). Weekday headings are keyed by date
   (`day-<date>`), so a folded Wednesday stays folded on the following days.
@@ -390,7 +409,7 @@ Known gaps, highest priority first:
   `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
   `node tests\test_mail_panel.js`, `node tests\test_startup_requests.js`,
   `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
-  `node tests\test_turn_steps.js` (context summaries as steps) and
+  `node tests\test_pinned_chats.js`, `node tests\test_turn_steps.js` (context summaries as steps) and
   `node tests\test_history_scroll.js` (older turns appearing above the view keep the
   turn in view in place; each reply is laid out once, `cv-measure` + `layoutOnce`,
   before `content-visibility: auto` may skip it).

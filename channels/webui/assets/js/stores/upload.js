@@ -28,16 +28,26 @@ const UPLOAD_STORE = {
         return this.dragCount > 0;
     },
 
-    dragEnter() {
+    // fork: a chat row dragged out of the sidebar (to pin it) is no upload: it must not
+    // show the drop overlay. the chat window still cancels it, as it does every drag, so
+    // a dropped link never navigates the page away
+    _chatRowDrag() {
+        return !!Alpine.store('chat')?.pinnedDrag?.id;
+    },
+
+    dragEnter(event) {
+        if (this._chatRowDrag()) return;
         this.dragCount++;
     },
 
     dragLeave(event, el) {
+        if (this._chatRowDrag()) return;
         if (event.relatedTarget && el.contains(event.relatedTarget)) return;
         this.dragCount = Math.max(0, this.dragCount - 1);
     },
 
     dragOver(event) {
+        if (!event?.dataTransfer || this._chatRowDrag()) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
     },

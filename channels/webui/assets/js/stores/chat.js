@@ -132,6 +132,10 @@ function chatState(chatId) {
     return CHAT_STATE[chatId];
 }
 
+// fork: no chat row being dragged. id: the dragged chat; over/after: the pinned row it
+// would drop before or after; pinning: it isn't pinned yet
+const NO_DRAG = { id: null, over: null, after: false, pinning: false };
+
 CHAT_STORE = {
     activateReactivity() { activateChatStateReactivity(); },
 
@@ -140,6 +144,11 @@ CHAT_STORE = {
      */
 
     visibleChats: [],
+    // fork: the selected category's pinned chats, in their order. the server sends them
+    // apart from the pages (exclude_pinned), so one on a later page is still at the top
+    pinnedChats: [],
+    // the pinned row being dragged, and the row it would drop before or after
+    pinnedDrag: { ...NO_DRAG },
     chatOffset: 0,
     chatLimit: 10,
     hasMoreChats: true,
@@ -304,7 +313,7 @@ CHAT_STORE = {
             this._showChat(cached);
         } else {
             // the sidebar entry has the title and category, so the header is right immediately
-            const listed = this.visibleChats.find(c => c.id === chatId);
+            const listed = this.listedChat(chatId);
             this.selectedChat = chatId;
             this.chat = listed ? { ...listed } : { id: chatId };
             if (listed) {
@@ -355,7 +364,7 @@ CHAT_STORE = {
 
         const moved = result.category !== this.selectedCategory;
         // a chat made in another tab or on another device isn't in this list yet
-        const listed = this.visibleChats.some(c => c.id === result.id);
+        const listed = !!this.listedChat(result.id);
         this.selectedCategory = result.category;
         this._showChat(result);
         // the list only holds the old category's chats: without this it reads "no chats"
@@ -588,17 +597,26 @@ CHAT_STORE = {
         // headings (chatListGroup). the server sends them most recently updated first, so
         // a new heading starts wherever the group changes
         const needle = (query || '').toLowerCase();
+        const matches = chat => chat.category === this.selectedCategory
+            && (chat.title || '').toLowerCase().includes(needle);
         const groups = [];
+        // fork: pinned chats come first, in their own order, and aren't repeated below
+        const pinned = this.pinnedChats.filter(matches);
+        if (pinned.length) {
+            groups.push({ id: 'pinned', key: 'pinned', label: 'Pinned', pinned: true, chats: pinned });
+        }
+        const pinnedIds = new Set(this.pinnedChats.map(c => c.id));
         for (const chat of this.visibleChats) {
-            if (chat.category !== this.selectedCategory) continue;
-            if (!(chat.title || '').toLowerCase().includes(needle)) continue;
+            if (!matches(chat) || pinnedIds.has(chat.id) || this.isPinned(chat)) continue;
             const { key, label } = chatListGroup(chat.updated);
             const last = groups[groups.length - 1];
             if (last && last.key === key) {
                 last.chats.push(chat);
             } else {
-                // id stays unique even if a group shows up twice (a list not yet resorted)
-                groups.push({ id: `${key}#${groups.length}`, key, label, chats: [chat] });
+                // id stays unique even if a group shows up twice (a list not yet resorted);
+                // counted without the Pinned group, so pinning doesn't rebuild every section
+                const n = groups.length - (pinned.length ? 1 : 0);
+                groups.push({ id: `${key}#${n}`, key, label, chats: [chat] });
             }
         }
         return groups;
@@ -657,6 +675,8 @@ CHAT_STORE = {
             }
 
             this.visibleChats = result.messages;
+            // an older backend (or the legacy fallback) sends no pinned list: nothing pinned
+            this.pinnedChats = result.pinned || [];
             this.chatOffset = result.messages.length;
             this.hasMoreChats = result.has_more;
             // the summary carries the metadata that used to be three separate
@@ -678,7 +698,7 @@ CHAT_STORE = {
         // already in flight makes loadMoreChats return at once: wait on a real timer
         // for it to land, since awaiting only microtasks never lets its reply in and
         // froze the page. stop when a page brings nothing new, or after a while
-        const shown = () => this.visibleChats.some(c => c.id === chatId);
+        const shown = () => !!this.listedChat(chatId);
         const deadline = Date.now() + 15000;
         while (!shown() && this.hasMoreChats && Date.now() < deadline) {
             if (this._chatsLoading || this._loadingMoreChats) {
@@ -739,12 +759,163 @@ CHAT_STORE = {
 
     async _fetchChatsPage(offset, limit) {
         const catParam = this.selectedCategory ? `&category=${encodeURIComponent(this.selectedCategory)}` : '';
-        return await simpleApiFetch(`/api/chats?offset=${offset}&limit=${limit}${catParam}`);
+        return await simpleApiFetch(`/api/chats?offset=${offset}&limit=${limit}${catParam}&exclude_pinned=1`);
     },
 
     async _fetchChatsSummary(offset, limit) {
         const catParam = this.selectedCategory ? `&category=${encodeURIComponent(this.selectedCategory)}` : '';
-        return await simpleApiFetch(`/api/chats/summary?offset=${offset}&limit=${limit}${catParam}`);
+        return await simpleApiFetch(
+            `/api/chats/summary?offset=${offset}&limit=${limit}${catParam}&exclude_pinned=1`);
+    },
+
+    // fork: the sidebar's entry for a chat, whether it's pinned or under a date heading
+    listedChat(chatId) {
+        return this.pinnedChats.find(c => c.id === chatId)
+            || this.visibleChats.find(c => c.id === chatId);
+    },
+
+    isPinned(chat) {
+        return chat?.pinned !== undefined && chat?.pinned !== null;
+    },
+
+    // the ids of the selected category's pinned chats, in the order they're shown
+    _pinnedIds() {
+        return this.pinnedChats.filter(c => c.category === this.selectedCategory).map(c => c.id);
+    },
+
+    // `order` (the category's pinned ids, this chat among them) pins it at that place
+    // instead of the end: a chat dropped into the Pinned section
+    async setPinned(chatId, pinned, order = null) {
+        if (!chatId) return false;
+        // show it at once; the reload below puts in the server's copy
+        if (pinned) {
+            const chat = this.listedChat(chatId) || (this.chat.id === chatId ? this.chat : null);
+            if (chat && !this.isPinned(chat)) {
+                const last = this.pinnedChats.reduce((n, c) => Math.max(n, c.pinned ?? -1), -1);
+                this.pinnedChats = [...this.pinnedChats, { ...chat, pinned: last + 1 }];
+                if (order) { this._orderPinned(order); }
+            }
+        } else {
+            const chat = this.pinnedChats.find(c => c.id === chatId);
+            this.pinnedChats = this.pinnedChats.filter(c => c.id !== chatId);
+            // the pages leave pinned chats out: list it under its date heading now,
+            // or it's gone from the sidebar until the reload lands
+            if (chat && !this.visibleChats.some(c => c.id === chatId)) {
+                const unpinned = { ...chat };
+                delete unpinned.pinned;
+                const at = this.visibleChats.findIndex(c => (c.updated || '') < (chat.updated || ''));
+                this.visibleChats.splice(at === -1 ? this.visibleChats.length : at, 0, unpinned);
+            }
+        }
+        let ok = true;
+        try {
+            await simpleApiPost(`/api/chat/pin/${encodeURIComponent(chatId)}`, { pinned });
+            if (pinned && order) { await simpleApiPost('/api/chats/pinned/order', { ids: order }); }
+        } catch (err) {
+            console.warn('chat pin not changed:', err);
+            ok = false;
+        }
+        await this._reloadAfterPin();
+        return ok;
+    },
+
+    // a failed reload leaves the list as it is shown; it never rejects the click handler
+    async _reloadAfterPin() {
+        try {
+            await this.reloadChats();
+        } catch (err) {
+            console.warn('chat list not reloaded:', err);
+        }
+    },
+
+    // dragging needs a mouse or pen: on touch a long press would start a native drag
+    // (pinning uses the pin button and Move up/down there)
+    canDragChats() {
+        return !!window.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches;
+    },
+
+    canMovePinned(chatId, delta) {
+        const ids = this._pinnedIds();
+        const at = ids.indexOf(chatId);
+        return at !== -1 && at + delta >= 0 && at + delta < ids.length;
+    },
+
+    // the row menu's Move up / Move down
+    async movePinned(chatId, delta) {
+        if (!this.canMovePinned(chatId, delta)) return false;
+        const ids = this._pinnedIds();
+        const at = ids.indexOf(chatId);
+        [ids[at], ids[at + delta]] = [ids[at + delta], ids[at]];
+        return await this.reorderPinned(ids);
+    },
+
+    // puts the listed pinned chats in this order in the sidebar, before the server has
+    // it, so a moved row doesn't jump back while the request runs
+    _orderPinned(ids) {
+        const rank = new Map(ids.map((id, i) => [id, i]));
+        const shown = this.pinnedChats.filter(c => rank.has(c.id))
+            .sort((a, b) => rank.get(a.id) - rank.get(b.id))
+            .map((c, i) => ({ ...c, pinned: i }));
+        this.pinnedChats = [...shown, ...this.pinnedChats.filter(c => !rank.has(c.id))];
+    },
+
+    async reorderPinned(ids) {
+        this._orderPinned(ids);
+        let ok = true;
+        try {
+            await simpleApiPost('/api/chats/pinned/order', { ids });
+        } catch (err) {
+            console.warn('pinned order not saved:', err);
+            ok = false;
+        }
+        await this._reloadAfterPin();
+        return ok;
+    },
+
+    // drag and drop (desktop; touch uses the pin button and Move up/down): a pinned row
+    // is dragged into order, and any other row dropped on a pinned one is pinned there
+    startChatDrag(event, chat) {
+        this.pinnedDrag = { ...NO_DRAG, id: chat.id, pinning: !this.isPinned(chat) };
+        if (event?.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            // Firefox starts no drag without data
+            event.dataTransfer.setData('text/plain', chat.id);
+        }
+    },
+
+    pinnedDragOver(event, chatId) {
+        const dragged = this.pinnedDrag.id;
+        if (!dragged || !this._pinnedIds().includes(chatId)) return;
+        event.preventDefault();
+        if (event.dataTransfer) { event.dataTransfer.dropEffect = 'move'; }
+        if (dragged === chatId) {
+            this.pinnedDrag = { ...this.pinnedDrag, over: null, after: false };
+            return;
+        }
+        const rect = event.currentTarget?.getBoundingClientRect?.();
+        const after = rect ? event.clientY > rect.top + rect.height / 2 : false;
+        if (this.pinnedDrag.over !== chatId || this.pinnedDrag.after !== after) {
+            this.pinnedDrag = { ...this.pinnedDrag, over: chatId, after };
+        }
+    },
+
+    async dropPinned(event) {
+        event?.preventDefault?.();
+        const { id, over, after, pinning } = this.pinnedDrag;
+        this.endPinnedDrag();
+        if (!id || !over || id === over) return false;
+        const current = this._pinnedIds();
+        const ids = current.filter(i => i !== id);
+        const at = ids.indexOf(over);
+        if (at === -1) return false;
+        ids.splice(after ? at + 1 : at, 0, id);
+        if (pinning) { return await this.setPinned(id, true, ids); }
+        if (ids.join() === current.join()) return false;
+        return await this.reorderPinned(ids);
+    },
+
+    endPinnedDrag() {
+        this.pinnedDrag = { ...NO_DRAG };
     },
 
     // fork: a double click (or the shortcut pressed twice) makes one chat: a call while
@@ -872,7 +1043,7 @@ CHAT_STORE = {
     async requestMove(chatId, targetCategory, fromCategory = null) {
         if (!chatId || !targetCategory) return false;
 
-        const listed = this.visibleChats.find(c => c.id === chatId);
+        const listed = this.listedChat(chatId);
         const source = fromCategory ?? listed?.category ?? (this.selectedChat === chatId ? this.chat.category : null);
         if (!source || source === targetCategory) return false;
 

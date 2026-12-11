@@ -46,7 +46,7 @@ def _reserved_name(name):
 
 
 def _csrf_ok(channel, request):
-    """fork: the unread-dot mutation is protected when login is enabled."""
+    """fork: the unread-dot and pin mutations are protected when login is enabled."""
     return (not channel.config.get("require_login", False)
             or security.verify_csrf(channel, request))
 
@@ -114,12 +114,36 @@ async def _set_category(uctx, chat_id, data, announce=None):
         if not chat_ops.category_allowed(category, metadata):
             return utils.api_result(f"That chat can't go in {category}", success=False)
 
+        entry = uctx.chat.data[index]
+        if _is_pinned(entry) and entry.get("category") != category:
+            # fork: its position was within the old category's pins; put it last
+            # among the new one's instead of at a place that may be taken
+            positions = [c["pinned"] for c in uctx.chat.data if _is_pinned(c)]
+            uctx.chat.set_pinned(max(positions) + 1, index=index)
         await uctx.chat.set("category", category, index=index)
         if announce:
             await announce({"type": "chat_metadata_updated", "id": chat_id, "category": category})
         return utils.api_result(success=True)
     except Exception as e:
         return utils.api_result(str(e), success=False)
+
+
+def _is_pinned(chat):
+    """fork: a pinned chat has a `pinned` position; unpinned chats have none."""
+    return chat.get("pinned") is not None
+
+
+def _pinned_order(chats):
+    """fork: pinned chats in their section's order (position, then newest first)."""
+    pinned = sorted((c for c in chats if _is_pinned(c)),
+                    key=lambda c: c.get("updated") or "", reverse=True)
+    return sorted(pinned, key=lambda c: c["pinned"])
+
+
+def _exclude_pinned(request):
+    """fork: the Chats panel lists pinned chats in their own section, so its pages
+    leave them out (the Check-ins and Meetings panels still ask for every chat)."""
+    return request.query_params.get("exclude_pinned") in ("1", "true")
 
 
 async def _mark_seen(channel, uctx, username, chat_id, request):
@@ -258,10 +282,16 @@ def register(app, channel):
         all_chats = uctx.chat.get_all()
         if category:
             all_chats = [c for c in all_chats if c.get("category") == category]
+        result = {}
+        if _exclude_pinned(request):
+            # fork: the sidebar's fallback when the summary fails: the pinned chats
+            # left out of the pages come whole, as the summary sends them
+            result["pinned"] = _pinned_order(all_chats)
+            all_chats = [c for c in all_chats if not _is_pinned(c)]
 
         paginated = all_chats[offset:offset + limit]
         has_more = offset + limit < len(all_chats)
-        return utils.api_result({"messages": paginated, "has_more": has_more}, success=True)
+        return utils.api_result({"messages": paginated, "has_more": has_more, **result}, success=True)
 
     @app.get("/api/chats/summary")
     async def get_chats_summary(request: fastapi.Request):
@@ -285,12 +315,16 @@ def register(app, channel):
                 unread[key] = unread.get(key, 0) + 1
 
         visible = [c for c in all_chats if not category or c.get("category") == category]
+        # fork: the category's pinned chats come whole and in order, wherever their
+        # last update would put them in the pages
+        pinned = _pinned_order(visible)
+        if _exclude_pinned(request):
+            visible = [c for c in visible if not _is_pinned(c)]
         paginated = visible[offset:offset + limit]
+        fields = ("metadata", "token_usage", "pinned")
         return utils.api_result({
-            "messages": [
-                listing.project_chat(c, extra_fields=("metadata", "token_usage"))
-                for c in paginated
-            ],
+            "messages": [listing.project_chat(c, extra_fields=fields) for c in paginated],
+            "pinned": [listing.project_chat(c, extra_fields=fields) for c in pinned],
             "has_more": offset + limit < len(visible),
             "categories": uctx.chat.get_categories(),
             "category_counts": counts,
@@ -591,6 +625,60 @@ def register(app, channel):
         uctx, username = await _get_uctx(channel, request)
         return await _set_category(uctx, chat_id, await request.json(),
                                    lambda message: _announce(channel, username, request, message))
+
+    @app.post("/api/chat/pin/{chat_id}")
+    async def chat_pin(chat_id: str, request: fastapi.Request):
+        """fork: pins a chat to the bottom of its category's Pinned section, or unpins it."""
+        uctx, username = await _get_uctx(channel, request)
+        if not _csrf_ok(channel, request):
+            return utils.api_result("CSRF token missing or invalid", success=False)
+        try:
+            data = await request.json()
+        except Exception:
+            data = None
+        pinned = data.get("pinned", True) if isinstance(data, dict) else None
+        if not isinstance(pinned, bool):
+            return utils.api_result("pinned must be true or false", success=False)
+
+        index = uctx.chat._find_index(chat_id)
+        if index is None:
+            return utils.api_result("Chat not found", success=False)
+
+        if pinned:
+            if _is_pinned(uctx.chat.data[index]):
+                return utils.api_result(success=True)
+            positions = [c["pinned"] for c in uctx.chat.data if _is_pinned(c)]
+            uctx.chat.set_pinned(max(positions, default=-1) + 1, index=index)
+        else:
+            uctx.chat.set_pinned(None, index=index)
+        await _announce(channel, username, request,
+                        {"type": "chat_metadata_updated", "id": chat_id, "pinned": pinned})
+        return utils.api_result(success=True)
+
+    @app.post("/api/chats/pinned/order")
+    async def chats_pinned_order(request: fastapi.Request):
+        """fork: puts the listed pinned chats in this order. Chats that aren't pinned,
+        or aren't the user's, are skipped; pinned chats left out keep their place."""
+        uctx, username = await _get_uctx(channel, request)
+        if not _csrf_ok(channel, request):
+            return utils.api_result("CSRF token missing or invalid", success=False)
+        try:
+            ids = (await request.json() or {}).get("ids")
+        except Exception:
+            ids = None
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return utils.api_result("ids must be a list of chat ids", success=False)
+
+        position = 0
+        for chat_id in dict.fromkeys(ids):
+            index = uctx.chat._find_index(chat_id)
+            if index is None or not _is_pinned(uctx.chat.data[index]):
+                continue
+            uctx.chat.set_pinned(position, index=index)
+            position += 1
+        await _announce(channel, username, request,
+                        {"type": "chat_metadata_updated", "pinned_order": True})
+        return utils.api_result(success=True)
 
     @app.post("/api/chat/seen/{chat_id}")
     async def chat_seen(chat_id: str, request: fastapi.Request):

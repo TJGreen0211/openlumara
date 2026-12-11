@@ -691,7 +691,7 @@ const responseSounds = new Set();
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || typeof Alpine === 'undefined') { return; }
     const chat = Alpine.store('chat');
-    const open = chat?.visibleChats?.find(c => c.id === chat.selectedChat);
+    const open = chat?.listedChat?.(chat.selectedChat);
     if (open?.metadata?.unread) { markChatSeen(open.id); }
 });
 

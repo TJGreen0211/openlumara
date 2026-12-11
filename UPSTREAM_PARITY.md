@@ -279,6 +279,9 @@ upstream changes in around them.
 - The `http` module's guard against reaching local addresses (`modules/http`).
 - Chat history paging (`tail` / `from` / `/turns`), date headings in the chat list, the
   `/` command popup, message timestamps.
+- Pinned chats: a Pinned section above the date headings in the Chats panel, in the
+  user's own order (`pinned` on each chat, `/api/chat/pin/*`, `/api/chats/pinned/order`,
+  `exclude_pinned` on the list routes). Upstream has no pinning.
 - `memory` in `core.modules.nonagentic`; the SQLite memory module.
 - Dependency installs report whether pip succeeded, and the base dependencies come from
   `requirements.txt` (upstream uses `pyproject.toml` and uv).

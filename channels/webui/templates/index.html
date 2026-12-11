@@ -168,8 +168,8 @@
 
                 <section id="chat-window"
                     :class="{ 'is-empty-chat': $store.ui.isNewChat }"
-                    @dragenter.prevent="$store.upload.dragEnter()"
-                    @dragover.prevent="$store.upload.dragOver()"
+                    @dragenter.prevent="$store.upload.dragEnter($event)"
+                    @dragover.prevent="$store.upload.dragOver($event)"
                     @dragleave="$store.upload.dragLeave($event, $el)"
                     @drop.prevent="$store.upload.handleDrop($event)"
                 >
