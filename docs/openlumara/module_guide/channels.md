@@ -1,4 +1,4 @@
-Channels are the easiest thing to make for openlumara. The core concept is very simple: A channel is code that takes user input, in any way you want, and then does something with that input. You can do anything, but the most common thing to do is to send that input to the AI via `self.send_stream()`, and then parse through the resulting tokens!
+Channels are the easiest thing to make for TJ-GPT. The core concept is very simple: A channel is code that takes user input, in any way you want, and then does something with that input. You can do anything, but the most common thing to do is to send that input to the AI via `self.send_stream()`, and then parse through the resulting tokens!
 
 Start with:
 ```
@@ -11,7 +11,7 @@ Then to define a channel, create a class that uses `core.channel.Channel` as its
 class MyChannel(core.channel.Channel):
 ```
 
-The main entry point of a channel is its run() method. That method gets launched during OpenLumara's boot sequence. It's the loop where you can take input and do something with it. You will have to ask for input in an asynchronous way to avoid blocking the rest of the program.
+The main entry point of a channel is its run() method. That method gets launched during TJ-GPT's boot sequence. It's the loop where you can take input and do something with it. You will have to ask for input in an asynchronous way to avoid blocking the rest of the program.
 
 ```
 class MyChannel(core.channel.Channel):

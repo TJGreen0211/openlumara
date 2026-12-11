@@ -1,6 +1,6 @@
 // standalone: node tests/test_sidebar_list_cards.js
 // Chats cards define the shared card look in core CSS. List panels opt in with
-// `sidebar-list-card`; Docs is a file tree and must keep its own row styling.
+// `sidebar-list-card`, the user's doc cards included; the bundled docs tree keeps its own rows.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -131,13 +131,19 @@ test('Calendar event cards keep row direction in module CSS', () => {
         '.cal-panel .cal-card', 'Calendar event card');
 });
 
-test('Docs stays a file tree without the shared card class', () => {
+test('Docs: the user\'s doc cards use the shared class, the bundled tree keeps its rows', () => {
+    // fork: "My docs" is a card list like the other panels; the bundled docs stay a file tree
     const template = 'modules/docs/webui/templates/sidebars/docs.html';
     const source = read(template);
 
-    assert.ok(source.includes('docs-tree'),
-        `${template}: expected the docs file tree to be present`);
-    assert.ok(!source.includes(SHARED_CLASS),
+    const cards = source.match(/<article\b[^>]*\bdocs-card\b[^>]*>/g) || [];
+    assert.equal(cards.length, 1, `${template}: expected one docs-card element`);
+    assert.ok(classTokens(cards[0].match(/class="([^"]*)"/)[1]).includes(SHARED_CLASS),
+        `${template}: docs cards must use ${SHARED_CLASS}`);
+
+    const treeStart = source.indexOf('class="docs-tree"');
+    assert.ok(treeStart >= 0, `${template}: expected the docs file tree to be present`);
+    assert.ok(!source.slice(treeStart).includes(SHARED_CLASS),
         `${template}: docs file-tree rows must not use ${SHARED_CLASS}`);
 });
 

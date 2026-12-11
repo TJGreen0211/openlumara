@@ -196,12 +196,9 @@ After those:
     and then removed embeddings). The panel's tag filter becomes the category filter;
     routes go through `_panel_*` (per user, soft delete, re-embedding on edit, keyword
     fallback while the model loads).
-  - Docs: follow upstream. The panel is for every user (as upstream), and upstream's
-    `docs/` folder and `["docs"]` default replace `openlumara_docs/`; existing
-    `config.yml` files that name `openlumara_docs` need migrating. Copy upstream's
-    `core.sandbox_open` / `sandbox_listdir` (keep the fork's Windows case handling in
-    `sandbox_path`), and upstream's route code, which also fixes the fork's folder-prefix
-    stripping. Keep the fork's system-prompt guard (`tests/test_prompt_modules.py`).
+  - Docs: followed upstream at first (its `docs/` folder replaced `openlumara_docs/`,
+    and `core.sandbox_open` / `sandbox_listdir` were copied, keeping the fork's Windows
+    case handling in `sandbox_path`). Since made per user: see "Keep ours".
 - **Meetings as a module** (done; `modules/meetings/`), built on the extension
   system. Upstream has no meetings feature, so nothing was copied; this is the fork's
   own code at upstream's module layout. Moved: `meets.js` (now a module script that
@@ -325,6 +322,20 @@ upstream changes in around them.
   `coder_file_read` returns PDF and Word text. The `pdf` module writes and edits PDFs.
   Upstream has no per-chat file store. Its `on_upload` hook replaces a file's message
   block and has no chat id, so it can't carry this.
+- Docs are per user (`modules/docs/`). Upstream's docs module reads folders the admin
+  lists in its `folders` setting, which every user shares. Here each user has their own
+  docs in `data/{username}/docs/`, uploaded and managed in the Docs tab (`My docs`).
+  Only the bundled OpenLumara docs (`docs/openlumara/`) are shared, read-only, and the
+  `folders` setting is gone. The system prompt lists each doc's name and one-line
+  description, never its contents; the AI reads a doc with `docs_read` when a task
+  matches. A doc added without a description gets one from the AI unless the user
+  switches that off; if the AI fails, the doc's first line is used. Docs reads PDF and
+  Word text itself, and `docs_save_from_chat` / `docs_copy_to_chat` move files between
+  a chat's files and the user's docs through the coder (`tests/test_docs_module.py`).
+- The bundled docs say TJ-GPT where upstream's say OpenLumara (the text of
+  `docs/openlumara/**/*.md`, the Docs tab's folder label, and the docs module's prompt
+  and tool descriptions). The folder path and the `openlumara` folder id stay upstream's.
+  Redo the rename when copying newer docs from upstream.
 - `token_threshold` adds no warning while `model.automatically_compress_context` is on:
   compression is automatic and invisible, so the AI must not tell the user to `/compress`.
   Upstream needs no check because its 0.7 compression threshold comes before the 0.8
@@ -350,8 +361,8 @@ upstream changes in around them.
 | `channels/webui/assets/js/stores/ui.js` sidebar fields and methods (`sidebarWidth`, `sidebarTab`, `startSidebarResize`, `resetSidebarWidth`, `setSidebarCollapsed`, `sidebarTabs`, `setSidebarTab`, `showSidebarPanel`, `cycleSidebarTab`) | `c1f5a135` | `setSidebarTab` handles module tabs; `followChatPanel` follows opened/reapplied chats only to rendered tabs; background reloads pass `follow: false`; `_updateViewportHeight` tracks the closed-keyboard viewport; `showSidebarPanel` uses `openSidebar`; `notify` for `toast`. The rest of the store is the fork's |
 | `channels/webui/assets/js/components/sidebar_swipe.js` | `c1f5a135` | `setOpen` goes through `openSidebar`/`closeSidebar` |
 | `core/functions.py` `sandbox_open()`, `sandbox_listdir()` (and `import errno`) | `c1f5a135` | none (only these functions; `sandbox_path` keeps the fork's Windows case-insensitive prefix check) |
-| `modules/docs/module.py` | `c1f5a135` | `on_system_prompt` is the fork's (respects `insert_system_prompt`, names the tools, the `tools_load("docs")` and OpenLumara hints), marked `fork:` |
-| `modules/docs/webui/` | `c1f5a135` | none |
+| `modules/docs/module.py` | `c1f5a135` | rewritten for per-user docs (see "Keep ours"): no `folders` setting, `user` and `openlumara` folders, descriptions in the prompt, upload/describe/rename/delete routes, PDF and Word text, the copy tools. Upstream's tool and route names are kept |
+| `modules/docs/webui/` | `c1f5a135` | the panel's "My docs" list (upload with descriptions, rename, download, delete, the AI-description switch); the viewer shows images. The OpenLumara tree is upstream's |
 | `docs/` (replaces the fork's `openlumara_docs/`) | `c1f5a135` | none. `core/config.py` `RENAMED_SETTING_VALUES` moves configs that name `openlumara_docs` to `docs` |
 | `channels/webui/templates/svg/pencil.svg` | `c1f5a135` | none |
 | `channels/webui/assets/css/modals/modals.css` `.modal` `height: fit-content` | `c1f5a135` | `.global-search-modal.modal` keeps `height: auto` (`global_search.css`, fork) |

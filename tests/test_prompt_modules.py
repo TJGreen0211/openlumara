@@ -122,7 +122,6 @@ models_mod = _load("models")
 channel_mod = _load("channel")
 chats_mod = _load("chats")
 coder_mod = _load("coder")
-docs_mod = _load("docs")
 
 
 def run(coro):
@@ -382,33 +381,6 @@ class CoderTest(unittest.TestCase):
         self.assertIn("image or video URL", coder_mod.Coder.media_import_url.__doc__)
 
 
-# ---------------------------------------------------------------------------
-# docs
-# ---------------------------------------------------------------------------
-class DocsTest(unittest.TestCase):
-    def setUp(self):
-        _state["dynamic_tool_loading"] = True
-
-    def test_prompt_names_tools_and_when_to_use_them(self):
-        prompt = run(docs_mod.Docs().on_system_prompt())
-        self.assertIn("docs_list", prompt)
-        self.assertIn("docs_read", prompt)
-        self.assertIn(": docs", prompt)
-        self.assertIn("OpenLumara itself", prompt)
-        self.assertIn('tools_load("docs")', prompt)
-
-    def test_no_tools_load_hint_without_dynamic_loading(self):
-        _state["dynamic_tool_loading"] = False
-        self.assertNotIn("tools_load", run(docs_mod.Docs().on_system_prompt()))
-
-    def test_custom_folders_without_the_openlumara_docs(self):
-        prompt = run(docs_mod.Docs(config={"folders": ["~/notes/recipes"]}).on_system_prompt())
-        self.assertIn(": recipes", prompt)
-        self.assertNotIn("OpenLumara itself", prompt)
-
-    def test_insert_system_prompt_setting_is_respected(self):
-        self.assertIsNone(run(docs_mod.Docs(config={"insert_system_prompt": False}).on_system_prompt()))
-
-
+# the docs module's prompt is tested in tests/test_docs_module.py
 if __name__ == "__main__":
     unittest.main()

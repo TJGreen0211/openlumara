@@ -1,6 +1,7 @@
 {# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
    doc viewer modal: renders a doc file (markdown via marked, fallback <pre>).
-   Auto-discovered, opened via $store.ui.openModal('doc_viewer'). #}
+   Auto-discovered, opened via $store.ui.openModal('doc_viewer').
+   fork: also shows images, and a note for files with no preview (fonts...). #}
 <template x-if="$store.ui.currentModal === 'doc_viewer' && $store.docsPanel && $store.docsPanel.viewer.open" x-cloak>
     <div class="modal doc-viewer-modal" @keydown.escape.window="$store.docsPanel.closeViewer()">
         <div class="header">
@@ -10,7 +11,13 @@
 
         <div class="doc-viewer-body">
             <div class="doc-viewer-error" x-show="$store.docsPanel.viewer.error" x-text="$store.docsPanel.viewer.error"></div>
-            <div class="doc-viewer-content" x-show="!$store.docsPanel.viewer.error" x-html="$store.docsPanel.viewer.html"></div>
+            <template x-if="!$store.docsPanel.viewer.error && $store.docsPanel.viewer.image">
+                <img class="doc-viewer-image" :src="$store.docsPanel.viewer.image" :alt="$store.docsPanel.viewer.path">
+            </template>
+            <div class="doc-viewer-note" x-show="!$store.docsPanel.viewer.error && $store.docsPanel.viewer.binary">
+                This file has no preview. Download it from the Docs tab.
+            </div>
+            <div class="doc-viewer-content" x-show="!$store.docsPanel.viewer.error && $store.docsPanel.viewer.html" x-html="$store.docsPanel.viewer.html"></div>
         </div>
     </div>
 </template>

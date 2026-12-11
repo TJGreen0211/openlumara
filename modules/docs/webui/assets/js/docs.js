@@ -1,7 +1,15 @@
 /* -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
    docs sidebar browser + viewer modal logic. Talks to /api/ext/docs/.
    the tree is kept flat (rows with a depth) so alpine can render it with
-   a single x-for; children are lazy-loaded on first expand and cached. */
+   a single x-for; children are lazy-loaded on first expand and cached.
+   fork: the "user" folder is the user's own docs: a flat list with
+   descriptions, uploads, rename, download and delete. "openlumara" is the
+   bundled, read-only tree. */
+const DOCS_USER_FOLDER = "user";
+// how often, and how many times, the list is reloaded while the AI writes descriptions
+const DOCS_PENDING_POLL_MS = 3000;
+const DOCS_PENDING_POLL_MAX = 60;
+
 const DOCS_PANEL = {
     folders: [],
     folder: "",
@@ -12,7 +20,24 @@ const DOCS_PANEL = {
     loading: false,
     loaded: false,
     error: "",
-    viewer: { open: false, folder: "", path: "", html: "", error: "" },
+    viewer: { open: false, folder: "", path: "", html: "", image: "", binary: false, error: "" },
+
+    // the user's own docs
+    docs: [],
+    autoDescribe: true,
+    maxFileSizeMb: 15,
+    staged: [],
+    uploading: false,
+    editing: null,
+    editText: "",
+    renaming: null,
+    renameText: "",
+    _pollTimer: null,
+    _pollCount: 0,
+
+    isUserFolder() {
+        return this.folder === DOCS_USER_FOLDER;
+    },
 
     async refresh(force = false) {
         if (!this.folders.length || force) {
@@ -31,8 +56,9 @@ const DOCS_PANEL = {
             this.folders = [];
         }
 
-        if (!this.folder && this.folders.length) {
-            this.folder = this.folders[0];
+        if (!this.folders.some(f => f.id === this.folder)) {
+            this.folder = this.folders.length ? this.folders[0].id : "";
+            this.loaded = false;
         }
     },
 
@@ -42,6 +68,9 @@ const DOCS_PANEL = {
         this.rootEntries = null;
         this.rows = [];
         this.loaded = false;
+        this.error = "";
+        this.editing = null;
+        this.renaming = null;
 
         if (this.folder) {
             await this.loadRoot();
@@ -49,6 +78,10 @@ const DOCS_PANEL = {
     },
 
     async loadRoot() {
+        if (this.isUserFolder()) {
+            return this.loadUserDocs();
+        }
+
         this.loading = true;
         this.error = "";
 
@@ -65,6 +98,197 @@ const DOCS_PANEL = {
             this.loading = false;
         }
     },
+
+    // ---- the user's own docs ----
+
+    async loadUserDocs(fromPoll = false, keepError = false) {
+        if (!fromPoll) {
+            this.loading = true;
+            if (!keepError) this.error = "";
+        }
+
+        try {
+            const data = await simpleApiFetch(`/api/ext/docs/list?folder=${DOCS_USER_FOLDER}`);
+            this.docs = data.docs || [];
+            this.autoDescribe = data.auto_describe !== false;
+            this.maxFileSizeMb = data.max_file_size_mb || this.maxFileSizeMb;
+            this.loaded = true;
+        } catch (e) {
+            this.error = this.errorText(e);
+        } finally {
+            this.loading = false;
+        }
+
+        this.pollWhilePending(fromPoll);
+    },
+
+    reloadAfterAction() {
+        // the list after an add, rename, delete or description change: an error the
+        // action showed stays in the footer
+        return this.loadUserDocs(false, true);
+    },
+
+    pollWhilePending(fromPoll) {
+        // descriptions the AI is still writing: reload until they're done
+        clearTimeout(this._pollTimer);
+        this._pollTimer = null;
+        if (!fromPoll) this._pollCount = 0;
+        if (!this.docs.some(d => d.pending) || this._pollCount >= DOCS_PENDING_POLL_MAX) return;
+        this._pollCount += 1;
+        this._pollTimer = setTimeout(() => {
+            if (this.isUserFolder()) this.loadUserDocs(true);
+        }, DOCS_PENDING_POLL_MS);
+    },
+
+    stageFiles(event) {
+        const input = event.target;
+        const files = Array.from(input.files || []);
+        input.value = "";
+        this.error = "";
+
+        const tooBig = files.filter(f => f.size > this.maxFileSizeMb * 1024 * 1024);
+        if (tooBig.length) {
+            this.error = `Docs can be at most ${this.maxFileSizeMb}MB: ${tooBig.map(f => f.name).join(", ")}`;
+        }
+        for (const file of files) {
+            if (!tooBig.includes(file)) {
+                this.staged.push({ file: file, name: file.name, description: "" });
+            }
+        }
+    },
+
+    cancelStaged() {
+        this.staged = [];
+    },
+
+    readAsBase64(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const result = String(reader.result || "");
+                resolve(result.slice(result.indexOf(",") + 1));
+            };
+            reader.onerror = () => reject(reader.error || new Error(`Couldn't read ${file.name}`));
+            reader.readAsDataURL(file);
+        });
+    },
+
+    async uploadStaged() {
+        if (this.uploading || !this.staged.length) return;
+        this.uploading = true;
+        this.error = "";
+        const failed = [];
+
+        for (const item of this.staged) {
+            try {
+                const data = await this.readAsBase64(item.file);
+                await simpleApiPost("/api/ext/docs/upload", {
+                    name: item.name,
+                    data: data,
+                    description: (item.description || "").trim(),
+                });
+            } catch (e) {
+                failed.push(item);
+                this.error = `${item.name}: ${this.errorText(e)}`;
+            }
+        }
+
+        // keep what failed, so it can be tried again
+        this.staged = failed;
+        this.uploading = false;
+        await this.reloadAfterAction();
+    },
+
+    startEdit(doc) {
+        this.renaming = null;
+        this.editing = doc.name;
+        this.editText = doc.pending ? "" : (doc.description || "");
+    },
+
+    async saveDescription(doc) {
+        const text = this.editText.trim();
+        if (!text) return;
+        // a failed save keeps the box open with what was typed
+        if (await this.post("describe", { name: doc.name, description: text })) {
+            this.editing = null;
+        }
+        await this.reloadAfterAction();
+    },
+
+    async describeWithAi(doc) {
+        if (await this.post("describe", { name: doc.name, ai: true })) {
+            this.editing = null;
+        }
+        await this.reloadAfterAction();
+    },
+
+    startRename(doc) {
+        this.editing = null;
+        this.renaming = doc.name;
+        this.renameText = doc.name;
+    },
+
+    async saveRename(doc) {
+        const text = this.renameText.trim();
+        if (!text || text === doc.name) {
+            this.renaming = null;
+            return;
+        }
+        if (await this.post("rename", { name: doc.name, new_name: text })) {
+            this.renaming = null;
+        }
+        await this.reloadAfterAction();
+    },
+
+    async remove(doc) {
+        if (!window.confirm(`Delete ${doc.name}? The AI can't use it after that.`)) return;
+        await this.post("delete", { name: doc.name });
+        await this.reloadAfterAction();
+    },
+
+    async setAutoDescribe(on) {
+        const previous = this.autoDescribe;
+        this.autoDescribe = on;
+        if (!(await this.post("settings", { auto_describe: on }))) {
+            this.autoDescribe = previous;
+        }
+    },
+
+    async download(doc) {
+        this.error = "";
+        try {
+            const data = await simpleApiFetch(`/api/ext/docs/download?name=${encodeURIComponent(doc.name)}`);
+            const bytes = Uint8Array.from(atob(data.data), c => c.charCodeAt(0));
+            const url = URL.createObjectURL(new Blob([bytes], { type: data.mime }));
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = data.name;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (e) {
+            this.error = this.errorText(e);
+        }
+    },
+
+    async post(route, body) {
+        // returns whether it worked; the error shows in the panel's footer
+        this.error = "";
+        try {
+            await simpleApiPost(`/api/ext/docs/${route}`, body);
+            return true;
+        } catch (e) {
+            this.error = this.errorText(e);
+            return false;
+        }
+    },
+
+    openUserDoc(doc) {
+        this.openFile({ path: doc.name });
+    },
+
+    // ---- the bundled tree ----
 
     toEntries(data) {
         const nameOf = (p) => p.split("/").filter(Boolean).pop() || p;
@@ -115,22 +339,31 @@ const DOCS_PANEL = {
         this.rebuild();
     },
 
+    // ---- the viewer ----
+
     async openFile(row) {
-        this.viewer = { open: true, folder: this.folder, path: row.path, html: "", error: "" };
+        this.viewer = { open: true, folder: this.folder, path: row.path, html: "", image: "", binary: false, error: "" };
         Alpine.store("ui").openModal("doc_viewer");
 
         try {
             const data = await simpleApiFetch(`/api/ext/docs/read?folder=${encodeURIComponent(this.folder)}&path=${encodeURIComponent(row.path)}`);
-            this.viewer.html = this.render(data.content || "");
+            if (data.kind === "image") {
+                this.viewer.image = data.data_url;
+            } else if (data.kind === "binary") {
+                this.viewer.binary = true;
+            } else {
+                this.viewer.html = this.render(data.content || "", data.markdown !== false);
+            }
         } catch (e) {
             this.viewer.error = this.errorText(e);
         }
     },
 
-    render(content) {
+    render(content, markdown = true) {
         // marked + DOMPurify ship with the core webui; fall back to a
-        // <pre> if either is absent
-        if (typeof marked !== "undefined" && marked.parse && typeof DOMPurify !== "undefined") {
+        // <pre> if either is absent. text pulled out of PDFs and Word
+        // documents isn't markdown, so it's shown as it is
+        if (markdown && typeof marked !== "undefined" && marked.parse && typeof DOMPurify !== "undefined") {
             try {
                 return DOMPurify.sanitize(marked.parse(content));
             } catch (e) { /* fall through */ }
@@ -144,7 +377,7 @@ const DOCS_PANEL = {
     },
 
     closeViewer() {
-        this.viewer = { open: false, folder: "", path: "", html: "", error: "" };
+        this.viewer = { open: false, folder: "", path: "", html: "", image: "", binary: false, error: "" };
         Alpine.store("ui").closeModal();
     },
 

@@ -1,57 +1,167 @@
 {# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
    docs sidebar tab: folder dropdown + lazy file tree, files open in the
-   doc_viewer modal. logic lives in assets/js/docs.js (DOCS_PANEL). #}
+   doc_viewer modal. logic lives in assets/js/docs.js (DOCS_PANEL).
+   fork: "My docs" is the user's own docs (upload, descriptions, rename,
+   download, delete); "OpenLumara" is the bundled, read-only tree. #}
 <div class="docs-panel" x-data="docsPanelComponent()" x-intersect.enter="refresh()">
 
     <div class="docs-header">
         <span class="docs-title">Docs</span>
-        <button type="button" class="docs-icon-btn" title="Refresh" @click="refresh(true)">
-            {% include 'svg/reload.svg' %}
-        </button>
+        <div class="docs-header-actions">
+            <button type="button" class="docs-icon-btn" title="Add docs" aria-label="Add docs"
+                    x-show="isUserFolder()" @click="$refs.docsUpload.click()">
+                {% include 'svg/add.svg' %}
+            </button>
+            <button type="button" class="docs-icon-btn" title="Refresh" aria-label="Refresh docs" @click="refresh(true)">
+                {% include 'svg/reload.svg' %}
+            </button>
+        </div>
+        <input type="file" multiple hidden x-ref="docsUpload" @change="stageFiles($event)">
     </div>
 
-    <div class="docs-folder">
-        <select class="docs-select" aria-label="Documentation folder" x-model="folder" @change="onFolderChange()">
-            <template x-for="f in folders" :key="f">
-                <option :value="f" x-text="f"></option>
+    <div class="docs-folder" x-show="folders.length > 1">
+        <select class="docs-select" aria-label="Docs folder" x-model="folder" @change="onFolderChange()">
+            <template x-for="f in folders" :key="f.id">
+                <option :value="f.id" x-text="f.label"></option>
             </template>
         </select>
     </div>
 
-    <div class="docs-tree">
-        <template x-if="loading">
-            <div class="docs-empty">loading..</div>
-        </template>
-
-        <template x-if="!loading && !folder">
-            <div class="docs-empty">no doc folders configured in the docs module settings</div>
-        </template>
-
-        <template x-if="!loading && folder && rows.length === 0">
-            <div class="docs-empty">this folder is empty</div>
-        </template>
-
-        <template x-for="row in rows" :key="row.path">
-            <div
-                class="docs-row"
-                :class="{ file: !row.dir }"
-                :style="`padding-left: ${8 + row.depth * 14}px`"
-                @click="row.dir ? toggle(row) : openFile(row)"
-                :title="row.path"
-            >
-                <span class="docs-chevron" x-show="row.dir" :class="{ open: expanded[row.path] }">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                </span>
-                <span class="docs-icon" x-show="row.dir">
-                    {% include 'svg/folder.svg' %}
-                </span>
-                <span class="docs-icon" x-show="!row.dir">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-                </span>
-                <span class="docs-name" x-text="row.name"></span>
+    {# ---- the user's own docs ---- #}
+    <template x-if="isUserFolder()">
+        <div class="docs-user">
+            <div class="docs-staged" x-show="staged.length" x-cloak>
+                <template x-for="(item, i) in staged" :key="i">
+                    <div class="docs-staged-item">
+                        <div class="docs-staged-name" x-text="item.name"></div>
+                        <textarea
+                            class="docs-input"
+                            rows="2"
+                            :placeholder="autoDescribe ? 'Description (optional: the AI writes one if left empty)' : 'Description (optional: the first line is used if left empty)'"
+                            :aria-label="`Description of ${item.name}`"
+                            x-model="item.description"
+                        ></textarea>
+                    </div>
+                </template>
+                <div class="docs-staged-actions">
+                    <button type="button" class="docs-action" @click="cancelStaged()" :disabled="!!uploading">Cancel</button>
+                    <button type="button" class="docs-action primary" @click="uploadStaged()" :disabled="!!uploading"
+                            x-text="uploading ? 'Adding..' : (staged.length > 1 ? `Add ${staged.length} docs` : 'Add doc')"></button>
+                </div>
             </div>
-        </template>
-    </div>
+
+            <div class="docs-list">
+                <template x-if="loading && !docs.length">
+                    <div class="docs-empty">loading..</div>
+                </template>
+
+                <template x-if="!loading && !docs.length && !staged.length">
+                    <div class="docs-empty">
+                        Add files the AI should use in every chat: guidelines, templates, logos, fonts.
+                        The AI sees each doc's description and reads it when a task needs it.
+                    </div>
+                </template>
+
+                <template x-for="doc in docs" :key="doc.name">
+                    <article class="docs-card sidebar-list-card">
+                        <template x-if="renaming !== doc.name">
+                            <div class="docs-card-top">
+                                <button type="button" class="docs-card-name" :title="`Open ${doc.name}`" @click="openUserDoc(doc)">
+                                    <span class="docs-icon">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                                    </span>
+                                    <span class="docs-name" x-text="doc.name"></span>
+                                </button>
+                                <div class="docs-actions">
+                                    <button type="button" class="docs-action icon" title="Edit description" aria-label="Edit description" @click="startEdit(doc)">
+                                        {% include 'svg/pencil.svg' %}
+                                    </button>
+                                    <button type="button" class="docs-action icon" title="Rename" aria-label="Rename" @click="startRename(doc)">
+                                        {% include 'svg/edit.svg' %}
+                                    </button>
+                                    <button type="button" class="docs-action icon" title="Download" aria-label="Download" @click="download(doc)">
+                                        {% include 'svg/download.svg' %}
+                                    </button>
+                                    <button type="button" class="docs-action icon danger" title="Delete" aria-label="Delete" @click="remove(doc)">
+                                        {% include 'svg/trash.svg' %}
+                                    </button>
+                                </div>
+                            </div>
+                        </template>
+
+                        <template x-if="renaming === doc.name">
+                            <form class="docs-inline-form" @submit.prevent="saveRename(doc)">
+                                <input type="text" class="docs-input" aria-label="New name" x-model="renameText"
+                                       x-init="$nextTick(() => $el.focus())" @keydown.escape="renaming = null">
+                                <div class="docs-inline-actions">
+                                    <button type="button" class="docs-action" @click="renaming = null">Cancel</button>
+                                    <button type="submit" class="docs-action primary" :disabled="!renameText.trim()">Rename</button>
+                                </div>
+                            </form>
+                        </template>
+
+                        <template x-if="editing !== doc.name">
+                            <p class="docs-description" :class="{ pending: doc.pending }"
+                               x-text="doc.pending ? 'Writing a description..' : doc.description"></p>
+                        </template>
+
+                        <template x-if="editing === doc.name">
+                            <form class="docs-inline-form" @submit.prevent="saveDescription(doc)">
+                                <textarea class="docs-input" rows="3" aria-label="Description" x-model="editText"
+                                          placeholder="What this doc is and when the AI should use it"
+                                          x-init="$nextTick(() => $el.focus())" @keydown.escape="editing = null"></textarea>
+                                <div class="docs-inline-actions">
+                                    <button type="button" class="docs-action" @click="editing = null">Cancel</button>
+                                    <button type="button" class="docs-action" title="Have the AI write a new description" @click="describeWithAi(doc)"
+                                            x-show="doc.kind !== 'image' && doc.kind !== 'font'">Write with AI</button>
+                                    <button type="submit" class="docs-action primary" :disabled="!editText.trim()">Save</button>
+                                </div>
+                            </form>
+                        </template>
+                    </article>
+                </template>
+            </div>
+
+            <label class="docs-toggle">
+                <input type="checkbox" :checked="autoDescribe" @change="setAutoDescribe($event.target.checked)">
+                <span>Have the AI write missing descriptions</span>
+            </label>
+        </div>
+    </template>
+
+    {# ---- OpenLumara's bundled docs ---- #}
+    <template x-if="!isUserFolder()">
+        <div class="docs-tree">
+            <template x-if="loading">
+                <div class="docs-empty">loading..</div>
+            </template>
+
+            <template x-if="!loading && folder && rows.length === 0">
+                <div class="docs-empty">this folder is empty</div>
+            </template>
+
+            <template x-for="row in rows" :key="row.path">
+                <div
+                    class="docs-row"
+                    :class="{ file: !row.dir }"
+                    :style="`padding-left: ${8 + row.depth * 14}px`"
+                    @click="row.dir ? toggle(row) : openFile(row)"
+                    :title="row.path"
+                >
+                    <span class="docs-chevron" x-show="row.dir" :class="{ open: expanded[row.path] }">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                    </span>
+                    <span class="docs-icon" x-show="row.dir">
+                        {% include 'svg/folder.svg' %}
+                    </span>
+                    <span class="docs-icon" x-show="!row.dir">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    </span>
+                    <span class="docs-name" x-text="row.name"></span>
+                </div>
+            </template>
+        </div>
+    </template>
 
     <div class="docs-footer" x-show="error" x-text="error"></div>
 </div>

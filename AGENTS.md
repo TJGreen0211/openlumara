@@ -16,6 +16,10 @@ row whenever you copy from upstream.
 
 ## Run and verify
 
+- **Production runs on Linux**; development happens on Windows. Code that passes here must
+  also be right on Linux: file names are case-sensitive there (`Foo.md` and `foo.md` are
+  two files), `os.rename` silently replaces an existing file, and paths use `/`. Where
+  behaviour differs, cover the Linux case in tests, not only what this box does.
 - `run.bat` / `run.sh` create `venv`, install `requirements.txt`, then run `python main.py`.
   Linux gotcha: `run.sh` checks `.venv` but creates `venv`, so setup repeats every invocation;
   use `venv/bin/python main.py ...` directly after first setup.
@@ -64,9 +68,13 @@ sets the instance up and most settings apply to every user. Regular users get on
 own data and a small set of personal preferences. Module and channel settings, and which
 modules/channels are enabled, are admin-only, and more settings should move behind admin
 over time. Don't add new per-user settings unless they are personal preferences.
+User data is never shared between users: the only shared content is the bundled
+OpenLumara docs (`docs/openlumara/`). Anything else that is shared is a leftover from
+the per-user work; fix it when you come across it (the known ones are listed below).
 
 Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
-notes, calendar, connected iCloud or Outlook calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
+notes, docs (`docs/`, with `.docs.json` holding descriptions and the user's AI-description switch),
+calendar, connected iCloud or Outlook calendar, scheduler jobs, mail accounts/templates, greeting cache, detected
 timezone, coder sandboxes (`per_user_sandboxes`, default on) including each chat's files, and config in
 `PER_USER_KEYS` / `PER_USER_CORE_KEYS` (`core/config.py`).
 
@@ -191,6 +199,20 @@ Known gaps, highest priority first:
   takes every file type (`_save_site_media(any_type=True)`). Its URL import, placeholder
   replace and chat-attachment copies stay images/video only. Tests:
   `tests/test_site_media.py`, `tests/test_pdf_module.py`, `node tests\test_artifact_store.js`.
+- Docs (`modules/docs/`, fork rewrite): each user's own reference files in
+  `data/{username}/docs/`, managed in the Docs tab ("My docs": upload with an optional
+  description, rename, download, delete), plus the shared read-only OpenLumara docs.
+  The system prompt lists each doc's name and one-line description only, never contents,
+  capped at 30. A doc added without a description gets an AI-written one in the
+  background (`_describe_in_background`) unless the user's switch is off; on any AI
+  failure or a restart the first line or file kind stays. Tools: `docs_list`, `docs_read`
+  (text, PDF, Word; long docs in parts), `docs_describe`, `docs_save_from_chat` and
+  `docs_copy_to_chat` (chat files or a site's media, via the coder while it's on).
+  There's no `folders` setting: admin-configured shared folders were a per-user miss.
+  A failed read of `.docs.json` never saves an empty index over the descriptions: a corrupt
+  or deleted file is replaced by the last good copy (a corrupt one is first moved aside,
+  `.docs.json.corrupt-<time>`), and one that can't be opened gives the last good copy or
+  an error. File reads and base64 in the docs routes run in a worker thread.
 - Check-ins and Calendar card actions stay visible on touch/coarse-pointer devices and
   with keyboard focus (`:focus-within`), rather than only on hover. A Check-ins action
   error survives the panel reload that follows the action.
@@ -421,8 +443,10 @@ Known gaps, highest priority first:
   which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
-  `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
-  `node tests\test_mail_panel.js`, `node tests\test_calendar_panel.js` (connected calendar's
+  `node tests\test_sidebar_list_cards.js` (panels share the Chats card class; the bundled
+  docs tree doesn't), `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
+  `node tests\test_mail_panel.js`, `node tests\test_docs_panel.js` (action errors survive the
+  list reload), `node tests\test_calendar_panel.js` (connected calendar's
   events, read only, ongoing events), `node tests\test_startup_requests.js`,
   `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
   `node tests\test_pinned_chats.js`, `node tests\test_turn_steps.js` (context summaries as steps) and

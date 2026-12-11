@@ -1,4 +1,4 @@
-Making modules for openlumara requires basic python coding knowledge, (or of course you can just have your AI make it for you). But once you get the hang of it, it's really easy and really powerful!
+Making modules for TJ-GPT requires basic python coding knowledge, (or of course you can just have your AI make it for you). But once you get the hang of it, it's really easy and really powerful!
 
 First of all, start every file with
 ```
