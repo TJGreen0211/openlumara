@@ -92,7 +92,8 @@ UI_STORE = {
     get isNewChat() {
         const chat = Alpine.store('chat');
         const runs = Alpine.store('runs');
-        if (chat.selectedChat == null) { return false; }
+        // the ui store registers (and starts watching this) before chat and runs
+        if (!chat || !runs || chat.selectedChat == null) { return false; }
         return chat.turnHistory?.length === 0 &&
             !chat.chatLoading &&
             !runs.isBusy(chat.selectedChat) &&
@@ -163,8 +164,25 @@ UI_STORE = {
             window.addEventListener('resize', () => this._updateViewportHeight());
         }
         for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
-            document.addEventListener(type, () => { this._lastGestureAt = Date.now(); },
-                { capture: true, passive: true });
+            document.addEventListener(type, (event) => {
+                this._lastGestureAt = Date.now();
+                // a tap on the focused composer raises the keyboard without a
+                // focusin; collapse now, as the focusin below does
+                const input = document.getElementById('user-input');
+                if (this.isMobile && !this._composerKeyboardOpen && input &&
+                    document.activeElement === input && input.contains(event.target)) {
+                    this._setComposerKeyboard(true);
+                    this._updateViewportHeight();
+                }
+            }, { capture: true, passive: true });
+        }
+        // sending the first message (or opening a blank chat) with the keyboard up
+        // swaps the lifted blank-chat composer for the fitted layout, or back
+        if (typeof Alpine.effect === 'function') {
+            Alpine.effect(() => {
+                void this.isNewChat;
+                requestAnimationFrame(() => this._updateViewportHeight());
+            });
         }
         window.addEventListener('orientationchange', () => {
             this._layoutHeight = window.innerHeight;
@@ -186,7 +204,10 @@ UI_STORE = {
                 if (document.activeElement?.id === 'user-input') return;
                 this._composerFocused = false;
                 clearTimeout(this._keyboardCloseTimer);
-                this._keyboardCloseTimer = setTimeout(() => this._setComposerKeyboard(false), 320);
+                this._keyboardCloseTimer = setTimeout(() => {
+                    this._setComposerKeyboard(false);
+                    this._updateViewportHeight();
+                }, 320);
             }, 0);
         });
         window.addEventListener('popstate', (event) => {
@@ -200,6 +221,23 @@ UI_STORE = {
     },
 
     _updateViewportHeight() {
+        const viewport = window.visualViewport;
+        const input = document.getElementById('user-input');
+
+        if (!this.isMobile && this._composerKeyboardOpen) {
+            this._setComposerKeyboard(false);
+        }
+
+        // focusin only catches a keyboard raised by the tap that focuses the
+        // composer. one raised on a composer that already had focus (Android's
+        // back gesture hides the keyboard without blurring) arrives as a
+        // viewport shrink instead; with the composer focused that is the keyboard.
+        if (this.isMobile && !this._composerKeyboardOpen && input && viewport &&
+            document.activeElement === input && (viewport.scale || 1) < 1.01 &&
+            Math.max(this._layoutHeight, window.innerHeight) - viewport.height > 150) {
+            this._setComposerKeyboard(true);
+        }
+
         // while the keyboard is open, a browser that ignores overlays-content may
         // shrink innerHeight: keep the resting height so the page never reflows.
         // once it closes, track the real viewport so the layout shrinks back.
@@ -207,26 +245,49 @@ UI_STORE = {
             ? Math.max(this._layoutHeight, window.innerHeight)
             : window.innerHeight;
         const layoutHeight = this._layoutHeight;
-        document.documentElement.style.setProperty('--visual-viewport-height', `${layoutHeight}px`);
 
-        // with overlays-content the layout stays put while the keyboard covers
-        // part of it; lift the composer just enough to stay above that overlay
+        // the keyboard covers the bottom of the page (overlays-content, and iOS
+        // always) and the browser pans the view to keep the composer in sight, so
+        // a chat's bottom composer would float wherever the pan left it. outside
+        // the blank chat, fit the app to the visible area and follow its pan.
+        const keyboard = this.isMobile && this._composerKeyboardOpen;
+        const follow = !!(keyboard && viewport && !this.isNewChat);
+        const height = follow ? Math.round(viewport.height) : layoutHeight;
+        const top = follow ? Math.max(0, Math.round(viewport.offsetTop || 0)) : 0;
+        const root = document.documentElement;
+        const messages = follow ? document.getElementById('messages') : null;
+        const atBottom = !!messages &&
+            messages.scrollHeight - messages.scrollTop - messages.clientHeight < this.scrollThreshold;
+        root.style.setProperty('--visual-viewport-height', `${height}px`);
+        root.style.setProperty('--visual-viewport-top', `${top}px`);
+        root.classList.toggle('composer-keyboard-follow', follow);
+        // the list just got shorter: keep the newest message above the composer
+        if (atBottom) messages.scrollTop = messages.scrollHeight;
+
+        // the blank chat keeps its resting layout, so its centred composer never
+        // reflows; lift it just enough to stay above the keyboard instead
         let lift = 0;
-        const input = document.getElementById('user-input');
-        if (this.isMobile && this._composerKeyboardOpen && input) {
-            const viewport = window.visualViewport;
+        if (keyboard && !follow && input) {
             const visibleBottom = (viewport?.offsetTop || 0) +
                 (viewport?.height || layoutHeight);
-            const rootStyle = getComputedStyle(document.documentElement);
-            const currentLift = parseFloat(rootStyle.getPropertyValue('--composer-lift')) || 0;
+            // the lift animates (welcome.css), and the keyboard sends resizes
+            // while it does: take the region's offset as drawn right now, not
+            // the target in --composer-lift, or the composer settles off the keyboard
+            const region = input.closest('.input-region') || input;
+            const currentLift = this._translateY(getComputedStyle(region).transform);
             const untransformedBottom = input.getBoundingClientRect().bottom - currentLift;
             lift = Math.min(0, Math.round(visibleBottom - untransformedBottom));
         }
-        document.documentElement.style.setProperty('--composer-lift', `${lift}px`);
+        root.style.setProperty('--composer-lift', `${lift}px`);
+    },
 
-        if (!this.isMobile && this._composerKeyboardOpen) {
-            this._setComposerKeyboard(false);
-        }
+    // the vertical offset of a computed transform ("none", matrix() or matrix3d())
+    _translateY(transform) {
+        const match = /^matrix(3d)?\(([^)]*)\)$/.exec(String(transform || '').trim());
+        if (!match) return 0;
+        const values = match[2].split(',').map(Number);
+        const value = match[1] ? values[13] : values[5];
+        return Number.isFinite(value) ? value : 0;
     },
 
     _setComposerKeyboard(open) {

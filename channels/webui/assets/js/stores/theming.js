@@ -165,7 +165,7 @@ THEME_STORE = {
     _cacheStyle() {
         // viewport measurements also live on the root; replaying stale ones
         // would mis-size the layout until the ui store re-measures
-        const skip = new Set(['--visual-viewport-height', '--composer-lift']);
+        const skip = new Set(['--visual-viewport-height', '--visual-viewport-top', '--composer-lift']);
         const style = document.documentElement.style;
         const vars = {};
         for (let i = 0; i < style.length; i++) {

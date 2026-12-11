@@ -33,6 +33,9 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
     const fetched = [];
     const posted = [];
     const styleValues = {};
+    const rootClasses = new Set();
+    // extra elements by id (e.g. user-input) for the viewport tests
+    const elements = {};
     const buttons = fakeTabButtons(tabs);
     const chats = {
         'chat-w': { id: 'chat-w', category: 'work', turn_history: [] },
@@ -54,16 +57,24 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
         Promise, JSON, Math, Date, Map, Set,
         Object, Array, Number, String, Boolean, RegExp, performance,
         document: {
-            getElementById: id => (id === 'messages' ? messagesEl : null),
+            getElementById: id => (id === 'messages' ? messagesEl : (elements[id] || null)),
+            activeElement: null,
             querySelector: () => null,
             querySelectorAll: (selector) => selector === '.sidebar-tab-list .sidebar-tab[data-tab]'
                 ? buttons : [],
             addEventListener() {},
             documentElement: {
                 style: { setProperty(name, value) { styleValues[name] = String(value); } },
-                classList: { toggle() {} },
+                classList: {
+                    toggle(name, force) {
+                        const on = force === undefined ? !rootClasses.has(name) : !!force;
+                        if (on) { rootClasses.add(name); } else { rootClasses.delete(name); }
+                        return on;
+                    },
+                },
             },
         },
+        getComputedStyle: el => ({ transform: el?.computedTransform || 'none', getPropertyValue: () => '' }),
         window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, dispatchEvent() {} },
         CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
         localStorage: {
@@ -129,7 +140,7 @@ function makeEnv({ withUi = false, storage = {}, tabs = TAB_ORDER, fetchImpl = n
     if (withUi) { stores.ui = context.UI_STORE; }
     return {
         chat: stores.chat, ui: stores.ui, storage, fetched, posted, styleValues,
-        window: context.window,
+        window: context.window, document: context.document, rootClasses, elements,
     };
 }
 
@@ -525,6 +536,96 @@ await check('_updateViewportHeight keeps the resting height while the composer k
     assert.equal(env.ui._layoutHeight, 900);
     assert.equal(env.styleValues['--visual-viewport-height'], '900px');
     assert.equal(env.ui._composerKeyboardOpen, true, 'keyboard state is preserved');
+});
+
+// a fake #user-input inside a (possibly mid-animation) .input-region
+function fakeComposer({ bottom, regionTransform = 'none' }) {
+    const region = { computedTransform: regionTransform };
+    return {
+        closest: selector => (selector === '.input-region' ? region : null),
+        getBoundingClientRect: () => ({ bottom }),
+        contains: () => true,
+    };
+}
+
+await check('keyboard in a chat fits the app to the visible area and follows its pan', async () => {
+    const env = makeEnv({ withUi: true });
+    env.ui.isMobile = true;
+    env.ui._composerKeyboardOpen = true;
+    env.ui._layoutHeight = 844;
+    env.window.innerHeight = 844;
+    // a chat with messages; the browser panned the view 40px to show the composer
+    env.window.visualViewport = { height: 500.4, offsetTop: 40, scale: 1 };
+    env.elements['user-input'] = fakeComposer({ bottom: 830 });
+    env.ui._updateViewportHeight();
+    assert.equal(env.ui.isNewChat, false);
+    assert.equal(env.styleValues['--visual-viewport-height'], '500px');
+    assert.equal(env.styleValues['--visual-viewport-top'], '40px');
+    assert.equal(env.styleValues['--composer-lift'], '0px', 'the fitted layout needs no lift');
+    assert.ok(env.rootClasses.has('composer-keyboard-follow'));
+
+    // the keyboard closes: back to the resting layout
+    env.ui._setComposerKeyboard(false);
+    env.window.visualViewport = { height: 844, offsetTop: 0, scale: 1 };
+    env.ui._updateViewportHeight();
+    assert.equal(env.styleValues['--visual-viewport-height'], '844px');
+    assert.equal(env.styleValues['--visual-viewport-top'], '0px');
+    assert.ok(!env.rootClasses.has('composer-keyboard-follow'));
+});
+
+await check('keyboard in a blank chat keeps the resting layout and lifts from the drawn offset', async () => {
+    const env = makeEnv({ withUi: true });
+    env.chat.selectedChat = 'chat-new';
+    env.chat.turnHistory = [];
+    env.chat.chatLoading = false;
+    env.ui.isMobile = true;
+    env.ui._composerKeyboardOpen = true;
+    env.ui._layoutHeight = 844;
+    env.window.innerHeight = 844;
+    env.window.visualViewport = { height: 500, offsetTop: 0, scale: 1 };
+    // halfway through the lift's transition: drawn 60px up while the target
+    // (--composer-lift) is already further; the drawn offset is what counts
+    env.styleValues['--composer-lift'] = '-200px';
+    env.elements['user-input'] = fakeComposer({
+        bottom: 700 - 60, regionTransform: 'matrix(1, 0, 0, 1, 0, -60)',
+    });
+    env.ui._updateViewportHeight();
+    assert.equal(env.ui.isNewChat, true);
+    assert.equal(env.styleValues['--visual-viewport-height'], '844px');
+    assert.equal(env.styleValues['--composer-lift'], '-200px', 'resting bottom 700 lifted to 500');
+    assert.ok(!env.rootClasses.has('composer-keyboard-follow'));
+});
+
+await check('a keyboard raised on the already-focused composer is detected from the shrink', async () => {
+    const env = makeEnv({ withUi: true });
+    env.ui.isMobile = true;
+    env.ui._layoutHeight = 844;
+    env.window.innerHeight = 844;
+    const input = fakeComposer({ bottom: 830 });
+    env.elements['user-input'] = input;
+    env.document.activeElement = input;
+    env.window.visualViewport = { height: 520, offsetTop: 0, scale: 1 };
+    env.ui._updateViewportHeight();
+    assert.equal(env.ui._composerKeyboardOpen, true);
+    assert.equal(env.styleValues['--visual-viewport-height'], '520px');
+
+    // pinch zoom shrinks the visual viewport too; that is not a keyboard
+    const zoomed = makeEnv({ withUi: true });
+    zoomed.ui.isMobile = true;
+    zoomed.ui._layoutHeight = 844;
+    zoomed.window.innerHeight = 844;
+    zoomed.elements['user-input'] = input;
+    zoomed.document.activeElement = input;
+    zoomed.window.visualViewport = { height: 422, offsetTop: 0, scale: 2 };
+    zoomed.ui._updateViewportHeight();
+    assert.equal(zoomed.ui._composerKeyboardOpen, false);
+});
+
+await check('_translateY reads 2d and 3d computed transforms', async () => {
+    const env = makeEnv({ withUi: true });
+    assert.equal(env.ui._translateY('none'), 0);
+    assert.equal(env.ui._translateY('matrix(1, 0, 0, 1, 0, -42.5)'), -42.5);
+    assert.equal(env.ui._translateY('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -7, 0, 1)'), -7);
 });
 
 // a fake #messages: scrollTop clamps like a real scroll container's

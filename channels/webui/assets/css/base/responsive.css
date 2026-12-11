@@ -34,6 +34,16 @@
         gap: 0;
     }
 
+    /* keyboard up in a chat (ui._updateViewportHeight): the keyboard overlays the
+       page and the browser pans the view, so pin the app to the visible area,
+       sized and placed from visualViewport, with the composer on the keyboard */
+    html.composer-keyboard-follow #main-wrapper {
+        position: fixed;
+        top: var(--visual-viewport-top, 0px);
+        left: 0;
+        right: 0;
+    }
+
     /* tap-outside layer for the mobile sidebar */
     .sidebar-backdrop {
         position: fixed;
