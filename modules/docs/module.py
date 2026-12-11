@@ -757,6 +757,13 @@ when a task calls for it. Each user has their own docs. TJ-GPT's own documentati
             data = await asyncio.to_thread(self._read_base64, full)
             mime = mimetypes.guess_type(full)[0] or "application/octet-stream"
             return {"path": path, "kind": "image", "data_url": f"data:{mime};base64,{data}"}
+        if kind == "pdf":
+            # fork: the viewer shows the PDF itself, layout and all (the AI still reads its text).
+            # a file bigger than an upload may be (added by hand) is offered as a download instead
+            if os.path.getsize(full) > max(self._max_bytes(), PREVIEW_LIMIT):
+                return {"path": path, "kind": "binary"}
+            data = await asyncio.to_thread(self._read_base64, full)
+            return {"path": path, "kind": "pdf", "data": data}
         try:
             text = await asyncio.to_thread(self._extract_text, full)
         except Exception:

@@ -202,6 +202,11 @@ Known gaps, highest priority first:
 - Docs (`modules/docs/`, fork rewrite): each user's own reference files in
   `data/{username}/docs/`, managed in the Docs tab ("My docs": upload with an optional
   description, rename, download, delete), plus the shared read-only OpenLumara docs.
+  A click anywhere on a doc card opens it in the viewer, like the chat cards; PDFs show
+  as themselves (a `blob:` URL in an iframe, the browser's PDF viewer), not their text.
+  The card decides by where the click came from (`openFromCard`), not `@click.stop`:
+  a form's Cancel closes it, and Alpine removes the form and its stop listener while the
+  click is still bubbling, so the card would get it.
   The system prompt lists each doc's name and one-line description only, never contents,
   capped at 30. A doc added without a description gets an AI-written one in the
   background (`_describe_in_background`) unless the user's switch is off; on any AI
@@ -446,7 +451,7 @@ Known gaps, highest priority first:
   `node tests\test_sidebar_list_cards.js` (panels share the Chats card class; the bundled
   docs tree doesn't), `node tests\test_checkins_panel.js`, `node tests\test_meetings_panel.js`,
   `node tests\test_mail_panel.js`, `node tests\test_docs_panel.js` (action errors survive the
-  list reload), `node tests\test_calendar_panel.js` (connected calendar's
+  list reload, card clicks, the PDF viewer), `node tests\test_calendar_panel.js` (connected calendar's
   events, read only, ongoing events), `node tests\test_startup_requests.js`,
   `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
   `node tests\test_pinned_chats.js`, `node tests\test_turn_steps.js` (context summaries as steps) and

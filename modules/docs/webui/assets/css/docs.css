@@ -201,8 +201,19 @@
     cursor: pointer;
 }
 
-.docs-panel .docs-card-name:hover .docs-name {
-    text-decoration: underline;
+/* like the chat cards, the whole card opens the doc; not while it holds a form */
+.docs-panel .docs-card {
+    cursor: pointer;
+}
+
+.docs-panel .docs-card.is-editing {
+    cursor: default;
+}
+
+.docs-panel .docs-card-name:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
 }
 
 /* like the chat rows: the actions cover the end of the name on hover or keyboard
@@ -468,6 +479,26 @@
     display: block;
     max-width: 100%;
     margin: 0 auto;
+}
+
+/* a PDF gets a wider modal and fills the body, in the browser's own PDF viewer */
+.doc-viewer-modal.has-pdf {
+    max-width: min(1000px, 96vw);
+    width: 100%;
+}
+
+.doc-viewer-modal.has-pdf .doc-viewer-body {
+    padding: 0;
+    max-height: none;
+    overflow: hidden;
+}
+
+.doc-viewer-modal .doc-viewer-pdf {
+    display: block;
+    width: 100%;
+    height: 75vh;
+    border: 0;
+    background: #fff;
 }
 
 .doc-viewer-modal .doc-viewer-note {

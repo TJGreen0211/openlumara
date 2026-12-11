@@ -1,9 +1,11 @@
 {# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
    doc viewer modal: renders a doc file (markdown via marked, fallback <pre>).
    Auto-discovered, opened via $store.ui.openModal('doc_viewer').
-   fork: also shows images, and a note for files with no preview (fonts...). #}
+   fork: also shows images, PDFs in the browser's own PDF viewer, and a note for files
+   with no preview (fonts...). #}
 <template x-if="$store.ui.currentModal === 'doc_viewer' && $store.docsPanel && $store.docsPanel.viewer.open" x-cloak>
-    <div class="modal doc-viewer-modal" @keydown.escape.window="$store.docsPanel.closeViewer()">
+    <div class="modal doc-viewer-modal" :class="{ 'has-pdf': !!$store.docsPanel.viewer.pdf }"
+         @keydown.escape.window="$store.docsPanel.closeViewer()">
         <div class="header">
             <h2 class="doc-viewer-title" x-text="$store.docsPanel.viewer.path"></h2>
             <button class="close" @click="$store.docsPanel.closeViewer()" aria-label="Close document">&times;</button>
@@ -11,6 +13,9 @@
 
         <div class="doc-viewer-body">
             <div class="doc-viewer-error" x-show="$store.docsPanel.viewer.error" x-text="$store.docsPanel.viewer.error"></div>
+            <template x-if="!$store.docsPanel.viewer.error && $store.docsPanel.viewer.pdf">
+                <iframe class="doc-viewer-pdf" :src="$store.docsPanel.viewer.pdf" :title="$store.docsPanel.viewer.path"></iframe>
+            </template>
             <template x-if="!$store.docsPanel.viewer.error && $store.docsPanel.viewer.image">
                 <img class="doc-viewer-image" :src="$store.docsPanel.viewer.image" :alt="$store.docsPanel.viewer.path">
             </template>

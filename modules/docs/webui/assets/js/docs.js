@@ -10,6 +10,16 @@ const DOCS_USER_FOLDER = "user";
 const DOCS_PENDING_POLL_MS = 3000;
 const DOCS_PENDING_POLL_MAX = 60;
 
+function docsEmptyViewer(open = false, folder = "", path = "") {
+    // pdf is a blob: URL for the browser's own PDF viewer, revoked when the viewer closes
+    return { open, folder, path, html: "", image: "", pdf: "", binary: false, error: "" };
+}
+
+function docsBase64ToBlob(data, mime) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    return new Blob([bytes], { type: mime });
+}
+
 const DOCS_PANEL = {
     folders: [],
     folder: "",
@@ -20,7 +30,9 @@ const DOCS_PANEL = {
     loading: false,
     loaded: false,
     error: "",
-    viewer: { open: false, folder: "", path: "", html: "", image: "", binary: false, error: "" },
+    viewer: docsEmptyViewer(),
+    // counts viewer opens, so a slow read can't fill a viewer opened after it
+    _viewerToken: 0,
 
     // the user's own docs
     docs: [],
@@ -258,8 +270,7 @@ const DOCS_PANEL = {
         this.error = "";
         try {
             const data = await simpleApiFetch(`/api/ext/docs/download?name=${encodeURIComponent(doc.name)}`);
-            const bytes = Uint8Array.from(atob(data.data), c => c.charCodeAt(0));
-            const url = URL.createObjectURL(new Blob([bytes], { type: data.mime }));
+            const url = URL.createObjectURL(docsBase64ToBlob(data.data, data.mime));
             const link = document.createElement("a");
             link.href = url;
             link.download = data.name;
@@ -286,6 +297,17 @@ const DOCS_PANEL = {
 
     openUserDoc(doc) {
         this.openFile({ path: doc.name });
+    },
+
+    openFromCard(event, doc) {
+        // like the chat cards, a click anywhere on a doc card opens it; the action buttons and
+        // the rename/description forms keep their clicks. checked by where the click came from,
+        // not with @click.stop: a Cancel click closes its form, and Alpine removes the form, and
+        // the stop listener with it, while the click is still on its way up to the card
+        const target = event && event.target;
+        if (target && target.closest && target.closest(".docs-actions, .docs-inline-form")) return;
+        if (this.renaming === doc.name || this.editing === doc.name) return;
+        this.openUserDoc(doc);
     },
 
     // ---- the bundled tree ----
@@ -342,12 +364,18 @@ const DOCS_PANEL = {
     // ---- the viewer ----
 
     async openFile(row) {
-        this.viewer = { open: true, folder: this.folder, path: row.path, html: "", image: "", binary: false, error: "" };
+        this.releasePdf();
+        const token = ++this._viewerToken;
+        this.viewer = docsEmptyViewer(true, this.folder, row.path);
         Alpine.store("ui").openModal("doc_viewer");
 
         try {
             const data = await simpleApiFetch(`/api/ext/docs/read?folder=${encodeURIComponent(this.folder)}&path=${encodeURIComponent(row.path)}`);
-            if (data.kind === "image") {
+            if (token !== this._viewerToken) return;  // closed, or another doc opened
+            if (data.kind === "pdf") {
+                // the PDF itself, in the browser's viewer: layout, colours and images included
+                this.viewer.pdf = URL.createObjectURL(docsBase64ToBlob(data.data, "application/pdf"));
+            } else if (data.kind === "image") {
                 this.viewer.image = data.data_url;
             } else if (data.kind === "binary") {
                 this.viewer.binary = true;
@@ -355,8 +383,12 @@ const DOCS_PANEL = {
                 this.viewer.html = this.render(data.content || "", data.markdown !== false);
             }
         } catch (e) {
-            this.viewer.error = this.errorText(e);
+            if (token === this._viewerToken) this.viewer.error = this.errorText(e);
         }
+    },
+
+    releasePdf() {
+        if (this.viewer.pdf) URL.revokeObjectURL(this.viewer.pdf);
     },
 
     render(content, markdown = true) {
@@ -377,7 +409,9 @@ const DOCS_PANEL = {
     },
 
     closeViewer() {
-        this.viewer = { open: false, folder: "", path: "", html: "", image: "", binary: false, error: "" };
+        this.releasePdf();
+        this._viewerToken += 1;
+        this.viewer = docsEmptyViewer();
         Alpine.store("ui").closeModal();
     },
 

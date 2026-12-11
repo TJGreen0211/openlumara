@@ -63,10 +63,15 @@
                 </template>
 
                 <template x-for="doc in docs" :key="doc.name">
-                    <article class="docs-card sidebar-list-card">
+                    {# like the chat cards, a click anywhere on the card opens the doc; the
+                       actions and the rename/description forms keep their clicks (openFromCard) #}
+                    <article class="docs-card sidebar-list-card"
+                             :class="{ 'is-editing': renaming === doc.name || editing === doc.name }"
+                             @click="openFromCard($event, doc)">
                         <template x-if="renaming !== doc.name">
                             <div class="docs-card-top">
-                                <button type="button" class="docs-card-name" :title="`Open ${doc.name}`" @click="openUserDoc(doc)">
+                                {# a button for the keyboard: its click reaches the card #}
+                                <button type="button" class="docs-card-name" :title="`Open ${doc.name}`">
                                     <span class="docs-icon">
                                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
                                     </span>

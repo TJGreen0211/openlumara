@@ -616,6 +616,34 @@ class ManageRoutesTest(_Base):
         self.assertEqual(font["kind"], "binary")
         self.assertEqual(base64.b64decode(download["data"]), PNG)
 
+    def test_the_viewer_gets_a_pdf_as_the_file_itself(self):
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        pdf = buffer.getvalue()
+        docs = _make()
+
+        async def scenario():
+            await docs._route_upload(body=_upload_body("guide.pdf", pdf, "d"))
+            return await docs._route_read(query={"folder": "user", "path": "guide.pdf"})
+
+        read = run(_as("alice", scenario))
+        self.assertEqual(read["kind"], "pdf")
+        self.assertEqual(base64.b64decode(read["data"]), pdf)
+        self.assertNotIn("content", read)
+
+    def test_a_pdf_too_big_to_preview_is_offered_as_a_download(self):
+        docs = _make(max_file_size_mb=1)
+
+        async def scenario():
+            await docs._route_upload(body=_upload_body("guide.pdf", b"%PDF-1.7\n", "d"))
+            with mock.patch.object(docs_mod.os.path, "getsize", return_value=docs_mod.PREVIEW_LIMIT + 1):
+                return await docs._route_read(query={"folder": "user", "path": "guide.pdf"})
+
+        self.assertEqual(run(_as("alice", scenario)), {"path": "guide.pdf", "kind": "binary"})
+
     def test_route_methods(self):
         expected = {"_route_folders": ("folders", "GET"), "_route_list": ("list", "GET"),
                     "_route_read": ("read", "GET"), "_route_download": ("download", "GET"),
