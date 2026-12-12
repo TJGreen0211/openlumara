@@ -127,10 +127,14 @@
                                            placeholder="you@icloud.com" x-model="$store.calendar.form.username">
                                 </div>
 
-                                <div class="item">
+                                <div class="item" x-data="{ revealed: false }">
                                     <label for="calendar-password">App-specific password</label>
-                                    <input id="calendar-password" type="password" autocomplete="new-password"
-                                           placeholder="abcd-efgh-ijkl-mnop" x-model="$store.calendar.form.password">
+                                    <div class="secret-input-wrap has-toggle">
+                                        <input id="calendar-password" :type="revealed ? 'text' : 'password'"
+                                               autocomplete="new-password" placeholder="abcd-efgh-ijkl-mnop"
+                                               x-model="$store.calendar.form.password">
+                                        {% include 'modals/settings/reveal_toggle.html' %}
+                                    </div>
                                 </div>
 
                                 <p class="mail-help">

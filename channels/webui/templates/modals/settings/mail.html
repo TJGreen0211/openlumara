@@ -178,11 +178,14 @@
                                        x-model="$store.mail.form.email">
                             </div>
 
-                            <div class="item">
+                            <div class="item" x-data="{ revealed: false }">
                                 <label for="mail-password" x-text="$store.mail.isGmail ? 'App password' : 'Password'"></label>
-                                <input id="mail-password" type="password" autocomplete="new-password"
-                                       :placeholder="$store.mail.isGmail ? 'abcd efgh ijkl mnop' : ''"
-                                       x-model="$store.mail.form.password">
+                                <div class="secret-input-wrap has-toggle">
+                                    <input id="mail-password" :type="revealed ? 'text' : 'password'" autocomplete="new-password"
+                                           :placeholder="$store.mail.isGmail ? 'abcd efgh ijkl mnop' : ''"
+                                           x-model="$store.mail.form.password">
+                                    {% include 'modals/settings/reveal_toggle.html' %}
+                                </div>
                             </div>
 
                             <template x-if="!$store.mail.isGmail">
