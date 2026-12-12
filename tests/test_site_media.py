@@ -10,8 +10,10 @@ bootstrapped.
 
 Run:  venv\\Scripts\\python tests\\test_site_media.py
 """
+import base64
 import contextvars
 import importlib.util
+import json
 import os
 import shutil
 import sys
@@ -49,8 +51,12 @@ class _ModuleBase:
         self.name = "under_test"
         self.config = _FakeConfig({})
 
-    def result(self, data, success=True):
-        return {"success": success, "data": data}
+    def result(self, data, success=True, images=None):
+        result = {"success": success, "data": data}
+        if images:
+            # as core.module.Module.result: shown to the AI after the tool results
+            result["_images"] = list(images)
+        return result
 
 
 def _command(*args, **kwargs):
@@ -555,6 +561,7 @@ class ChatFilesTest(_TmpSandbox):
         self.addCleanup(_core_mod.current_execution.reset, token)
         prompt = await self.coder._chat_files_prompt()
         self.assertIn(f"sandbox '{self.sb}', folder 'chat-files/c1/': brief.pdf", prompt)
+        self.assertIn("coder_view_image", prompt)
         self.assertIn("save the result as a new file", prompt)
         # read-only mode doesn't tell the AI to write files
         self.coder.config.set("read-only", True)
@@ -597,12 +604,77 @@ class ChatFilesTest(_TmpSandbox):
         self.assertEqual(location, {"sandbox": self.sb, "folder": "chat-files/c9"})
         self.assertIn("chat-files/c9/brief.pdf, chat-files/c9/logo.png", note)
         self.assertNotIn("empty.txt", note)
+        # an attached image is in the message itself: the note says so, so the AI
+        # doesn't go to its file tools to see it
+        self.assertIn("attached images are in this message", note)
+        note, _ = await webui_mod.webui_utils.save_attachments_to_chat(self.coder, "c9", [("brief.pdf", b"%PDF-1")])
+        self.assertNotIn("images", note)
 
         self.coder.config.set("save_chat_files", False)
         self.assertEqual(await webui_mod.webui_utils.save_attachments_to_chat(
             self.coder, "c9", [("a.txt", b"x")]), (None, None))
         self.assertEqual(await webui_mod.webui_utils.save_attachments_to_chat(
             None, "c9", [("a.txt", b"x")]), (None, None))
+
+    async def test_view_image_shows_the_ai_an_image(self):
+        await self.coder._save_chat_file("c1", "photo.png", PNG)
+        result = await self.coder.view_image(self.sb, "chat-files/c1/photo.png")
+        self.assertTrue(result["success"], result)
+        self.assertNotIn("base64", result["data"])
+        self.assertEqual(result["_images"], [{
+            "name": "chat-files/c1/photo.png",
+            "url": "data:image/png;base64," + base64.b64encode(PNG).decode()}])
+        jpeg = await self.coder._save_chat_file("c1", "cam.jpeg", JPEG)
+        self.assertTrue((await self.coder.view_image(self.sb, jpeg["path"]))["_images"][0]["url"]
+                        .startswith("data:image/jpeg;base64,"))
+
+    async def test_view_image_refusals(self):
+        bmp = b"BM" + b"\x00" * 64
+        files = {"logo.svg": SVG, "notes.txt": b"hello", "scan.bmp": bmp}
+        for name, data in files.items():
+            await self.coder._save_chat_file("c1", name, data)
+
+        def refused(result, text):
+            self.assertFalse(result["success"], result)
+            self.assertNotIn("_images", result)
+            self.assertIn(text, result["data"])
+
+        refused(await self.coder.view_image(self.sb, "chat-files/c1/logo.svg"), "coder_file_read")
+        refused(await self.coder.view_image(self.sb, "chat-files/c1/notes.txt"), "isn't an image")
+        refused(await self.coder.view_image(self.sb, "chat-files/c1/scan.bmp"), "image/bmp")
+        refused(await self.coder.view_image(self.sb, "chat-files/c1/missing.png"), "does not exist")
+        refused(await self.coder.view_image(self.sb, "../outside.png"), "")
+
+        await self.coder._save_chat_file("c1", "big.png", PNG)
+        self.coder.view_image_max_mb = 0
+        self.addCleanup(delattr, self.coder, "view_image_max_mb")
+        refused(await self.coder.view_image(self.sb, "chat-files/c1/big.png"), "too large")
+
+    async def test_reading_an_image_as_text_points_to_view_image(self):
+        await self.coder._save_chat_file("c1", "photo.png", PNG)
+        result = await self.coder.file_read(self.sb, "chat-files/c1/photo.png")
+        self.assertFalse(result["success"])
+        self.assertIn("coder_view_image", result["data"])
+
+        prompt_listing = await self.coder._list_chat_files("c1")
+        self.assertEqual([f["name"] for f in prompt_listing["files"]], ["photo.png"])
+
+    async def test_view_image_result_reaches_the_ai(self):
+        # coder -> toolcalls.split_tool_images -> context.with_tool_images: the whole path
+        import importlib.util as util
+        loaded = {}
+        for name, rel in (("toolcalls", "core/toolcalls.py"), ("context", "core/context.py")):
+            spec = util.spec_from_file_location(f"ol_{name}_media_test", os.path.join(ROOT, *rel.split("/")))
+            loaded[name] = util.module_from_spec(spec)
+            spec.loader.exec_module(loaded[name])
+
+        await self.coder._save_chat_file("c1", "photo.png", PNG)
+        response = await self.coder.view_image(self.sb, "chat-files/c1/photo.png")
+        rest, images = loaded["toolcalls"].split_tool_images(response)
+        tool = {"role": "tool", "tool_call_id": "v", "content": json.dumps(rest), "_metadata": {"images": images}}
+        sent = loaded["context"].with_tool_images([{"role": "user", "content": "look"}, tool])
+        self.assertEqual(sent[-1]["content"][1]["image_url"]["url"],
+                         "data:image/png;base64," + base64.b64encode(PNG).decode())
 
     async def test_deleting_a_chat_deletes_its_files(self):
         await self.coder._save_chat_file("c1", "a.txt", b"x")

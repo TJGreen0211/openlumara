@@ -4,6 +4,19 @@ import json_repair
 import asyncio
 import copy
 
+
+def split_tool_images(func_response):
+    """fork: (the tool result without its images, the images). images are what
+    Module.result(images=...) put under "_images": [{"name", "url"}]"""
+    if not isinstance(func_response, dict) or "_images" not in func_response:
+        return func_response, []
+    func_response = dict(func_response)
+    images = func_response.pop("_images") or []
+    images = [i for i in images if isinstance(i, dict) and isinstance(i.get("url"), str)
+              and i["url"].startswith("data:image/")]
+    return func_response, images
+
+
 class ToolcallManager:
     def __init__(self, channel):
         self.channel = channel
@@ -258,6 +271,10 @@ class ToolcallManager:
                 # instead of recording a bogus "null" tool response
                 return
 
+            # fork: images a tool returned (Module.result(images=...)) go on the tool
+            # message's metadata, not into its text: Context.get() shows them to the AI
+            func_response, images = split_tool_images(func_response)
+
             if isinstance(func_response, str):
                 func_response_str = func_response
             else:
@@ -268,6 +285,8 @@ class ToolcallManager:
                 "tool_call_id": tool_call_dict['id'],
                 "content": func_response_str
             }
+            if images:
+                tool_response["_metadata"] = {"images": images}
 
             yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": func_response_str}
             await self.channel.context.chat.messages.add(tool_response)

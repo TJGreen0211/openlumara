@@ -167,12 +167,17 @@ class Module:
 
         return True
 
-    def result(self, data, success=True):
-        """unified way of returning tool results"""
-        return {
+    def result(self, data, success=True, images=None):
+        """unified way of returning tool results.
+        fork: images ([{"name", "url"}], url a data:image/... URL) are shown to the AI
+        after the tool results, as the API only takes images in user messages"""
+        result = {
             "status": "success" if success else "error",
             "content": data
         }
+        if images:
+            result["_images"] = list(images)
+        return result
 
     async def on_system_prompt(self):
         """This method will insert its return value into the system prompt if something is returned (defaults to None)"""

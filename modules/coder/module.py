@@ -696,7 +696,8 @@ class Coder(core.module.Module):
         return (
             "## Files in this chat\n"
             f"This chat's files are in sandbox '{listing['sandbox']}', folder '{listing['folder']}/': {names}. "
-            "Read them with coder_file_read (PDF and Word files come back as text). "
+            "Read them with coder_file_read (PDF and Word files come back as text), and look at "
+            "images with coder_view_image. "
             f"{editing}The user opens and downloads everything in that folder "
             "from the Files tab of the artifacts panel."
         )
@@ -718,8 +719,32 @@ class Coder(core.module.Module):
                 return f.read()
         except UnicodeDecodeError:
             kind = filetype.guess(path)
+            if kind and kind.mime.startswith("image/"):
+                # the AI reached for the text reader to look at a picture
+                raise ValueError(f"This is an image ({kind.mime}): look at it with coder_view_image instead")
             what = f"a {kind.mime} file" if kind else "a binary file"
             raise ValueError(f"This is {what}, which can't be read as text")
+
+    # the image types every vision API takes, and the largest file view_image sends
+    viewable_images = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+    view_image_max_mb = 20
+
+    def _image_for_ai(self, path: str, label: str):
+        """an image file as {"name", "url"} for Module.result(images=...)"""
+        import base64
+
+        kind = filetype.guess(path)
+        if not kind or not kind.mime.startswith("image/"):
+            if path.lower().endswith(".svg"):
+                raise ValueError("An SVG is text: read it with coder_file_read")
+            raise ValueError("This isn't an image file")
+        if kind.mime not in self.viewable_images:
+            raise ValueError(f"This is a {kind.mime} image, which can't be shown. PNG, JPEG, GIF and WebP can")
+        if os.path.getsize(path) > self.view_image_max_mb * 1024 * 1024:
+            raise ValueError(f"This image is over {self.view_image_max_mb} MB, too large to show")
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode("ascii")
+        return {"name": label, "url": f"data:{kind.mime};base64,{data}"}
 
     def _pdf_text(self, path: str):
         from pypdf import PdfReader
@@ -1202,6 +1227,20 @@ class Coder(core.module.Module):
         except Exception as e:
             # FAWK KUAH
             return self.result(str(e), success=False)
+
+    @core.module.tool
+    async def view_image(self, sandbox: str, path: str):
+        """Shows you an image file (PNG, JPEG, GIF or WebP) so you can look at it: a photo in this
+        chat's files, a site's media, anything in a sandbox. Images attached to the user's message
+        are already in it, so look at those directly. Use this for an image you only have a path for."""
+        try:
+            target_path = await self._get_sandbox_subpath(sandbox, path)
+            if not os.path.isfile(target_path):
+                return self.result(f"{path} does not exist", success=False)
+            image = await asyncio.to_thread(self._image_for_ai, target_path, path)
+        except Exception as e:
+            return self.result(str(e), success=False)
+        return self.result(f"Showing {path}: it follows the tool results.", images=[image])
 
     @core.module.tool
     async def file_read(self, sandbox: str, path: str, line_start: int = None, line_end: int = None):

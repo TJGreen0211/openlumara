@@ -10,6 +10,7 @@ import base64
 import os
 
 import core
+import filetype
 
 
 def serialize_for_json(obj):
@@ -183,9 +184,12 @@ async def save_attachments_to_chat(coder, chat_id, files_list):
 
     saved = []
     location = None
+    images = False
     for filename, data in files_list:
         if not data:
             continue
+        kind = filetype.guess(data)
+        images = images or bool(kind and kind.mime.startswith("image/"))
         try:
             result = await coder._save_chat_file(chat_id, filename, data)
         except Exception as e:
@@ -199,6 +203,10 @@ async def save_attachments_to_chat(coder, chat_id, files_list):
 
     note = (f"[The attached files were saved in this chat's files (sandbox '{location['sandbox']}'): "
             + ", ".join(saved) + "]")
+    if images:
+        # the saved copy's path must not send the AI to its file tools to see a picture
+        # it already has: the attached image is in this message
+        note += "\n[The attached images are in this message: look at them here. Their saved copies are for file work.]"
     return note, location
 
 

@@ -40,6 +40,11 @@ class TurnCollector:
             # files and into the tool_calls sent to the API
             msg = dict(msg)
 
+            # fork: images a tool returned are for the AI. their data stays out of what
+            # channels load (the WebUI's chat payload)
+            if (msg.get('_metadata') or {}).get('images'):
+                msg['_metadata'] = {k: v for k, v in msg['_metadata'].items() if k != 'images'}
+
             role = msg.get('role')
 
             # add the index to the message so that it can be directly targeted no matter which turn it is in

@@ -188,7 +188,16 @@ Known gaps, highest priority first:
   (`utils.save_attachments_to_chat`, the coder's `save_chat_files` setting). The message
   keeps `_metadata.chat_files` and an `attachment_note` listing the paths. The coder's
   system prompt lists the running chat's files. `coder_file_read` returns PDF and Word
-  text. Deleting a chat deletes its folder (`utils.delete_chat_files`, all three delete
+  text; on an image it points to `coder_view_image`, which shows the AI a PNG, JPEG, GIF or
+  WebP file (up to 20 MB) through the tool-image hook: `Module.result(images=[{"name", "url"}])`
+  (a `data:image/` URL) -> `core/toolcalls.py` `split_tool_images()` keeps it on the tool
+  message's `_metadata.images` -> `core/context.py` `with_tool_images()` sends it in a user
+  message after that run of tool results (APIs only take images in user messages, and tool
+  results must follow their call). The stored history gets no such message, and
+  `core/turns.py` leaves the image data out of what the browser loads. Earlier messages keep
+  their images (upstream `d4a17af4`): never strip them again, or an image posted in chat is
+  lost at the AI's first tool call. A chat-attachment note tells the AI attached images are
+  in the message itself. Tests: `tests/test_tool_images.py`. Deleting a chat deletes its folder (`utils.delete_chat_files`, all three delete
   paths). The chat-file routes and attachment saving take only one of the user's own chats
   (nothing would ever delete files saved under another id), and only while the coder module
   is on (`utils.enabled_coder`: a module switched off stays loaded until a restart). The `pdf` module (`fpdf2`, off by default) writes PDFs from Markdown-style text

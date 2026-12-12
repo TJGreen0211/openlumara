@@ -128,6 +128,40 @@ def is_turn_start(message):
     return not (metadata.get("is_cmd") or metadata.get("signal") or metadata.get("ghost") or metadata.get("hide"))
 
 
+def tool_images(message):
+    """fork: the images a tool result carries: [{"name", "url"}] ("url" a data: URL).
+    toolcalls.py keeps them in the tool message's _metadata, never in its text"""
+    if message.get("role") != "tool":
+        return []
+    images = (message.get("_metadata") or {}).get("images")
+    return [i for i in images if isinstance(i, dict) and i.get("url")] if isinstance(images, list) else []
+
+
+def with_tool_images(messages):
+    """fork: messages with a user message after each run of tool results that returned
+    images, holding those images. APIs only take images in user messages, and a tool
+    message must follow its call directly, so the images wait for the run to end. only
+    what's sent to the AI changes: the stored history has no such message"""
+    result, pending = [], []
+    for message in messages:
+        if pending and message.get("role") != "tool":
+            result.append(_tool_images_message(pending))
+            pending = []
+        result.append(message)
+        pending += tool_images(message)
+    if pending:
+        result.append(_tool_images_message(pending))
+    return result
+
+
+def _tool_images_message(images):
+    names = ", ".join(str(i.get("name") or "image") for i in images)
+    return {"role": "user", "content": [
+        {"type": "text", "text": f"[The images your tool calls opened: {names}]"},
+        *({"type": "image_url", "image_url": {"url": i["url"]}} for i in images),
+    ]}
+
+
 def is_summary(message):
     """whether a context message is the pinned handoff summary made by apply_cutoff()"""
     return bool((message.get("_metadata") or {}).get("summary"))
@@ -329,31 +363,12 @@ class Context:
                 else:
                     messages = messages[-max_messages:]
 
-            # Strip multimodal data from all messages except the last one to save tokens
-            if messages:
-                for i in range(len(messages) - 1):
-                    msg = messages[i]
-                    if msg.get("role") in ("tool", "tool_calls"):
-                        # Don't mess with tool calls
-                        continue
+            # upstream d4a17af4: images and audio in earlier messages are kept. stripping
+            # them from all but the last message lost a chat's image as soon as the AI
+            # made a tool call, since its message was no longer the last one
 
-                    content = msg.get("content")
-                    if isinstance(content, list):
-                        # Keep only the text parts of the message
-                        text_parts = [
-                            part for part in content
-                            if isinstance(part, dict) and part.get("type") == "text"
-                        ]
-                        # If stripping leaves nothing, convert to a placeholder string
-                        # to avoid sending an empty content list (which some APIs reject)
-                        if text_parts:
-                            msg["content"] = text_parts
-                        else:
-                            msg["content"] = "[multimedia content]"
-                    elif isinstance(content, str):
-                        pass
-                    # Non-string, non-list content is left as-is (don't silently drop messages)
-
+            # fork: images a tool returned (Module.result(images=...)) follow its results
+            messages = with_tool_images(messages)
 
         end_msg = []
         if end_prompt:
