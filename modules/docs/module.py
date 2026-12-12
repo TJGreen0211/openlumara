@@ -549,6 +549,8 @@ when a task calls for it. Each user has their own docs. TJ-GPT's own documentati
                 lines.append("Put an image or font from these docs into a site or this chat's files "
                              "with docs_copy_to_chat.")
 
+        lines.append("When the user asks to save something as a doc, save text with docs_save and an existing "
+                     "file (a chat file or one made in the coder) with docs_save_from_chat.")
         if os.path.isdir(self._bundled_path()):
             lines.append(f'For questions about TJ-GPT itself, browse the "{BUNDLED_FOLDER}" docs folder with '
                          'docs_list and docs_read before answering.')
@@ -659,17 +661,54 @@ when a task calls for it. Each user has their own docs. TJ-GPT's own documentati
         return execution.chat_id if execution is not None and execution.active else None
 
     @core.module.tool
-    async def save_from_chat(self, file: str, description: str = None):
-        """saves a file from this chat's files into the user's docs, so every chat can use it.
+    async def save(self, name: str, content: str, description: str = None):
+        """saves text you write as a new doc in the user's docs, so every chat can use it.
+        Use it when the user asks to save or keep something as a doc (a guide, notes, a summary...).
+        name is the file name, e.g. "brand-guide.md" (.md is added when it has none); content is the
+        whole text, Markdown for a .md doc. Leave description empty to have one written.
+        For a file that already exists (a PDF, an image, a file you made in the coder), use docs_save_from_chat"""
+        # fork: lets the AI save what it wrote without a file in the coder sandbox first
+        if not (content or "").strip():
+            return self.result("There is no text to save.", success=False)
+        name = os.path.basename((name or "").replace("\\", "/")).strip() or "doc"
+        if not self._ext(name):
+            name += ".md"
+        if self._kind(name) != "file":
+            return self.result(f"'{name}' isn't a text file name. Save text as .md or .txt, or make the file "
+                               "in the coder sandbox and save it with docs_save_from_chat.", success=False)
+        try:
+            return self.result(await self._add_doc(name, content.encode("utf-8"), description))
+        except Exception as e:
+            return self.result(str(e), success=False)
+
+    @core.module.tool
+    async def save_from_chat(self, file: str, description: str = None, sandbox: str = None):
+        """saves an existing file into the user's docs, so every chat can use it.
         Use it when the user asks to keep a file (e.g. "save this as my brand guide").
-        file is its name in this chat's files. Leave description empty to have one written"""
+        file is its name in this chat's files, or with sandbox, its path in that coder sandbox
+        (a file you wrote with the coder). Leave description empty to have one written"""
+        # fork: sandbox reaches files the AI made in the coder, not only the chat's attachments
         coder = self._coder()
         chat_id = self._current_chat_id()
-        if coder is None or not chat_id:
-            return self.result("Only files in a WebUI chat's files can be saved to docs, with the coder module on.",
+        if coder is None:
+            return self.result("The coder module is off, so there are no files to save. "
+                               "Save text with docs_save instead.", success=False)
+        if not sandbox and not chat_id:
+            return self.result("There are no chat files here: pass the coder sandbox the file is in.",
                                success=False)
         try:
-            path = await coder._chat_file_path(chat_id, file)
+            if sandbox:
+                path = await coder._get_sandbox_subpath(sandbox, file)
+                if not os.path.isfile(path):
+                    raise FileNotFoundError(f"{file} is not in the {sandbox} sandbox")
+            else:
+                try:
+                    path = await coder._chat_file_path(chat_id, file)
+                except FileNotFoundError:
+                    sandboxes = await coder._get_sandbox_paths()
+                    raise FileNotFoundError(
+                        f"{file} is not in this chat's files. For a file you made in the coder, pass its "
+                        f"sandbox ({', '.join(sandboxes) or 'none set up'}) and its path in it.")
             data = await asyncio.to_thread(self._read_bytes, path)
             return self.result(await self._add_doc(os.path.basename(path), data, description))
         except Exception as e:

@@ -8,7 +8,9 @@ of upstream's docs module) and its sidebar panel routes (/api/ext/docs/*):
     an AI failure (error, empty reply, timeout, restart) leaves the first-line fallback
   - upload, describe, rename, delete and the auto-describe switch, and their limits
   - docs_read reads text, Word and long docs in parts; nothing outside a docs folder is reachable
-  - docs_save_from_chat and docs_copy_to_chat go through the coder, only while it's on
+  - docs_save writes the AI's text as a doc, without the coder
+  - docs_save_from_chat (a chat file, or any file in a coder sandbox) and docs_copy_to_chat go
+    through the coder, only while it's on
 
 Run:  venv\\Scripts\\python tests\\test_docs_module.py
 """
@@ -192,6 +194,11 @@ class _FakeCoder:
 
     async def _get_sandbox_paths(self):
         return ["coder"]
+
+    async def _get_sandbox_subpath(self, sandbox, path):
+        if sandbox != "coder":
+            raise Exception("That sandbox does not exist")
+        return os.path.join(TMP, "sandbox", path)
 
     async def _save_site_media(self, sandbox, site_folder, filename, data, any_type=False):
         self.site_media.append((sandbox, site_folder, filename, data, any_type))
@@ -856,14 +863,69 @@ class ToolsTest(_Base):
         self.assertEqual(to_site["content"]["path"], "media/logo.png")
         self.assertTrue(failed(missing))
 
+    def test_save_from_coder_sandbox(self):
+        """a file the AI wrote with the coder, outside the chat's files, can be saved too"""
+        docs = _make(coder=_FakeCoder())
+        os.makedirs(os.path.join(TMP, "sandbox", "notes"), exist_ok=True)
+        with open(os.path.join(TMP, "sandbox", "notes", "plan.md"), "wb") as f:
+            f.write(b"# Plan\n\nShip it.")
+
+        async def scenario():
+            token = _core.current_execution.set(_Execution("chat1"))
+            try:
+                not_in_chat = await docs.save_from_chat("notes/plan.md")
+                saved = await docs.save_from_chat("notes/plan.md", "The plan", sandbox="coder")
+                missing = await docs.save_from_chat("notes/nope.md", sandbox="coder")
+                bad_box = await docs.save_from_chat("notes/plan.md", sandbox="elsewhere")
+            finally:
+                _core.current_execution.reset(token)
+            # outside a chat (a scheduled task in another channel), a sandbox file still works
+            no_chat = await docs.save_from_chat("notes/plan.md", sandbox="coder")
+            return not_in_chat, saved, missing, bad_box, no_chat
+
+        not_in_chat, saved, missing, bad_box, no_chat = run(_as("alice", scenario))
+        self.assertTrue(failed(not_in_chat))
+        self.assertIn("sandbox (coder)", not_in_chat["content"])
+        self.assertEqual(saved["content"]["name"], "plan.md")
+        with open(os.path.join(DATA, "alice", "docs", "plan.md"), "rb") as f:
+            self.assertEqual(f.read(), b"# Plan\n\nShip it.")
+        self.assertTrue(failed(missing))
+        self.assertTrue(failed(bad_box))
+        self.assertEqual(no_chat["content"]["name"], "plan-2.md")
+
+    def test_save_text(self):
+        """docs_save writes the AI's text straight into the user's docs, no coder needed"""
+        _state["enabled"] = ["docs"]
+        docs = _make()
+
+        async def scenario():
+            saved = await docs.save("Brand guide", "# Brand\n\nUse teal.", "Brand colors")
+            txt = await docs.save("notes.txt", "plain notes")
+            empty = await docs.save("x.md", "  \n")
+            pdf = await docs.save("report.pdf", "not really a pdf")
+            listed = (await docs._route_list(query={"folder": "user"}))["docs"]
+            return saved, txt, empty, pdf, listed
+
+        saved, txt, empty, pdf, listed = run(_as("alice", scenario))
+        self.assertEqual(saved["content"]["name"], "Brand guide.md")
+        self.assertEqual(saved["content"]["description"], "Brand colors")
+        with open(os.path.join(DATA, "alice", "docs", "Brand guide.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# Brand\n\nUse teal.")
+        self.assertEqual(txt["content"]["name"], "notes.txt")
+        self.assertTrue(failed(empty))
+        self.assertTrue(failed(pdf))
+        self.assertFalse(os.path.exists(os.path.join(DATA, "alice", "docs", "report.pdf")))
+        self.assertEqual(sorted(d["name"] for d in listed), ["Brand guide.md", "notes.txt"])
+
     def test_coder_off(self):
         _state["enabled"] = ["docs"]
         docs = _make(coder=_FakeCoder())
         self.assertTrue(failed(run(_as("alice", lambda: docs.copy_to_chat("logo.png")))))
         self.assertTrue(failed(run(_as("alice", lambda: docs.save_from_chat("logo.png")))))
+        self.assertTrue(failed(run(_as("alice", lambda: docs.save_from_chat("logo.png", sandbox="coder")))))
 
     def test_tools_are_marked(self):
-        for name in ("get_topics", "list", "read", "describe", "save_from_chat", "copy_to_chat"):
+        for name in ("get_topics", "list", "read", "describe", "save", "save_from_chat", "copy_to_chat"):
             self.assertTrue(getattr(docs_mod.Docs, name)._is_tool, name)
 
 

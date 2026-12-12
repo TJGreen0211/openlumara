@@ -211,8 +211,10 @@ Known gaps, highest priority first:
   capped at 30. A doc added without a description gets an AI-written one in the
   background (`_describe_in_background`) unless the user's switch is off; on any AI
   failure or a restart the first line or file kind stays. Tools: `docs_list`, `docs_read`
-  (text, PDF, Word; long docs in parts), `docs_describe`, `docs_save_from_chat` and
-  `docs_copy_to_chat` (chat files or a site's media, via the coder while it's on).
+  (text, PDF, Word; long docs in parts), `docs_describe`, `docs_save` (text the AI writes,
+  as `.md`/`.txt`; no coder needed), `docs_save_from_chat` (a chat file, or with `sandbox`
+  any file in that coder sandbox) and `docs_copy_to_chat` (chat files or a site's media),
+  the last two via the coder while it's on.
   There's no `folders` setting: admin-configured shared folders were a per-user miss.
   A failed read of `.docs.json` never saves an empty index over the descriptions: a corrupt
   or deleted file is replaced by the last good copy (a corrupt one is first moved aside,
