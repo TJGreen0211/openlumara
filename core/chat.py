@@ -142,6 +142,16 @@ class Chat:
             except Exception as e:
                 self.channel.log("module error", f"{module_name}: in on_chat_switch(): {core.detail_error(e)}")
 
+    async def _run_chat_deleted_hooks(self, chat_id):
+        """let modules know the user deleted a chat (see Module.on_chat_deleted)"""
+        for module_name, module in self.channel.manager.modules.items():
+            if not hasattr(module, "on_chat_deleted"):
+                continue
+            try:
+                await module.on_chat_deleted(chat_id)
+            except Exception as e:
+                self.channel.log("module error", f"{module_name}: in on_chat_deleted(): {core.detail_error(e)}")
+
     def _find_index(self, id: str):
         """find index of the chat with that ID"""
         for index, chat in enumerate(self.data):
@@ -461,6 +471,9 @@ class Chat:
         # never resurrect a deleted chat's history from the cache
         self._messages_cache.pop(id, None)
         self._pinned_chat_ids.discard(id)
+
+        # fork: modules forget what they kept about this conversation (eg. memory's summaries)
+        await self._run_chat_deleted_hooks(id)
 
         # start a prompt warmup using this chat's data
         # try:

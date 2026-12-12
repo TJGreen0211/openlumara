@@ -282,6 +282,23 @@ const MEMORY_PANEL = {
         }
     },
 
+    // fork: put back what the nightly tidy-up merged, replaced or reworded into this memory
+    async undoTidy(item) {
+        this.error = "";
+        // a memory the tidy-up wrote itself goes away (with any edit or pin made since);
+        // one it only merged others into stays as it is
+        if (item.source === "consolidation" && !window.confirm(
+            `Put back the memories this was made from?\n\n"${item.content}" will be removed.`)) return;
+
+        try {
+            await simpleApiPost("/api/ext/memory/undo_tidy", { id: item.id });
+            this.refreshGreeting();
+            await this.reloadLists();
+        } catch (e) {
+            this.error = this.errorText(e);
+        }
+    },
+
     // fork: remember something from the panel
     async addMemory() {
         const content = this.newContent.trim();
@@ -328,6 +345,28 @@ const MEMORY_PANEL = {
     // fork: the new-chat greeting uses the user's name from their memories
     refreshGreeting() {
         Alpine.store("ui")?.loadGreetingName?.(true);
+    },
+
+    // fork: who saved a memory (the store's source)
+    sourceLabel(item) {
+        const labels = {
+            user: "added by you", tool: "saved by the AI", extraction: "learned from a chat",
+            consolidation: "tidied up overnight",
+        };
+        return labels[item && item.source] || "";
+    },
+
+    // fork: "15 Dec 2026" for a memory's event day (an ISO date, read as a local day)
+    eventLabel(item) {
+        const value = item && item.event_at;
+        if (!value) {
+            return "";
+        }
+        const date = new Date(`${value}T00:00:00`);
+        if (Number.isNaN(date.getTime())) {
+            return value;
+        }
+        return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
     },
 
     formatDate(value) {

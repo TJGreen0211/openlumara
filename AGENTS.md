@@ -218,6 +218,115 @@ Known gaps, highest priority first:
   or deleted file is replaced by the last good copy (a corrupt one is first moved aside,
   `.docs.json.corrupt-<time>`), and one that can't be opened gives the last good copy or
   an error. File reads and base64 in the docs routes run in a worker thread.
+- Memory (`modules/memory/`, `core/memory_store.py`, schema version 7; upgrades run in
+  `MemoryStore._migrate()` and are tested on frozen version-1 to -6 databases). Outside content
+  is the tool results of `OUTSIDE_CONTENT_MODULES` (web_search, web_reader, http, mail,
+  pdf, docs, file_manager) after the user's latest real message in the running chat (the
+  run's `ExecutionContext` first, then the channel's chat; unreadable counts as outside).
+  While there is some, `memory_remember` saves a plain, unpinned memory (instruction ->
+  fact) with `untrusted` set, `memory_update` saves the new text as a separate untrusted
+  memory and leaves the old one unchanged and current, and `memory_pin` refuses, as
+  it does for any untrusted memory. Untrusted instructions never enter the core memories,
+  and prompts label untrusted memories `unverified`. There is no approval queue. The
+  Memories panel shows each memory's source and the flag; any panel edit or pin clears it.
+  Health facts may be remembered, so add no sensitive-category filter.
+  Extraction is told today's date in the user's timezone (`core.scheduler.user_timezone`),
+  and its transcript has a `== Thursday 2026-12-03 ==` heading for each day the lines were
+  said, and a calendar of the days around them (`day_calendar()`: the model got weekdays a
+  day wrong when counting), so "next Tuesday" becomes a written-out date. A memory about one particular day
+  keeps it as `event_at` (an ISO date; the extractor's `event_date`, or `memory_remember`'s);
+  a date that isn't a real day is dropped and the memory kept. Prompts show it in the flags
+  (`(event, 2026-12-15)`) and the Memories panel as a tag.
+  History instead of overwriting: a changed fact becomes a new memory, and the old one is
+  retired (`invalid_at`, `superseded_by`; `MemoryStore.supersede()` / `history()`). "Live"
+  memories are neither deleted nor retired, and everything else (recall, core memories,
+  search, lists, the panel, dedup, embeddings) sees only those; retired ones have no
+  vector. Deleting, restoring or purging a memory takes its history with it; an old version
+  (its id is shown in `memory_search(include_history=true)`) can be forgotten on its own,
+  with the versions before it. Extraction's `update` op and `memory_update` (unless
+  `correction=true`) retire; panel edits overwrite. A new version keeps the old one's
+  `event_at` unless given one (`_replace(event_at="")` clears it). With outside content in
+  the chat, `memory_update` that matches something already remembered saves nothing and says so.
+  After each extraction request, new memories with a `topic` ("where the user lives") have
+  older ones on that topic looked up (`_replace_older`, pinned and user-added ones
+  excluded) and one more AI request says which ones they replace, or `rewritten` keeps
+  only the part still true; code accepts only refs from the request and rewrites that
+  `is_part_of()` the original (every name, a capitalised first word too, and every number
+  from it). A rewrite's subject is the AI's only when it is the original's person or someone
+  the original names (`rewrite_subject()`), otherwise unknown. The extractor keeps one fact per memory (names apart) and
+  writes a change as the current state plus the change ("lives in Valencia, having moved
+  there on ..."). `memory_search(include_history=true)` shows earlier versions.
+  Each memory has a `subject` (`normalize_subject()`: "user", "mother", "partner marta";
+  English, so languages match; NULL for older memories means unknown and matches any).
+  Extraction ops give it and the extractor's related list shows "about mother". Only
+  `subjects_match()` memories can be duplicates (0.94 when both subjects are known,
+  0.96 otherwise) or replace each other: an `update` aimed at a memory about someone
+  else becomes an add. Texts with different numbers are never duplicates (a changed
+  date scores like a rewording). The panel tags memories about someone else.
+  Conversation summaries ("episodes", `episodes` table, own FTS and `episodes_vec` on the same
+  model): the extraction request also returns a 1-3 sentence `summary` of the chunk, saved
+  with the time span of its new messages (the context message before a new stretch doesn't
+  count). Talk in the same chat within `EPISODE_GAP_HOURS` (6) of one of the chat's episodes
+  (any, not only the latest: an edited older message is re-read with its old times) extends
+  it: the prompt gets the earlier summary and the reply replaces it. Secrets are
+  blanked (`redact_secrets`). `_search_episodes()` is hybrid search within a date span.
+  Deleting a chat deletes its episodes and extraction state (the memories stay) through
+  the generic `Module.on_chat_deleted(chat_id)` hook, which `Chat.delete()` awaits.
+  `memory_search_chats(query, after, before)` searches them (dates are the user's local
+  days; no query lists the range, newest first). With a query it also quotes the best
+  matching messages from the chat's file (`chats/*/history/<id>.json` in the user's data
+  folder), each matching user message with the start of the reply to it. Chats extracted
+  before summaries existed have none.
+  Recall (memories shown next to each user message, `_recall_prompt()`) searches on the
+  latest user message only. Blending in the two messages before it (plan step 8) was tried
+  on e5 and taken out (no measured gain, twice the old-topic recall after a
+  change of subject), and again on EmbeddingGemma: one more follow-up question in gold mode,
+  but old-topic recall went from 0 to 1.5 memories per topic-change message.
+  Embeddings (`core/embeddings.py`): EmbeddingGemma-300M, the q4 ONNX export pinned to one
+  revision, in-process, 768 dimensions, one model, no setting. It replaced
+  multilingual-e5-small (a stored `embed_model` that differs rebuilds the vector indexes,
+  and `_embed_missing()` re-embeds everything); once ready, the engine deletes the old
+  `data/embeddings/multilingual-e5-small` folder. Queries and stored text take the model
+  card's task prompts, and the model pools itself (`sentence_embedding` output). q8 was
+  rejected: ~1.3 GB resident against ~240 MB for q4. It needs onnxruntime 1.20+, and the
+  loader never upgrades an installed package, so `_load()` names the fix when it's older.
+  Thresholds measured on it: duplicates above, the relevance gate at z 0.8, and the
+  tidy-up's groups, supersede topic and rewrite floor at 0.85.
+  More memories usually pass the relevance gate than are shown (6-14 for 5 on the eval),
+  so `recall_order()` decides: z score, plus 0.5 for a keyword match, plus 0.2 per point of
+  importance away from 3. Recency and `use_count` are deliberately not used: noise recalls
+  raise `use_count`, so it would favour what gets recalled by accident. Core memories stay
+  ordered by importance, then last update.
+  Nightly tidy-up (consolidation): the module's own `on_background()` tick, never a scheduler
+  job. Each user with a `memory.db` (and the global one) gets one pass in the two hours after
+  the admin's `consolidate_hour` (default 3) in their timezone, at most once in 20 h, under
+  the extraction lock, skipped in `--tmp` and while embeddings aren't ready. It looks at
+  memories changed since the meta watermark `consolidated_through` (300 a night; store times
+  come from `now_stamp()`, which never repeats or steps back, so a change right after the
+  watermark counts) plus dated
+  memories whose day has passed. Each one and its vector neighbours at 0.85+ form a group;
+  lone memories are skipped unless their day has passed. That makes 30 groups a night, 10
+  per AI request. The AI may only `merge`, `supersede` (by a newer memory) or `reword` (past
+  tense for a day that has passed); it never adds facts. Code checks every op: refs from the
+  request only (any other value in the reply counts as none), matching subjects, no
+  unverified memory merged with a verified one or replacing one, no instruction merged with
+  a fact, no two event days,
+  every name and number kept and none added (`keeps_details()`), no secrets, what's left
+  (new text, or a memory kept as it is) at 0.85+ to each memory it replaces, a supersede's
+  two memories 0.85+ alike. Pinned and user-written memories are never retired or rewritten
+  (in a merge they survive unchanged, only if they already say it all), and a merge worded
+  exactly like one of its memories keeps that one. A reply that would leave more than max(2, a third of
+  the memories shown) fewer memories is thrown away whole. Changes are history: new texts
+  have source `consolidation`, retired ones `retired_by='consolidation'`. The Memories panel
+  shows "tidied up overnight" and an "undo tidy-up" button (`/api/ext/memory/undo_tidy`,
+  `MemoryStore.undo_consolidation()`). Undo soft-deletes a tidy-up's own memory (after a
+  confirm in the panel; `restore()` can bring it back, edits and pin included) and restores
+  what it replaced; on a surviving memory it restores only what the tidy-up retired into it.
+  Memories put back are listed in meta `tidy_up_excluded` and never tidied again. Any
+  failure (the AI unreachable, a reply in an unexpected shape) marks nothing done, and it
+  tries again the next night (the night is the day the window began, so a window across
+  midnight is one night). Owners are checked for a `memory.db` before each pass, so a user
+  deleted meanwhile doesn't get their folder back.
 - Check-ins and Calendar card actions stay visible on touch/coarse-pointer devices and
   with keyboard focus (`:focus-within`), rather than only on hover. A Check-ins action
   error survives the panel reload that follows the action.
@@ -438,6 +547,10 @@ Known gaps, highest priority first:
 - Module-panel route tests: `tests/test_memory_module.py`, `tests/test_scheduler.py`
   (calendar, Check-ins and its new panel cases), `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
+- `tests/test_memory_store.py` and `tests/test_memory_module.py` open stores with
+  `CONNECTION_PRAGMAS` swapped for a memory journal and no disk sync (the sync on every
+  commit was most of their run time); one store test checks the real settings. A test
+  that waits uses an event, with a long `wait_for` only as a hang guard, never a sleep.
 - stdlib `unittest`; run each Python test file in its own process, e.g.
   `venv\Scripts\python tests\test_stt.py`. Do not use `unittest discover`: files inject
   fake `core` modules into `sys.modules` at import time and collide across files.

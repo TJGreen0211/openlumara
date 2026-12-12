@@ -111,10 +111,29 @@
                     </div>
                 </div>
                 <p class="mem-content" x-text="item.content"></p>
-                <div class="mem-tags" x-show="item.tags && item.tags.length">
-                    <template x-for="tag in item.tags" :key="tag">
+                <div class="mem-tags">
+                    <template x-for="tag in (item.tags || [])" :key="tag">
                         <span class="mem-tag" x-text="tag"></span>
                     </template>
+                    {# fork: who it's about, when that isn't the user #}
+                    <span class="mem-tag mem-subject" x-show="item.subject" x-text="'about ' + item.subject"></span>
+                    {# fork: the day a dated memory happens #}
+                    <span class="mem-tag mem-event" x-show="item.event_at" x-text="eventLabel(item)"></span>
+                    {# fork: who saved it, and a flag on what the AI saved after reading outside content #}
+                    <span class="mem-tag mem-source" x-show="sourceLabel(item)" x-text="sourceLabel(item)"></span>
+                    {# fork: changed by the nightly tidy-up, which can be undone #}
+                    <button
+                        type="button"
+                        class="mem-tag mem-tidied"
+                        x-show="item.tidied"
+                        @click.stop="undoTidy(item)"
+                        title="The nightly tidy-up merged, replaced or reworded memories here. Click to put them back as they were."
+                    >undo tidy-up</button>
+                    <span
+                        class="mem-tag mem-untrusted"
+                        x-show="item.untrusted"
+                        title="The AI saved this right after reading a web page, an email or a file, so it may not come from you. It is never used as an instruction until you edit and save it."
+                    >unverified</span>
                 </div>
             </article>
         </template>
@@ -171,10 +190,29 @@
                     </div>
                 </div>
                 <p class="mem-content" x-text="item.content"></p>
-                <div class="mem-tags" x-show="item.tags && item.tags.length">
-                    <template x-for="tag in item.tags" :key="tag">
+                <div class="mem-tags">
+                    <template x-for="tag in (item.tags || [])" :key="tag">
                         <span class="mem-tag" x-text="tag"></span>
                     </template>
+                    {# fork: who it's about, when that isn't the user #}
+                    <span class="mem-tag mem-subject" x-show="item.subject" x-text="'about ' + item.subject"></span>
+                    {# fork: the day a dated memory happens #}
+                    <span class="mem-tag mem-event" x-show="item.event_at" x-text="eventLabel(item)"></span>
+                    {# fork: who saved it, and a flag on what the AI saved after reading outside content #}
+                    <span class="mem-tag mem-source" x-show="sourceLabel(item)" x-text="sourceLabel(item)"></span>
+                    {# fork: changed by the nightly tidy-up, which can be undone #}
+                    <button
+                        type="button"
+                        class="mem-tag mem-tidied"
+                        x-show="item.tidied"
+                        @click.stop="undoTidy(item)"
+                        title="The nightly tidy-up merged, replaced or reworded memories here. Click to put them back as they were."
+                    >undo tidy-up</button>
+                    <span
+                        class="mem-tag mem-untrusted"
+                        x-show="item.untrusted"
+                        title="The AI saved this right after reading a web page, an email or a file, so it may not come from you. It is never used as an instruction until you edit and save it."
+                    >unverified</span>
                 </div>
             </article>
         </template>

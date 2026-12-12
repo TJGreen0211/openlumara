@@ -1,5 +1,5 @@
 """
-Self-contained tests for core/embeddings.py (in-process multilingual-e5-small
+Self-contained tests for core/embeddings.py (in-process EmbeddingGemma-300M
 via onnxruntime, downloaded to data/embeddings/ and verified by sha256).
 
 A fake `core` module is injected so the app is never bootstrapped. Downloads
@@ -7,8 +7,8 @@ are faked by patching _fetch, and inference by a fake tokenizer/session, so
 the unit tests need no network and no model.
 
 RealModelTest runs the actual model only if it is already downloaded (start the
-app once, or set OL_EMBED_MODEL_DIR to a folder holding model_qint8.onnx +
-tokenizer.json); otherwise it is skipped.
+app once, or set OL_EMBED_MODEL_DIR to a folder holding model_q4.onnx,
+model_q4.onnx_data and tokenizer.json); otherwise it is skipped.
 
 Run:  venv\\Scripts\\python tests\\test_embeddings.py
 """
@@ -60,7 +60,8 @@ def fake_files(contents: dict):
 class DownloadTests(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(emb.model_dir(), ignore_errors=True)
-        self.payloads = {ONNX: b"onnx-bytes" * 100, "tokenizer.json": b'{"tok": 1}'}
+        self.payloads = {ONNX: b"onnx-bytes" * 100, "model_q4.onnx_data": b"weights" * 50,
+                         "tokenizer.json": b'{"tok": 1}'}
         self.files_patch = mock.patch.object(emb, "MODEL_FILES", fake_files(self.payloads))
         self.files_patch.start()
         self.addCleanup(self.files_patch.stop)
@@ -76,16 +77,16 @@ class DownloadTests(unittest.TestCase):
         return _fetch
 
     def test_model_dir_is_global_not_per_user(self):
-        self.assertEqual(emb.model_dir(), os.path.join(DATA_ROOT, "embeddings", "multilingual-e5-small"))
+        self.assertEqual(emb.model_dir(), os.path.join(DATA_ROOT, "embeddings", "embeddinggemma-300m"))
         self.assertTrue(os.path.isdir(emb.model_dir()))
 
     def test_install_downloads_and_verifies(self):
         with mock.patch.object(emb, "_fetch", self.fake_fetch()):
             emb._install()
         self.assertTrue(emb.is_installed())
-        self.assertEqual({n for _, n in self.fetched}, {ONNX, "tokenizer.json"})
-        # pinned revision in the url
-        self.assertTrue(all(emb.MODEL_REVISION in url for url, _ in self.fetched))
+        self.assertEqual({n for _, n in self.fetched}, {ONNX, "model_q4.onnx_data", "tokenizer.json"})
+        # pinned revision of the onnx export in the url
+        self.assertTrue(all(emb.MODEL_REVISION in url and emb.MODEL_REPO in url for url, _ in self.fetched))
         with open(os.path.join(emb.model_dir(), ONNX), "rb") as f:
             self.assertEqual(f.read(), self.payloads[ONNX])
         self.assertEqual([f for f in os.listdir(emb.model_dir()) if f.endswith(".part")], [])
@@ -132,15 +133,55 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(os.listdir(emb.model_dir()), [])
 
     def test_model_id_names_the_quantization(self):
-        # vectors from fp32 and int8 differ slightly, so stores must see them as different models
-        self.assertEqual(emb.MODEL_ID, "intfloat/multilingual-e5-small@qint8")
-        self.assertEqual(emb.ONNX_FILE, "model_qint8.onnx")
-        self.assertIn("qint8", emb.MODEL_FILES[emb.ONNX_FILE][0])
+        # vectors from fp32 and q4 differ slightly, so stores must see them as different models
+        self.assertEqual(emb.MODEL_ID, "google/embeddinggemma-300m@q4")
+        self.assertEqual(emb.MODEL_DIM, 768)
+        self.assertEqual(emb.ONNX_FILE, "model_q4.onnx")
+
+    def test_the_old_model_is_removed_once_the_new_one_is_ready(self):
+        old = os.path.join(DATA_ROOT, "embeddings", "multilingual-e5-small")
+        os.makedirs(old, exist_ok=True)
+        with open(os.path.join(old, "model_qint8.onnx"), "wb") as f:
+            f.write(b"x")
+        engine = emb.Embedder()
+        with mock.patch.object(emb, "is_installed", return_value=True), mock.patch.object(engine, "_load"):
+            run(engine.ensure_ready())
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isdir(emb.model_dir()))
 
     def test_wrong_size_existing_file_counts_as_missing(self):
         with open(os.path.join(emb.model_dir(), ONNX), "wb") as f:
             f.write(b"truncated")
         self.assertFalse(emb._installed(ONNX))
+
+
+class RetiredModelTests(unittest.TestCase):
+    def test_a_failed_cleanup_never_stops_the_model(self):
+        engine = emb.Embedder()
+        with mock.patch.object(emb, "is_installed", return_value=True), mock.patch.object(engine, "_load"), \
+                mock.patch.object(emb, "model_dir", side_effect=OSError("disk gone")):
+            self.assertTrue(run(engine.ensure_ready()))
+        self.assertTrue(engine.ready)
+        self.assertTrue(any("couldn't remove" in msg for _, msg in LOGS))
+
+
+class OnnxruntimeVersionTests(unittest.TestCase):
+    def test_an_old_onnxruntime_gets_a_clear_error(self):
+        fake = types.ModuleType("onnxruntime")
+        fake.__version__ = "1.17.3"
+        engine = emb.Embedder()
+        with mock.patch.dict(sys.modules, {"onnxruntime": fake, "tokenizers": types.ModuleType("tokenizers")}):
+            with self.assertRaises(emb.EmbeddingsError) as ctx:
+                engine._load()
+        self.assertIn("1.20 or newer", str(ctx.exception))
+
+
+class ModelFilesTests(unittest.TestCase):
+    def test_the_graphs_weights_file_keeps_its_name(self):
+        # model_q4.onnx refers to its weights as model_q4.onnx_data, next to it
+        self.assertEqual({os.path.basename(path) for path, _, _ in emb.MODEL_FILES.values()}, set(emb.MODEL_FILES))
+        self.assertEqual(sum(size for _, size, _ in emb.MODEL_FILES.values()) >> 20, 207)
+        self.assertTrue(all(len(sha) == 64 for _, _, sha in emb.MODEL_FILES.values()))
 
 
 class FakeEncoding:
@@ -162,21 +203,21 @@ class FakeTokenizer:
 
 
 class FakeSession:
-    """hidden state of token i = [i, 1, 0, ...]; padding positions get a huge
-    value so any pooling bug that includes them shows up"""
+    """the model pools itself: its "sentence_embedding" for a text of n tokens is
+    [n, 1, 0, ...] (not unit length, so normalizing shows up)"""
     def __init__(self):
         self.calls = 0
+        self.outputs = []
 
-    def run(self, _outputs, feeds):
+    def run(self, outputs, feeds):
         import numpy as np
         self.calls += 1
-        ids = feeds["input_ids"]
-        assert "token_type_ids" in feeds and (feeds["token_type_ids"] == 0).all()
-        hidden = np.zeros(ids.shape + (emb.MODEL_DIM,), dtype=np.float32)
-        hidden[:, :, 0] = ids
-        hidden[:, :, 1] = 1.0
-        hidden[feeds["attention_mask"] == 0] = 1e6
-        return [hidden]
+        self.outputs.append(outputs)
+        assert set(feeds) == {"input_ids", "attention_mask"}
+        pooled = np.zeros((feeds["input_ids"].shape[0], emb.MODEL_DIM), dtype=np.float32)
+        pooled[:, 0] = feeds["attention_mask"].sum(axis=1)
+        pooled[:, 1] = 1.0
+        return [pooled]
 
 
 class EngineTests(unittest.TestCase):
@@ -184,7 +225,7 @@ class EngineTests(unittest.TestCase):
         engine = emb.Embedder()
         engine._tokenizer = FakeTokenizer()
         engine._session = FakeSession()
-        engine._input_names = ("input_ids", "attention_mask", "token_type_ids")
+        engine._input_names = ("input_ids", "attention_mask")
         engine.status = "ready"
         return engine
 
@@ -202,18 +243,19 @@ class EngineTests(unittest.TestCase):
         engine = self.make_ready_engine()
         run(engine.embed_queries(["  where is my dog  "]))
         run(engine.embed_passages(["has a dog"]))
-        self.assertEqual(engine._tokenizer.seen, [["query: where is my dog"], ["passage: has a dog"]])
+        self.assertEqual(engine._tokenizer.seen, [["task: search result | query: where is my dog"],
+                                                  ["title: none | text: has a dog"]])
 
-    def test_mean_pooling_ignores_padding_and_normalizes(self):
+    def test_uses_the_models_pooled_output_and_normalizes(self):
         import numpy as np
         engine = self.make_ready_engine()
-        # with the "passage:" prefix: 2 tokens -> mean id 1.5 (padded to 4, the
-        # padding must not leak in) ; 4 tokens -> mean id 2.5
+        # with the 4-word document prefix: 5 and 7 tokens (the shorter is padded to 7)
         a, b = run(engine.embed_passages(["one", "one two three"]))
+        self.assertEqual(engine._session.outputs, [["sentence_embedding"]])
         self.assertEqual(len(a), emb.MODEL_DIM)
-        for vec, mean_id in ((a, 1.5), (b, 2.5)):
+        for vec, tokens in ((a, 5), (b, 7)):
             expected = np.zeros(emb.MODEL_DIM)
-            expected[0], expected[1] = mean_id, 1.0
+            expected[0], expected[1] = tokens, 1.0
             expected /= np.linalg.norm(expected)
             np.testing.assert_allclose(vec, expected, atol=1e-6)
             self.assertAlmostEqual(float(np.linalg.norm(vec)), 1.0, places=5)
@@ -282,7 +324,8 @@ class EnsureReadyTests(unittest.TestCase):
 
         with mock.patch.object(emb, "is_installed", return_value=True), mock.patch.object(engine, "_load"):
             run(hold_lock_forever())
-            self.assertTrue(run(asyncio.wait_for(engine.ensure_ready(), timeout=5)))  # loop #2
+            # loop #2. a stale lock would hang: the timeout only turns that into a failure
+            self.assertTrue(run(asyncio.wait_for(engine.ensure_ready(), timeout=30)))
 
     def test_skips_download_when_installed(self):
         engine = emb.Embedder()
@@ -299,17 +342,18 @@ def _real_model_dir():
     override = os.environ.get("OL_EMBED_MODEL_DIR")
     if override:
         return override
-    return os.path.join(ROOT, "data", "embeddings", "multilingual-e5-small")
+    return os.path.join(ROOT, "data", "embeddings", "embeddinggemma-300m")
 
 
 @unittest.skipUnless(
-    all(os.path.isfile(os.path.join(_real_model_dir(), f)) for f in (emb.ONNX_FILE, "tokenizer.json")),
+    all(os.path.isfile(os.path.join(_real_model_dir(), f)) for f in emb.MODEL_FILES),
     "real model not downloaded (start the app once, or set OL_EMBED_MODEL_DIR)")
 class RealModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.engine = emb.Embedder()
-        with mock.patch.object(emb, "model_dir", _real_model_dir):
+        # never delete anything next to the real model (that's the app's job)
+        with mock.patch.object(emb, "model_dir", _real_model_dir), mock.patch.object(emb, "_remove_retired_models"):
             run(cls.engine.ensure_ready())
 
     def test_bilingual_recall(self):
@@ -320,16 +364,12 @@ class RealModelTest(unittest.TestCase):
             "Al usuario le encanta el café colombiano",
         ]
         docs = np.array(run(self.engine.embed_passages(memories)))
-        # (query, expected memory, max rank allowed). same-language queries must
-        # rank the right memory first. cross-language ones only need it in the
-        # top 2: e5-small's cross-language scores are near-ties (the int8 model
-        # puts "¿cómo se llama mi perro?" 0.001 behind the spanish coffee memory),
-        # a trade-off accepted for the int8 model's ram/speed on small hosts.
-        # recall injects the top 5, so a near-miss at #2 still reaches the ai
+        # (query, expected memory, max rank allowed): the right memory first, in
+        # either language (e5-small only managed the top 2 across languages)
         queries = [
             ("what is my dog called?", 0, 1),
-            ("¿cómo se llama mi perro?", 0, 2),
-            ("what do I do for a living?", 1, 2),
+            ("¿cómo se llama mi perro?", 0, 1),
+            ("what do I do for a living?", 1, 1),
             ("¿qué café me gusta?", 2, 1),
         ]
         q = np.array(run(self.engine.embed_queries([text for text, _, _ in queries])))
@@ -338,6 +378,20 @@ class RealModelTest(unittest.TestCase):
         for (text, expected, max_rank), vec in zip(queries, q):
             ranking = list(np.argsort(-(docs @ vec)))
             self.assertLess(ranking.index(expected), max_rank, text)
+
+    def test_matches_the_model_cards_ranking(self):
+        import numpy as np
+        query = run(self.engine.embed_queries(["Which planet is known as the Red Planet?"]))[0]
+        docs = run(self.engine.embed_passages([
+            "Venus is often called Earth's twin because of its similar size and proximity.",
+            "Mars, known for its reddish appearance, is often referred to as the Red Planet.",
+            "Jupiter, the largest planet in our solar system, has a prominent red spot.",
+            "Saturn, famous for its rings, is sometimes mistaken for the Red Planet.",
+        ]))
+        scores = np.array(docs) @ np.array(query)
+        # fp32 on the model card: 0.301 0.636 0.493 0.489; q4 is within ~0.03
+        np.testing.assert_allclose(scores, [0.301, 0.636, 0.493, 0.489], atol=0.05)
+        self.assertEqual(int(np.argmax(scores)), 1)
 
     def test_long_text_is_truncated_not_rejected(self):
         vec = run(self.engine.embed_passages(["palabra " * 5000]))[0]

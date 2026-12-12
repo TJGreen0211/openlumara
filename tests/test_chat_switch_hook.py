@@ -59,10 +59,14 @@ class Recorder:
         self.name = name
         self.calls = []
         self.metadata = []
+        self.deleted = []
 
     async def on_chat_switch(self, old_chat_id, new_chat_id, old_messages, old_metadata):
         self.calls.append((old_chat_id, new_chat_id, [m["content"] for m in old_messages]))
         self.metadata.append(old_metadata)
+
+    async def on_chat_deleted(self, chat_id):
+        self.deleted.append(chat_id)
 
 
 class Exploder:
@@ -70,6 +74,9 @@ class Exploder:
 
     async def on_chat_switch(self, old_chat_id, new_chat_id, old_messages, old_metadata):
         raise RuntimeError("boom")
+
+    async def on_chat_deleted(self, chat_id):
+        raise RuntimeError("bang")
 
 
 class Mutator:
@@ -219,6 +226,25 @@ class ChatSwitchHookTest(unittest.IsolatedAsyncioTestCase):
         await self.chat.delete(b)
         self.assertEqual(self.rec.calls, [])
         self.assertEqual(self.chat.get("id"), a)
+
+    async def test_modules_hear_about_every_deleted_chat(self):
+        a = await self.new_chat_with("A")
+        b = await self.new_chat_with("B")
+        c = await self.new_chat_with("C")
+        await self.chat.delete(a)  # not the current one
+        await self.chat.delete(c)  # the current one
+        self.assertEqual(self.rec.deleted, [a, c])
+        self.assertEqual(self.chat.get("id"), b)
+        self.assertFalse(await self.chat.delete("NOPE"))
+        self.assertEqual(self.rec.deleted, [a, c])  # nothing was deleted
+
+    async def test_a_failing_delete_hook_is_logged_and_does_not_block_others(self):
+        self.channel.manager.modules = {"exploder": Exploder(), "nohook": NoHook(), "recorder": self.rec}
+        await self.new_chat_with("A")
+        b = await self.new_chat_with("B")
+        await self.chat.delete(b)
+        self.assertEqual(self.rec.deleted, [b])
+        self.assertTrue(any("on_chat_deleted" in msg and "bang" in msg for _, msg in self.channel.logs))
 
     async def test_a_failing_hook_is_logged_and_does_not_block_others(self):
         self.channel.manager.modules = {"exploder": Exploder(), "nohook": NoHook(), "recorder": self.rec}

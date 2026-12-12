@@ -215,6 +215,40 @@
     color: var(--text-secondary, #999);
 }
 
+/* fork: the memory's source, and the flag on ones saved after reading outside content */
+.memory-panel .mem-source {
+    background: transparent;
+    padding-left: 0;
+}
+
+.memory-panel .mem-subject {
+    background: rgba(160, 110, 255, 0.14);
+}
+
+.memory-panel .mem-event {
+    background: rgba(90, 150, 255, 0.14);
+}
+
+.memory-panel .mem-tidied {
+    border: none;
+    cursor: pointer;
+    font: inherit;
+    font-size: 11px;
+    background: rgba(80, 200, 140, 0.14);
+}
+
+.memory-panel .mem-tidied:hover,
+.memory-panel .mem-tidied:focus-visible {
+    background: rgba(80, 200, 140, 0.26);
+    color: var(--text-primary, #eee);
+}
+
+.memory-panel .mem-untrusted {
+    background: rgba(255, 170, 0, 0.14);
+    color: var(--warning, #e0a030);
+    cursor: help;
+}
+
 .memory-panel .mem-action {
     border: none;
     border-radius: 6px;

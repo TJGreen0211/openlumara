@@ -1,26 +1,29 @@
 """
 text embeddings for openlumara (powers semantic recall in the memory module)
 
-runs intfloat/multilingual-e5-small in-process on the CPU with onnxruntime:
-no server, works offline once downloaded, and handles english + spanish (and
-~100 other languages) in the same vector space, so a spanish question can find
-a memory that was stored in english.
+runs google's EmbeddingGemma-300M in-process on the CPU with onnxruntime: no
+server, works offline once downloaded, and handles english + spanish (and 100+
+other languages) in the same vector space, so a spanish question can find a
+memory that was stored in english. it replaced multilingual-e5-small, which came
+last of 14 models on dialogue memory retrieval (LMEB: 41.2 vs 53.9).
 
-we use the int8-quantized onnx export, not the fp32 one: it is built for small
-hosts (the main deployment is a 1 vCPU / 2 GB droplet). measured against fp32 on
-a mixed english/spanish recall set: vectors 99.4%+ identical, 13/20 vs 14/20
-correct top matches, but roughly half the ram (~415 MB vs ~745 MB, peak ~470 MB
-vs ~1.1 GB) and 2-6x faster on a single core. it runs on any x86-64 cpu; the
-"avx512_vnni" in the filename only means it's fastest on cpus that have it.
+we use the q4 onnx export (onnx-community/embeddinggemma-300m-ONNX), built for
+small hosts (the main deployment is a 1 vCPU / 2 GB droplet). measured against
+fp32: vectors 0.977 cosine on average, the same best match for every query of a
+mixed english/spanish set, and ~240 MB resident (peak ~400 MB) vs ~560 MB for
+fp32. the q8 export was worse on memory (~1.3 GB resident), and the model doesn't
+support fp16 activations.
 
-the model (~135 MB) is downloaded once into data/embeddings/ and shared by all
+the model (~217 MB) is downloaded once into data/embeddings/ and shared by all
 users. it is pinned to a fixed huggingface revision and every file is checked
 against its sha256 before use. the download is started when the memory module
-starts (ensure_ready()), not on first use.
+starts (ensure_ready()), not on first use. it is under the gemma terms of use
+(https://ai.google.dev/gemma/terms), downloaded from huggingface, never shipped.
 
-e5 models are trained with "query: " / "passage: " prefixes. search text must go
-through embed_queries() and stored text through embed_passages(), otherwise
-recall quality drops noticeably.
+EmbeddingGemma is trained with task prompts: search text must go through
+embed_queries() and stored text through embed_passages(), otherwise recall
+quality drops noticeably. the model pools and normalizes itself (its
+"sentence_embedding" output).
 
 onnxruntime, tokenizers and numpy are imported lazily, so importing this file
 never fails; the memory module declares them as dependencies.
@@ -28,6 +31,7 @@ never fails; the memory module declares them as dependencies.
 import asyncio
 import hashlib
 import os
+import shutil
 import threading
 import time
 
@@ -35,35 +39,51 @@ import httpx
 
 import core
 
-MODEL_NAME = "intfloat/multilingual-e5-small"
-MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
-MODEL_DIM = 384
-MODEL_DIR_NAME = "multilingual-e5-small"
+MODEL_NAME = "google/embeddinggemma-300m"
+# the onnx export it is downloaded from
+MODEL_REPO = "onnx-community/embeddinggemma-300m-ONNX"
+MODEL_REVISION = "5090578d9565bb06545b4552f76e6bc2c93e4a66"
+MODEL_DIM = 768
+MODEL_DIR_NAME = "embeddinggemma-300m"
+# folders of models this engine used before, deleted once the current one is ready
+RETIRED_MODEL_DIRS = ("multilingual-e5-small",)
 
 # identifies the exact vectors this engine produces. stores record it (see
 # MemoryStore.configure_embeddings) so a change of model OR quantization
 # rebuilds their vector index instead of mixing incompatible vectors
-MODEL_ID = f"{MODEL_NAME}@qint8"
+MODEL_ID = f"{MODEL_NAME}@q4"
 
-ONNX_FILE = "model_qint8.onnx"
+# the graph names its weights file, so both keep the repo's names
+ONNX_FILE = "model_q4.onnx"
 
 # local filename: (path inside the huggingface repo, size in bytes, sha256)
 MODEL_FILES = {
     ONNX_FILE: (
-        "onnx/model_qint8_avx512_vnni.onnx", 118346824,
-        "dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88",
+        "onnx/model_q4.onnx", 519322,
+        "ad1dfee81a70f7944b9b9d1cc6e48075b832881cf33fab2f2b248be78f3f0043",
+    ),
+    "model_q4.onnx_data": (
+        "onnx/model_q4.onnx_data", 196725760,
+        "599962c3143b040de2dd05e5975be3e9091dd067cacc6a8f7186e3203bab9e02",
     ),
     "tokenizer.json": (
-        "tokenizer.json", 17082730,
-        "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+        "tokenizer.json", 20323312,
+        "4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47",
     ),
 }
 FILE_URL = "https://huggingface.co/{repo}/resolve/{revision}/{path}"
 
-QUERY_PREFIX = "query: "
-PASSAGE_PREFIX = "passage: "
+# the model card's prompts for retrieval
+QUERY_PREFIX = "task: search result | query: "
+PASSAGE_PREFIX = "title: none | text: "
+# the model takes 2048; memories and messages are far shorter, and long batches cost ram
 MAX_TOKENS = 512
 BATCH_SIZE = 16
+# the q4 graph uses onnxruntime contrib ops (GatherBlockQuantized) older versions lack.
+# the module loader only installs missing packages, never upgrades old ones
+MIN_ONNXRUNTIME = (1, 20)
+# the tokenizer adds <bos> and <eos> itself; padding is <pad> (id 0) on the right
+PAD_TOKEN = "<pad>"
 
 
 class EmbeddingsError(Exception):
@@ -116,7 +136,7 @@ def _download(filename: str):
     repo_path, size, sha = MODEL_FILES[filename]
     dest = os.path.join(model_dir(), filename)
     tmp = dest + ".part"
-    url = FILE_URL.format(repo=MODEL_NAME, revision=MODEL_REVISION, path=repo_path)
+    url = FILE_URL.format(repo=MODEL_REPO, revision=MODEL_REVISION, path=repo_path)
     try:
         _fetch(url, tmp, filename, size)
         actual_size = os.path.getsize(tmp)
@@ -152,6 +172,20 @@ def _install():
     for name in missing:
         _download(name)
     _log("embedding model downloaded")
+
+
+def _remove_retired_models():
+    """delete the files of models this engine no longer uses, next to the current one
+    (best effort: a failure here never stops the model being used)"""
+    try:
+        root = os.path.dirname(model_dir())
+        for name in RETIRED_MODEL_DIRS:
+            path = os.path.join(root, name)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+                _log(f"removed the old embedding model ({name})")
+    except Exception as e:
+        _log(f"couldn't remove the old embedding model: {core.detail_error(e)}")
 
 
 class Embedder:
@@ -208,17 +242,24 @@ class Embedder:
             self.status = "ready"
             self.error = None
             _log(f"embedding model ready ({MODEL_NAME}, {time.monotonic() - started:.1f}s)")
+            await asyncio.to_thread(_remove_retired_models)
             return True
 
     def _load(self):
         import onnxruntime
         import tokenizers
 
+        installed = tuple(int(part) for part in onnxruntime.__version__.split(".")[:2] if part.isdigit())
+        if installed < MIN_ONNXRUNTIME:
+            needed = ".".join(map(str, MIN_ONNXRUNTIME))
+            raise EmbeddingsError(f"onnxruntime {onnxruntime.__version__} is too old for {MODEL_NAME}: it needs "
+                                  f"{needed} or newer (pip install -U 'onnxruntime>={needed}')")
+
         directory = model_dir()
         tokenizer = tokenizers.Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))
         tokenizer.enable_truncation(max_length=MAX_TOKENS)
-        pad_id = tokenizer.token_to_id("<pad>")
-        tokenizer.enable_padding(pad_id=pad_id if pad_id is not None else 1, pad_token="<pad>")
+        pad_id = tokenizer.token_to_id(PAD_TOKEN)
+        tokenizer.enable_padding(pad_id=pad_id if pad_id is not None else 0, pad_token=PAD_TOKEN)
 
         options = onnxruntime.SessionOptions()
         # leave cores free for the rest of the app (and a local ai server)
@@ -245,11 +286,8 @@ class Embedder:
                 if "token_type_ids" in self._input_names:
                     feeds["token_type_ids"] = np.zeros_like(ids)
 
-                hidden = self._session.run(None, feeds)[0]  # (batch, tokens, dim)
-
-                # mean pooling over the real tokens only (padding is masked out)
-                weights = mask[:, :, None].astype(np.float32)
-                pooled = (hidden * weights).sum(axis=1) / np.clip(weights.sum(axis=1), 1e-9, None)
+                # the model's own pooled output (batch, dim): mean pooling and its dense layers
+                pooled = np.asarray(self._session.run(["sentence_embedding"], feeds)[0], dtype=np.float32)
                 # unit length, so cosine similarity is a plain dot product
                 pooled /= np.clip(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12, None)
                 vectors.extend(pooled.astype(np.float32).tolist())
@@ -271,11 +309,11 @@ class Embedder:
             raise EmbeddingsError(f"embedding failed: {e}") from e
 
     async def embed_queries(self, texts: list) -> list:
-        """embed search text (eg. the user's message). returns one 384-d unit vector per text"""
+        """embed search text (eg. the user's message). returns one MODEL_DIM unit vector per text"""
         return await self._embed(texts, QUERY_PREFIX)
 
     async def embed_passages(self, texts: list) -> list:
-        """embed text to be stored and searched later (memories). one 384-d unit vector per text"""
+        """embed text to be stored and searched later (memories). one MODEL_DIM unit vector per text"""
         return await self._embed(texts, PASSAGE_PREFIX)
 
 
