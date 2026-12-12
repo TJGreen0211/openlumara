@@ -4,8 +4,7 @@ text embeddings for openlumara (powers semantic recall in the memory module)
 runs google's EmbeddingGemma-300M in-process on the CPU with onnxruntime: no
 server, works offline once downloaded, and handles english + spanish (and 100+
 other languages) in the same vector space, so a spanish question can find a
-memory that was stored in english. it replaced multilingual-e5-small, which came
-last of 14 models on dialogue memory retrieval (LMEB: 41.2 vs 53.9).
+memory that was stored in english.
 
 we use the q4 onnx export (onnx-community/embeddinggemma-300m-ONNX), built for
 small hosts (the main deployment is a 1 vCPU / 2 GB droplet). measured against
@@ -31,7 +30,6 @@ never fails; the memory module declares them as dependencies.
 import asyncio
 import hashlib
 import os
-import shutil
 import threading
 import time
 
@@ -45,8 +43,6 @@ MODEL_REPO = "onnx-community/embeddinggemma-300m-ONNX"
 MODEL_REVISION = "5090578d9565bb06545b4552f76e6bc2c93e4a66"
 MODEL_DIM = 768
 MODEL_DIR_NAME = "embeddinggemma-300m"
-# folders of models this engine used before, deleted once the current one is ready
-RETIRED_MODEL_DIRS = ("multilingual-e5-small",)
 
 # identifies the exact vectors this engine produces. stores record it (see
 # MemoryStore.configure_embeddings) so a change of model OR quantization
@@ -79,9 +75,6 @@ PASSAGE_PREFIX = "title: none | text: "
 # the model takes 2048; memories and messages are far shorter, and long batches cost ram
 MAX_TOKENS = 512
 BATCH_SIZE = 16
-# the q4 graph uses onnxruntime contrib ops (GatherBlockQuantized) older versions lack.
-# the module loader only installs missing packages, never upgrades old ones
-MIN_ONNXRUNTIME = (1, 20)
 # the tokenizer adds <bos> and <eos> itself; padding is <pad> (id 0) on the right
 PAD_TOKEN = "<pad>"
 
@@ -174,20 +167,6 @@ def _install():
     _log("embedding model downloaded")
 
 
-def _remove_retired_models():
-    """delete the files of models this engine no longer uses, next to the current one
-    (best effort: a failure here never stops the model being used)"""
-    try:
-        root = os.path.dirname(model_dir())
-        for name in RETIRED_MODEL_DIRS:
-            path = os.path.join(root, name)
-            if os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
-                _log(f"removed the old embedding model ({name})")
-    except Exception as e:
-        _log(f"couldn't remove the old embedding model: {core.detail_error(e)}")
-
-
 class Embedder:
     """the shared embedding engine. one instance for the whole process (see get())"""
 
@@ -242,18 +221,11 @@ class Embedder:
             self.status = "ready"
             self.error = None
             _log(f"embedding model ready ({MODEL_NAME}, {time.monotonic() - started:.1f}s)")
-            await asyncio.to_thread(_remove_retired_models)
             return True
 
     def _load(self):
         import onnxruntime
         import tokenizers
-
-        installed = tuple(int(part) for part in onnxruntime.__version__.split(".")[:2] if part.isdigit())
-        if installed < MIN_ONNXRUNTIME:
-            needed = ".".join(map(str, MIN_ONNXRUNTIME))
-            raise EmbeddingsError(f"onnxruntime {onnxruntime.__version__} is too old for {MODEL_NAME}: it needs "
-                                  f"{needed} or newer (pip install -U 'onnxruntime>={needed}')")
 
         directory = model_dir()
         tokenizer = tokenizers.Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))

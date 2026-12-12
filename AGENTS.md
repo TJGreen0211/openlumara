@@ -281,17 +281,14 @@ Known gaps, highest priority first:
   before summaries existed have none.
   Recall (memories shown next to each user message, `_recall_prompt()`) searches on the
   latest user message only. Blending in the two messages before it (plan step 8) was tried
-  on e5 and taken out (no measured gain, twice the old-topic recall after a
-  change of subject), and again on EmbeddingGemma: one more follow-up question in gold mode,
-  but old-topic recall went from 0 to 1.5 memories per topic-change message.
+  and taken out: one more follow-up question answered, but old-topic recall went from 0 to
+  1.5 memories per topic-change message.
   Embeddings (`core/embeddings.py`): EmbeddingGemma-300M, the q4 ONNX export pinned to one
-  revision, in-process, 768 dimensions, one model, no setting. It replaced
-  multilingual-e5-small (a stored `embed_model` that differs rebuilds the vector indexes,
-  and `_embed_missing()` re-embeds everything); once ready, the engine deletes the old
-  `data/embeddings/multilingual-e5-small` folder. Queries and stored text take the model
-  card's task prompts, and the model pools itself (`sentence_embedding` output). q8 was
-  rejected: ~1.3 GB resident against ~240 MB for q4. It needs onnxruntime 1.20+, and the
-  loader never upgrades an installed package, so `_load()` names the fix when it's older.
+  revision, in-process, 768 dimensions, one model, no setting. A stored `embed_model` that
+  differs rebuilds the vector indexes, and `_embed_missing()` re-embeds everything. Queries
+  and stored text take the model card's task prompts, and the model pools itself
+  (`sentence_embedding` output). q8 was rejected: ~1.3 GB resident against ~240 MB for q4.
+  It needs onnxruntime 1.20+ (the memory module's dependency).
   Thresholds measured on it: duplicates above, the relevance gate at z 0.8, and the
   tidy-up's groups, supersede topic and rewrite floor at 0.85.
   More memories usually pass the relevance gate than are shown (6-14 for 5 on the eval),

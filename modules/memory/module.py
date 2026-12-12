@@ -110,8 +110,7 @@ Respond with ONLY a JSON object and nothing else:
 # ------------------
 # recall tuning (memories shown next to each user message)
 # ------------------
-# raw similarity can't tell a relevant memory from an unrelated message's best match
-# (on e5, unrelated "gracias" scored 0.844, above the median relevant question's 0.809),
+# raw similarity can't tell a relevant memory from an unrelated message's best match,
 # so the gate is relative instead: how far a memory stands out from the user's other
 # memories for this message, in standard deviations. on EmbeddingGemma (eval, gold
 # memories) 0.8 found one more memory than 1.0 with no more noise, and anything lower

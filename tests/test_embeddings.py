@@ -138,42 +138,10 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(emb.MODEL_DIM, 768)
         self.assertEqual(emb.ONNX_FILE, "model_q4.onnx")
 
-    def test_the_old_model_is_removed_once_the_new_one_is_ready(self):
-        old = os.path.join(DATA_ROOT, "embeddings", "multilingual-e5-small")
-        os.makedirs(old, exist_ok=True)
-        with open(os.path.join(old, "model_qint8.onnx"), "wb") as f:
-            f.write(b"x")
-        engine = emb.Embedder()
-        with mock.patch.object(emb, "is_installed", return_value=True), mock.patch.object(engine, "_load"):
-            run(engine.ensure_ready())
-        self.assertFalse(os.path.exists(old))
-        self.assertTrue(os.path.isdir(emb.model_dir()))
-
     def test_wrong_size_existing_file_counts_as_missing(self):
         with open(os.path.join(emb.model_dir(), ONNX), "wb") as f:
             f.write(b"truncated")
         self.assertFalse(emb._installed(ONNX))
-
-
-class RetiredModelTests(unittest.TestCase):
-    def test_a_failed_cleanup_never_stops_the_model(self):
-        engine = emb.Embedder()
-        with mock.patch.object(emb, "is_installed", return_value=True), mock.patch.object(engine, "_load"), \
-                mock.patch.object(emb, "model_dir", side_effect=OSError("disk gone")):
-            self.assertTrue(run(engine.ensure_ready()))
-        self.assertTrue(engine.ready)
-        self.assertTrue(any("couldn't remove" in msg for _, msg in LOGS))
-
-
-class OnnxruntimeVersionTests(unittest.TestCase):
-    def test_an_old_onnxruntime_gets_a_clear_error(self):
-        fake = types.ModuleType("onnxruntime")
-        fake.__version__ = "1.17.3"
-        engine = emb.Embedder()
-        with mock.patch.dict(sys.modules, {"onnxruntime": fake, "tokenizers": types.ModuleType("tokenizers")}):
-            with self.assertRaises(emb.EmbeddingsError) as ctx:
-                engine._load()
-        self.assertIn("1.20 or newer", str(ctx.exception))
 
 
 class ModelFilesTests(unittest.TestCase):
@@ -352,8 +320,7 @@ class RealModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.engine = emb.Embedder()
-        # never delete anything next to the real model (that's the app's job)
-        with mock.patch.object(emb, "model_dir", _real_model_dir), mock.patch.object(emb, "_remove_retired_models"):
+        with mock.patch.object(emb, "model_dir", _real_model_dir):
             run(cls.engine.ensure_ready())
 
     def test_bilingual_recall(self):
@@ -365,7 +332,7 @@ class RealModelTest(unittest.TestCase):
         ]
         docs = np.array(run(self.engine.embed_passages(memories)))
         # (query, expected memory, max rank allowed): the right memory first, in
-        # either language (e5-small only managed the top 2 across languages)
+        # either language
         queries = [
             ("what is my dog called?", 0, 1),
             ("¿cómo se llama mi perro?", 0, 1),
