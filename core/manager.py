@@ -297,11 +297,6 @@ class Manager:
                 # with the final list of enabled modules
                 channel.tool_loader.refresh_meta_tool_descriptions()
                 channel.tool_loader.load_default_tools()
-                # Now that the catalog is populated, restore any tools that were
-                # persisted in the auto-resumed chat's metadata. During autoload()
-                # the catalog was still empty so the initial restore_chat_tools()
-                # call in _set_current() couldn't load anything.
-                channel.tool_loader.restore_chat_tools()
 
         if not self.args.disable_auto_installer:
             # uninstall dependencies for disabled modules (only if deps are still installed)
@@ -720,12 +715,16 @@ class Manager:
             channel.tool_loader.register_module(module)
             # keep the dynamic tools_load description in sync with enabled modules
             channel.tool_loader.refresh_meta_tool_descriptions()
+        # fork: open chats' frozen system prompts get the module's part (any toggle path)
+        core.chat.refresh_system_prompts()
 
     async def unload_module_tools(self, module):
         """Unregister a module's tools from the catalog and active set."""
         for channel in self.channels.values():
             channel.tool_loader.unregister_module(module)
             channel.tool_loader.refresh_meta_tool_descriptions()
+        # fork: and lose it
+        core.chat.refresh_system_prompts()
         return True
 
     async def add_module_class(self, module, is_user_module=False):

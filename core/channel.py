@@ -286,7 +286,6 @@ class Channel:
         token = core.current_execution.set(execution)
         try:
             self.tool_loader.reset_for_new_chat()
-            self.tool_loader.restore_chat_tools()
             reply = await self.send(message)
         finally:
             execution.active = False

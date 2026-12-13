@@ -115,6 +115,9 @@ _core_mod.detail_error = lambda e: str(e)
 _core_mod.get_path = lambda p: os.path.abspath(p)
 _core_mod.current_user = contextvars.ContextVar("current_user", default=None)
 _core_mod.config = _config_mod
+# a saved setting makes every chat build its frozen system prompt again
+PROMPT_REFRESHES = []
+_core_mod.chat = types.SimpleNamespace(refresh_system_prompts=lambda: PROMPT_REFRESHES.append(1))
 sys.modules["core"] = _core_mod
 
 _channel_mod = types.ModuleType("core.channel")
@@ -463,11 +466,14 @@ class SingleUserSaveTest(_SettingsTest):
     require_login = False
 
     async def test_merges_into_the_global_config(self):
+        PROMPT_REFRESHES.clear()
         self._save({"modules": {"settings": {"coder": {"global_line_limit": 50}}}})
         modules = _config_mod.config["modules"]
         self.assertEqual(modules["settings"]["coder"]["global_line_limit"], 50)
         self.assertEqual(modules["settings"]["memory"], {"top_k": 5})
         self.assertEqual(modules["disabled_prompts"], ["calendar"])
+        # open chats' frozen system prompts are built again with the new settings
+        self.assertEqual(PROMPT_REFRESHES, [1])
 
 
 class LoginPageTest(_SettingsTest):

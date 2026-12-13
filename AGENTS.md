@@ -120,7 +120,7 @@ Known gaps, highest priority first:
 - AI tools are the methods marked `@core.module.tool` (copied from upstream); nothing else is
   registered, so a new tool without the decorator silently isn't one (a module with public
   methods and no marked ones logs a warning at startup). `@core.module.tool(bypass_timeout=True)`
-  skips `core.tool_timeout`. `on_*` are event hooks; a command is never a tool.
+  skips `core.tool_timeout`, also through `tools_call`. `on_*` are event hooks; a command is never a tool.
   Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
   `on_background()` is a persistent task only when its body is non-empty.
 - Slash commands use `@core.module.command("name", help=...)`.
@@ -498,8 +498,9 @@ Known gaps, highest priority first:
   closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the
   composer keyboard is open but follows the current `innerHeight` once it closes, so a
   desktop-to-mobile resize shrinks the layout again.
-- Unattended task runs can't load the modules in the scheduler's `blocked_modules`
-  (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry`).
+- Unattended task runs can't use the modules in the scheduler's `blocked_modules`
+  (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry` and
+  `call_rejection()`, so `tools_load`, `tools_call` and direct calls all refuse them).
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
   `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
   one, and an event whose job was deleted in the Check-ins panel has its reminder turned
@@ -565,8 +566,6 @@ Known gaps, highest priority first:
 - Tests load a module from its folder (`modules/<name>/module.py`). With a fake `core`, the
   folder loader isn't installed, so `import modules.http` finds an empty namespace
   package: load it with a helper like `_load_module()` in `tests/test_web_modules.py`.
-- `tests/test_execution_context.py` fails at setup: its fake `core` has no `scheduler`,
-  which `core.manager.Manager` now needs.
 - JS tests are standalone and not discovered by unittest:
   `node tests\test_artifact_store.js`, `node tests\test_sidebar_panels.js`,
   `node tests\test_sidebar_list_cards.js` (panels share the Chats card class; the bundled
@@ -604,6 +603,55 @@ Known gaps, highest priority first:
   `core/diarization.py` are absent in this checkout; proxy/host tests fail at import.
 - `tests/test_diarization_merge.js` is stale: it expects a removed
   `olDiagAssignSpeakers` helper. Current speaker labels come from the speech server.
+
+## Prompt caching
+
+- The inference server caches the prompt prefix, so anything that changes the start of a
+  request makes it process the whole conversation again (measured on llama-server: one
+  line added to the system prompt, or one tool added to `tools`, took reuse from ~6,200
+  tokens to 0). Keep both stable within a chat.
+- The system prompt is frozen per chat (`Chat.get_system_prompt()`, upstream `3bfb1004`):
+  a tool call that changes a module's prompt (`docs_save`, a new job, a coder file)
+  shows from the next rebuild, not the next request. It is rebuilt for a different
+  character, after the chat was idle 30 minutes, on `/clear`, compression, a WebUI
+  settings save and any module toggle (`refresh_system_prompts()`), and for one user when
+  a module asks (`core.chat.refresh_user_system_prompts(username)`). Not on a switch to
+  the chat: a run may still be going in it. A module asks after a change the user made
+  outside the chat (Memories panel edits, `memory_forget`) or a build that hit a passing
+  failure (memory's `_safely()`, an unreadable calendar), never for what the AI saves
+  mid-chat. A rebuild that comes out the same costs the server nothing. Build module
+  prompts from absolute dates, never "in 5 minutes" (upstream `817f85c4`). Per-turn
+  things go in `on_end_prompt()`.
+- The tools list never changes mid-chat (upstream's tool bridge, `b50f25d7` and after):
+  with dynamic loading it is `tools_load`, `tools_call` and the preloaded modules' tools
+  (`core.config.PRELOADED_MODULES`, docs included; `upgrade_default_values()` gives a saved
+  list that is still the old default the new one). `tools_load(module_names)` returns
+  schemas and adds nothing; the AI runs any enabled module's tool with
+  `tools_call(name, params)`, `params` a JSON string, checked by `_preflight_args()`.
+  Nothing is saved per chat. Fork changes: a bridged tool keeps its own
+  `bypass_timeout` (`bridge_target()`), a tool called by name without the bridge still runs
+  (`call_rejection()` refuses only unknown, disabled and blocked ones), and a scheduled
+  run's blocked modules are refused by both meta tools. The history keeps `tools_call` as
+  the AI made it; anything that asks which tool ran uses `core.tool_loader.called_tool_name()`
+  (the memory module's outside-content check does: a bridged `web_reader_read` result is
+  outside content), and channels get `display_tool_call()` copies from `core/turns.py`
+  and `display_call()`, so WebUI tool views see the real tool. `display_tool_call()` runs for every
+  streamed token: it never uses `json_repair` on streamed arguments, and keeps them invalid JSON until
+  they are complete (`artifact.js` takes only complete arguments). A module prompt's line about
+  reaching its tools comes from `core.tool_loader.tools_hint(name)`.
+  Tests: `tests/test_system_prompt_freeze.py`, `tests/test_tool_bridge.py`,
+  `tests/test_config_retired_keys.py`.
+
+## Reasoning in context
+
+- `model.only_preserve_reasoning_for_current_agentic_loop` (on by default) takes the
+  reasoning off tool-call messages before the newest user message and keeps it on the loop
+  in progress (`strip_earlier_loop_reasoning()` in `core/context.py`). The boundary is
+  found from the list being sent each time. Upstream keeps an `agentic_loop_start` marker
+  set after each loop; here each run's execution reset it to -1, so `messages[:-1]` stripped
+  the running loop's reasoning too. Don't bring the marker back. Many models skip thinking
+  on easy steps after a tool result: a loop with reasoning only on its first step is the
+  model, not a bug. Test: `tests/test_tool_bridge.py` `LoopReasoningTest`.
 
 ## Context compression
 

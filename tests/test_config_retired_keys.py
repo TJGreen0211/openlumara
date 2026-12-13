@@ -257,5 +257,34 @@ class RetiredKeysTest(unittest.TestCase):
         core.config.strip_retired_keys(None)
 
 
+class PreloadedModulesUpgradeTest(RetiredKeysTest):
+    """model.preloaded_modules still at an old default gets the new one (docs added)"""
+    OLD = ["identity", "memory", "scheduler", "web_search", "web_reader"]
+
+    def test_global_old_default_gets_docs(self):
+        data = copy.deepcopy(SCHEMA)
+        data["model"] = {"preloaded_modules": list(self.OLD)}
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f)
+
+        core.config.load(self.cfg)
+
+        with open(self.cfg, encoding="utf-8") as f:
+            saved = yaml.safe_load(f)
+        self.assertEqual(saved["model"]["preloaded_modules"], core.config.PRELOADED_MODULES)
+        self.assertIn("docs", saved["model"]["preloaded_modules"])
+
+    def test_per_user_old_default_in_any_order_gets_docs(self):
+        data = {"model": {"preloaded_modules": list(reversed(self.OLD))}}
+        core.config.upgrade_default_values(data)
+        self.assertEqual(data["model"]["preloaded_modules"], core.config.PRELOADED_MODULES)
+
+    def test_a_custom_list_is_kept(self):
+        for custom in (["identity", "memory"], self.OLD + ["coder"], []):
+            data = {"model": {"preloaded_modules": list(custom)}}
+            core.config.upgrade_default_values(data)
+            self.assertEqual(data["model"]["preloaded_modules"], custom)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

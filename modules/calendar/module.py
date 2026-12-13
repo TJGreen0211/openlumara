@@ -1205,6 +1205,8 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
             if errors:
                 parts.append("Their calendar couldn't be read just now, so events in it may be missing: "
                              + " ".join(errors))
+                # the chat's prompt is frozen: build it again next request, not after 30 idle minutes
+                core.chat.refresh_user_system_prompts(core.current_user.get())
 
         return "\n\n".join(parts) or None
 

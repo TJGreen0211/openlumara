@@ -58,8 +58,9 @@ class Pdf(core.module.Module):
 
     async def on_system_prompt(self):
         if core.config.get("model", "dynamic_tool_loading", default=True):
-            return ('Use the pdf tools to write a PDF or change one (pages, merging, forms). '
-                    'Load them with tools_load("pdf").')
+            return " ".join(filter(None, (
+                "Use the pdf tools to write a PDF or change one (pages, merging, forms).",
+                core.tool_loader.tools_hint("pdf"))))
         return None
 
     # -----------------

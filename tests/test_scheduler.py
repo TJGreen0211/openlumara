@@ -39,6 +39,9 @@ LOGS = []
 core = types.ModuleType("core")
 core.current_user = contextvars.ContextVar("current_user", default=None)
 core.current_execution = contextvars.ContextVar("current_execution", default=None)
+# modules ask core.chat to rebuild a user's frozen system prompts; record who
+PROMPT_REFRESHES = []
+core.chat = types.SimpleNamespace(refresh_user_system_prompts=PROMPT_REFRESHES.append)
 core.log = lambda category, msg: LOGS.append((category, msg))
 core.detail_error = lambda e: f"{type(e).__name__}: {e}"
 

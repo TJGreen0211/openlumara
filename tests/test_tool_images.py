@@ -62,6 +62,8 @@ def _load(name, rel_path):
     return module
 
 
+# turns.py and toolcalls.py show a tools_call call as the tool it runs, with the real loader's helpers
+_core_mod.tool_loader = _load("ol_tool_loader_images_test", "core/tool_loader.py")
 ctx_mod = _load("ol_context_images_test", "core/context.py")
 turns_mod = _load("ol_turns_images_test", "core/turns.py")
 toolcalls_mod = _load("ol_toolcalls_images_test", "core/toolcalls.py")
@@ -145,14 +147,14 @@ class FakeChannel:
             API=api, tools=[], modules=modules or {}, tool_names=set(catalog or {}),
             get_system_prompt=self._system_prompt, get_end_prompt=self._end_prompt,
         )
-        self.tool_loader = types.SimpleNamespace(meta_tool_names=set(), catalog=catalog or {})
+        self.tool_loader = types.SimpleNamespace(meta_tool_names=set(), catalog=catalog or {},
+                                                 call_rejection=lambda name: None)
         context = object.__new__(ctx_mod.Context)
         context.channel = self
         context.model_name = None
         context.using_api_token_data = False
         context.token_encoding = None
         context._compressing = set()
-        context._agentic_loop_start = -1
         context._cancel_token = None
         context.chat = FakeChat(FakeHistory(messages))
         self.context = context

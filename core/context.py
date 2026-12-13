@@ -128,6 +128,24 @@ def is_turn_start(message):
     return not (metadata.get("is_cmd") or metadata.get("signal") or metadata.get("ghost") or metadata.get("hide"))
 
 
+def strip_earlier_loop_reasoning(messages):
+    """messages with the reasoning taken off the tool-call messages of finished agentic
+    loops: those before the newest user message. the loop in progress keeps its own.
+
+    fork: upstream strips everything before a marker that is set once a loop ends. here
+    each run has its own execution, which starts the marker at -1 and drops what the run
+    set, so every request stripped messages[:-1], the loop in progress included: after
+    each tool result the model lost the thinking behind its calls. the marker also
+    counted the whole history, not this list (cut at the last summary, ghosts removed).
+    found from the list itself, as chat templates do ("after the last user query")"""
+    loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), 0)
+    return [
+        {k: v for k, v in m.items() if k != "reasoning_content"}
+        if i < loop_start and "tool_calls" in m else m
+        for i, m in enumerate(messages)
+    ]
+
+
 def tool_images(message):
     """fork: the images a tool result carries: [{"name", "url"}] ("url" a data: URL).
     toolcalls.py keeps them in the tool message's _metadata, never in its text"""
@@ -183,7 +201,6 @@ class ExecutionContext:
         self.chat_id = chat_id if chat_id is not None else (chat.get("id") if chat else None)
         self.messages = messages
         self.cancel_token = cancel_token
-        self.agentic_loop_start = -1
         self.tool_state = {
             "name": None,
             "raw_args": "",
@@ -233,27 +250,11 @@ class Context:
         # context here runs several chats at once (per-chat WebUI runs)
         self._compressing = set()
 
-        # View-state fallbacks. The active execution (if any) overrides them.
-        self._agentic_loop_start: int = -1
+        # View-state fallback. The active execution (if any) overrides it.
         self._cancel_token = None
 
         # UI-agnostic chat history system - save/load context windows from save file!
         self.chat = core.chat.Chat(self.channel, username=username)
-
-    @property
-    def agentic_loop_start(self):
-        execution = get_execution(channel=self.channel)
-        if execution is not None:
-            return execution.agentic_loop_start
-        return self._agentic_loop_start
-
-    @agentic_loop_start.setter
-    def agentic_loop_start(self, value):
-        execution = get_execution(channel=self.channel)
-        if execution is not None:
-            execution.agentic_loop_start = value
-        else:
-            self._agentic_loop_start = value
 
     @property
     def cancel_token(self):
@@ -300,7 +301,8 @@ class Context:
         if system_prompt:
             content = None
             try:
-                content = await self.channel.manager.get_system_prompt()
+                # upstream 3bfb1004: frozen, so tool calls don't change it mid-chat
+                content = await self.chat.get_system_prompt()
             except Exception as e:
                 self.channel.log_error("Error while getting system prompt", e)
 
@@ -347,12 +349,7 @@ class Context:
                 # that name is ridiculous
 
                 # strip reasoning from tool calls prior to the current agentic loop
-                loop_idx = self.agentic_loop_start
-                messages[:loop_idx] = [
-                    {k: v for k, v in m.items() if k != "reasoning_content"}
-                    if "tool_calls" in m else m
-                    for m in messages[:loop_idx]
-                ]
+                messages = strip_earlier_loop_reasoning(messages)
 
             # Apply max_messages limit to history first
             if len(messages) > max_messages:
@@ -711,6 +708,9 @@ class Context:
             return False
 
         self._compressing.add(chat_id)
+        # upstream 1b30248b: compressing rebuilds the context anyway, so the system
+        # prompt is built anew too
+        chat.forget_system_prompt(chat_id)
         try:
             chat_index = chat._find_index(chat_id) if chat_id else None
 

@@ -161,7 +161,8 @@ class Coder(core.module.Module):
         final_output = []
 
         if core.config.get("model", "dynamic_tool_loading", default=True):
-            final_output.append('Use the coder tools to write code and build websites. Load them with tools_load("coder").')
+            final_output.append(" ".join(filter(None, (
+                "Use the coder tools to write code and build websites.", core.tool_loader.tools_hint("coder")))))
 
         templates = await self._get_templates()
         if templates:

@@ -2,7 +2,7 @@
 Self-contained tests for execution-scoped chat/tool resolution:
 
   - Chat.current / Chat.messages / Manager.tools / Context.cancel_token /
-    agentic_loop_start / Channel._tool_state resolve to the active run
+    Channel._tool_state resolve to the active run
   - executions are isolated by identity and fall back after being deactivated
     or after their chat is deleted
   - tasks spawned by a run inherit the context but stop using it once the run
@@ -54,6 +54,8 @@ _core.api = types.ModuleType("core.api")
 _core.api.APIClient = lambda manager: types.SimpleNamespace(connected=False)
 sys.modules["core"] = _core
 sys.modules["core.api"] = _core.api
+# Manager() builds the core scheduler; nothing here runs jobs
+_core.scheduler = types.SimpleNamespace(Scheduler=lambda manager: types.SimpleNamespace())
 
 
 def _load(name, rel):
@@ -150,14 +152,12 @@ class ExecutionContextTest(unittest.IsolatedAsyncioTestCase):
         exec_a.active_tools = [{"function": {"name": "a_only"}}]
         exec_a.active_names = ["a_only"]
         exec_a.tool_state["name"] = "a_tool"
-        exec_a.agentic_loop_start = 7
         token1 = _core.current_execution.set(exec_a)
         self.channel.manager.tools = exec_a.active_tools
         self.context.cancel_token = token_a
         self.assertEqual(self.chat.current, self.chat._find_index(self.a))
         self.assertIs(self.chat.messages, self.history_a)
         self.assertIs(self.context.cancel_token, token_a)
-        self.assertEqual(self.context.agentic_loop_start, 7)
         self.assertEqual(self.channel._tool_state["name"], "a_tool")
         self.assertEqual(self.channel.manager.tool_names, ["a_only"])
 

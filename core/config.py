@@ -114,6 +114,27 @@ RENAMED_MODULE_NAMES = (
 )
 RENAMED_MODULE_NAME_MAP = dict(RENAMED_MODULE_NAMES)
 
+# model.preloaded_modules. fork: docs is preloaded, so its tools are in the tools list and
+# saving a doc needs no tools_load round trip first. a saved list that is still an old
+# default gets the new one
+PRELOADED_MODULES = ["identity", "memory", "scheduler", "web_search", "web_reader", "docs"]
+OLD_PRELOADED_MODULES = (
+    ["identity", "memory", "scheduler", "web_search", "web_reader"],
+)
+
+
+def upgrade_default_values(config_dict):
+    """replace a saved value that is still an old default with the new default, in place.
+    for the global config and each user's config.json (model is a per-user key)"""
+    if not isinstance(config_dict, dict):
+        return
+    model = config_dict.get("model")
+    if not isinstance(model, dict):
+        return
+    saved = model.get("preloaded_modules")
+    if isinstance(saved, list) and any(sorted(saved) == sorted(old) for old in OLD_PRELOADED_MODULES):
+        model["preloaded_modules"] = list(PRELOADED_MODULES)
+
 
 def _rename_module_values(values):
     if not isinstance(values, list):
@@ -285,7 +306,7 @@ core_settings_schema = {
             "depends": "use_tools"
         },
         "preloaded_modules": {
-            "default": ["identity", "memory", "scheduler", "web_search", "web_reader"],
+            "default": list(PRELOADED_MODULES),
             "description": "List of module names whose tools are always preloaded at startup. Keeps frequently-used tools available immediately, everything else stays available via the dynamic tool loader.",
             "type": "list",
             "depends": "use_tools"
@@ -1076,6 +1097,7 @@ def load(file_path=None):
         target = sync_config(source_config, schema)
         strip_retired_keys(target)
         rename_setting_values(target)
+        upgrade_default_values(target)
 
     # Sync settings and reconcile lists
     for item in registry:
@@ -1240,6 +1262,7 @@ def load_user_config(username):
             data = json.load(f)
         # dropped from what we hand out; the next save_user_config() persists it
         strip_retired_keys(data)
+        upgrade_default_values(data)
         mtime = os.path.getmtime(user_config_path)
         if not hasattr(load_user_config, '_cache'):
             load_user_config._cache = {}

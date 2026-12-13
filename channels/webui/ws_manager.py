@@ -60,9 +60,8 @@ async def execute_command(channel, ws_mgr, text, chat_id, username, sid, run_id,
             view_before = uctx.chat.data[uctx.chat._current].get("id")
         if command not in view_commands:
             exec_token = core.current_execution.set(execution)
-            # commands use the same per-chat tool set as runs
+            # commands use the same tool set as runs
             channel.tool_loader.reset_for_new_chat()
-            channel.tool_loader.restore_chat_tools()
 
         # a module's slash command must act on this channel, not whichever
         # other channel happened to be active last
@@ -689,10 +688,9 @@ class WebSocketManager:
                 cancel_token=entry["cancel"], blocked_modules=entry.get("blocked_modules"),
             )
             # tool-loader properties are execution-backed: install the token
-            # before resetting/restoring so this run gets its own tool set
+            # before resetting so this run gets its own tool set
             exec_token = core.current_execution.set(execution)
             channel.tool_loader.reset_for_new_chat()
-            channel.tool_loader.restore_chat_tools()
             if entry["status"] == "cancelled" or entry["cancel"].is_set():
                 entry["final_status"] = "cancelled"
                 return

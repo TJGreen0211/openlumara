@@ -86,10 +86,18 @@ class FakeHistory:
 
 
 class FakeChat:
-    def __init__(self, history):
+    def __init__(self, history, system_prompt=None):
         self.data = [{"id": "chat-1", "token_usage": 15000, "title": "t"}]
         self.messages = history
         self.set_calls = []
+        self.system_prompt = system_prompt
+        self.forgotten = []
+
+    async def get_system_prompt(self):
+        return await self.system_prompt()
+
+    def forget_system_prompt(self, chat_id):
+        self.forgotten.append(chat_id)
 
     def get(self, key=None, default=None, index=None):
         return self.data[0].get(key, default)
@@ -146,9 +154,8 @@ class FakeChannel:
         context.using_api_token_data = False
         context.token_encoding = None
         context._compressing = set()
-        context._agentic_loop_start = -1
         context._cancel_token = None
-        context.chat = FakeChat(history)
+        context.chat = FakeChat(history, self._system_prompt)
         self.context = context
 
     async def _system_prompt(self):
@@ -213,6 +220,8 @@ class TestCompress(unittest.IsolatedAsyncioTestCase):
         # the cutoff and summary are persisted in the run's chat
         self.assertEqual(chat.messages.data[-2], CUTOFF)
         self.assertEqual(chat.messages.data[-1], {"role": "assistant", "content": "compressed summary"})
+        # upstream 1b30248b: the chat's frozen system prompt is built anew
+        self.assertEqual(chat.forgotten, [chat.messages.chat_id])
 
     async def test_prompt_quotes_active_request_and_merges_previous_summary(self):
         channel = _chat([

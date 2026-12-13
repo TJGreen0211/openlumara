@@ -1,5 +1,8 @@
 import asyncio
 
+import core
+
+
 class TurnCollector:
     """
     this takes a raw openAI messages array and turns it into a grouped list of dicts,
@@ -80,9 +83,10 @@ class TurnCollector:
                 current_assistant_turn["last_message_index"] = index
 
                 # tool_calls are nested objects shared with the stored history,
-                # so copy them too before we merge responses into them
+                # so copy them too before we merge responses into them. upstream
+                # d54582e3: a tools_call call shows as the tool it runs
                 if msg.get("tool_calls"):
-                    msg["tool_calls"] = [dict(tc) for tc in msg["tool_calls"]]
+                    msg["tool_calls"] = [dict(core.tool_loader.display_tool_call(tc)) for tc in msg["tool_calls"]]
 
                 current_assistant_turn["messages"].append(msg)
 
@@ -263,11 +267,20 @@ class TurnCollector:
                     for tool in current_segment["tool_calls"]:
                         if tool.get("id") in stream_response_map:
                             tool["response"] = stream_response_map[tool["id"]]
-                yield {"type": "turn", "content": current_segment}
+                yield {"type": "turn", "content": self._shown(current_segment)}
             elif last_tool_calls_segment:
                 # tool response segment: update and re-yield the tool_calls segment instead
                 for tool in last_tool_calls_segment["tool_calls"]:
                     if tool.get("id") in stream_response_map:
                         tool["response"] = stream_response_map[tool["id"]]
-                yield {"type": "turn", "content": last_tool_calls_segment}
+                yield {"type": "turn", "content": self._shown(last_tool_calls_segment)}
+
+    @staticmethod
+    def _shown(segment):
+        """the segment as channels see it: a tools_call call shows as the tool it runs
+        (upstream d54582e3). a copy, so the segment keeps the call as it was made"""
+        calls = segment.get("tool_calls")
+        if not calls:
+            return segment
+        return {**segment, "tool_calls": [core.tool_loader.display_tool_call(tc) for tc in calls]}
 

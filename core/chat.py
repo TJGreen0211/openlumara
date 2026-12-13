@@ -4,9 +4,33 @@ import ulid
 import datetime
 import os
 import asyncio
+import time
 
 # meeting mode (WebUI) files its chats here. js/stores/meets.js MEETINGS_CATEGORY is the same name
 MEETINGS_CATEGORY = "Meetings"
+
+# a chat's frozen system prompt is built again once the chat has been idle this long
+# (see Chat.get_system_prompt)
+SYSTEM_PROMPT_IDLE_SECONDS = 30 * 60
+# raised by refresh_system_prompts(): every frozen system prompt is stale
+_system_prompt_generation = 0
+# raised per user (None: the global data/ owner) by refresh_user_system_prompts()
+_user_prompt_generations = {}
+
+
+def refresh_system_prompts():
+    """settings changed: every chat builds its system prompt again at its next request"""
+    global _system_prompt_generation
+    _system_prompt_generation += 1
+
+
+def refresh_user_system_prompts(username):
+    """one user's chats build their system prompts again at their next request. for a
+    module whose prompt the user changed from outside the chat (a memory deleted in the
+    panel), or whose build hit a passing failure (a calendar that couldn't be read): a
+    rebuild that comes out the same costs the server nothing, it caches by content.
+    safe to call while a prompt is being built: that build is kept for one request"""
+    _user_prompt_generations[username] = _user_prompt_generations.get(username, 0) + 1
 
 
 class Chat:
@@ -40,6 +64,13 @@ class Chat:
         # save is a full index rewrite + fsync
         self._index_save_task = None
         self.INDEX_SAVE_DEBOUNCE_SECONDS = 0.15
+
+        # upstream 3bfb1004: the system prompt is frozen, so a tool call that changes
+        # what a module puts in it (docs_save, a new job...) doesn't make the server
+        # process the whole context again. fork: one per chat id, since this object
+        # serves all of a user's chats and runs in several of them at once
+        self._system_prompts = collections.OrderedDict()
+        self.SYSTEM_PROMPTS_MAX = 32
 
     @property
     def current(self):
@@ -89,6 +120,46 @@ class Chat:
     # ------------------
     # helper functions
     # ------------------
+    async def get_system_prompt(self):
+        """the running chat's system prompt, frozen (upstream 3bfb1004).
+
+        it is the first thing in every request, so any change to it makes a prompt-caching
+        server process the whole conversation again. it is built again only for a
+        different character, after settings were saved or a module switched
+        (refresh_system_prompts), when a module asks for its user
+        (refresh_user_system_prompts), after compression or /clear
+        (forget_system_prompt), or fork: once the chat has been idle
+        SYSTEM_PROMPT_IDLE_SECONDS. upstream keeps it until a new chat, but chats here last
+        for weeks (Check-ins) and the prompt lists things the user changes elsewhere
+        (calendar events, docs). fork: a switch to the chat keeps it (upstream rebuilds):
+        runs go on in chats the user isn't viewing, and clicking back into one mid-run
+        would rebuild its prompt halfway through the loop"""
+        chat_id = getattr(self.messages, "chat_id", None)
+        if not chat_id or self.current is None:
+            return await self.channel.manager.get_system_prompt()
+
+        stamp = (_system_prompt_generation, _user_prompt_generations.get(core.current_user.get(), 0),
+                 (self.get("metadata") or {}).get("character") or "")
+        now = time.monotonic()
+        frozen = self._system_prompts.get(chat_id)
+        if frozen and frozen["stamp"] == stamp and now - frozen["used"] < SYSTEM_PROMPT_IDLE_SECONDS:
+            frozen["used"] = now
+            self._system_prompts.move_to_end(chat_id)
+            return frozen["prompt"]
+
+        prompt = await self.channel.manager.get_system_prompt()
+        if prompt:
+            self._system_prompts[chat_id] = {"prompt": prompt, "stamp": stamp, "used": now}
+            self._system_prompts.move_to_end(chat_id)
+            while len(self._system_prompts) > self.SYSTEM_PROMPTS_MAX:
+                self._system_prompts.popitem(last=False)
+        return prompt
+
+    def forget_system_prompt(self, chat_id):
+        """the chat builds its system prompt again at its next request"""
+        if chat_id:
+            self._system_prompts.pop(chat_id, None)
+
     async def _set_current(self, index: int):
         """load a chat and its messages by index"""
         # the outgoing chat is the one whose messages are loaded right now, not
@@ -112,14 +183,12 @@ class Chat:
         # load this chat's Messages object
         self._messages = await self.get_messages(new_id)
 
-        # reset active tools when switching to a different chat, then restore
-        # the tools this chat had loaded before, so it picks up where it left off
+        # reset active tools when switching to a different chat
         if old_id != new_id:
             # a view switch must not change the tools of a run in another chat
             token = core.current_execution.set(None)
             try:
                 self.channel.tool_loader.reset_for_new_chat()
-                self.channel.tool_loader.restore_chat_tools()
             finally:
                 core.current_execution.reset(token)
 
@@ -159,30 +228,6 @@ class Chat:
                 return index
 
         return None
-
-    def get_loaded_modules(self):
-        """return the list of modules whose tools must be persisted in this chat"""
-        if self.current is None:
-            return []
-
-        metadata = self.data[self.current].get("metadata")
-
-        modules = metadata.get("loaded_modules", [])
-        return modules
-
-    def set_loaded_modules(self, names):
-        """persist a list of module names into this chat's metadata"""
-        if self.current is None:
-            return
-
-        chat = self.data[self.current]
-        metadata = chat.get("metadata")
-
-        if metadata.get("loaded_modules", []) == names:
-            return  # no change, skip the disk write
-
-        metadata["loaded_modules"] = names
-        self.data.save()
 
     def _migrate_if_needed(self):
         """Automatically migrate old format chat files if detected."""
@@ -387,14 +432,13 @@ class Chat:
         if self.current is None:
             raise Exception("No chat is currently loaded!")
 
-        # Reset active tools on clear, and wipe the persisted module list so
-        # this chat starts fresh the next time it's loaded
+        # Reset active tools on clear
         self.channel.tool_loader.reset_for_new_chat()
-        self.set_loaded_modules([])
 
         chat_id = self.messages.chat_id
         old_messages = list(self.messages.data)
         await self.messages.clear()
+        self.forget_system_prompt(chat_id)
 
         # Reset token_usage since we're clearing the chat
         # API token usage is only valid for the exact context that was sent
@@ -431,6 +475,8 @@ class Chat:
         cached = self._messages_cache.get(id)
         if cached is not None and cached is not loaded:
             await cached.discard()
+
+        self.forget_system_prompt(id)
 
         # pick where the view lands before the index file changes
         successor_id = self._successor_id(index) if self._current == index else None
@@ -777,7 +823,7 @@ class Chat:
         mutating the dict returned by get("metadata") never saves, and
         Chat.set() raises for keys not already present - legacy chats may
         lack the metadata key entirely - so this is the save-correct way to
-        write chat metadata (same pattern as set_loaded_modules).
+        write chat metadata.
         """
         if self.current is None and index is None:
             raise Exception("No chat is currently loaded!")

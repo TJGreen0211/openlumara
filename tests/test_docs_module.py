@@ -36,7 +36,7 @@ sys.path.insert(0, ROOT)  # the module imports channels.webui.api
 TMP = tempfile.mkdtemp(prefix="openlumara_docs_test_")
 DATA = os.path.join(TMP, "data")
 
-_state = {"dynamic_tool_loading": True, "enabled": ["docs", "coder"]}
+_state = {"dynamic_tool_loading": True, "preloaded": ["identity", "memory"], "enabled": ["docs", "coder"]}
 
 
 class _Cfg(dict):
@@ -74,6 +74,8 @@ def _config_get(*keys, default=None):
         keys, default = keys[:-1], keys[-1]
     if keys == ("model", "dynamic_tool_loading"):
         return _state["dynamic_tool_loading"]
+    if keys == ("model", "preloaded_modules"):
+        return _state["preloaded"]
     if keys == ("modules", "enabled"):
         return _state["enabled"]
     return default
@@ -121,6 +123,18 @@ _core.api = _core_api
 for _name, _mod in {"core": _core, "core.config": _core_config, "core.module": _core_module,
                     "core.storage": _core_storage, "core.api": _core_api}.items():
     sys.modules[_name] = _mod
+
+
+def _load_tool_loader():
+    # the docs prompt takes its tools hint from the real loader (core.tool_loader.tools_hint)
+    path = os.path.join(ROOT, "core", "tool_loader.py")
+    spec = importlib.util.spec_from_file_location("ol_tool_loader_for_docs", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_core.tool_loader = _load_tool_loader()
 
 # the real sandbox code
 _spec = importlib.util.spec_from_file_location("ol_functions_under_test", os.path.join(ROOT, "core", "functions.py"))
@@ -253,6 +267,7 @@ class _Base(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(DATA, ignore_errors=True)
         _state["dynamic_tool_loading"] = True
+        _state["preloaded"] = ["identity", "memory"]
         _state["enabled"] = ["docs", "coder"]
 
 
@@ -329,6 +344,10 @@ class PromptTest(_Base):
 
     def test_no_tools_load_hint_without_dynamic_loading(self):
         _state["dynamic_tool_loading"] = False
+        self.assertNotIn("tools_load", run(_as("alice", _make().on_system_prompt)))
+
+    def test_no_tools_load_hint_when_docs_is_preloaded(self):
+        _state["preloaded"] = ["identity", "docs"]
         self.assertNotIn("tools_load", run(_as("alice", _make().on_system_prompt)))
 
     def test_insert_system_prompt_setting_is_respected(self):

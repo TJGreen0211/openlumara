@@ -25,6 +25,8 @@ class ToolcallManager:
         """format a toolcalling response into a nice string for display to the user"""
 
         try:
+            # a tools_call call shows as the tool it runs
+            tool_data = core.tool_loader.display_tool_call(tool_data)
             if 'function' in tool_data:
                 func_name = tool_data['function'].get('name', 'unknown')
                 raw_args = tool_data['function'].get('arguments', '{}')
@@ -155,7 +157,11 @@ class ToolcallManager:
                     yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": rejected_msg}
                     continue
                 func_callable = tool_loader.get_meta_callable(tool_name)
-                make_result = lambda msg, success=False: {"status": "success" if success else "error", "content": msg}
+                # fork: a bridged tool keeps its own timeout setting (upstream times every
+                # tools_call out, so a long coder or shell tool can't run through it)
+                bypass_timeout = getattr(
+                    tool_loader.bridge_target(tool_args) if tool_name == "tools_call" else func_callable,
+                    "_bypass_timeout", False)
                 # fall through to shared execution block
             else:
                 # scan each module to see if one of them contains the requested tool
@@ -179,7 +185,7 @@ class ToolcallManager:
                         })
                     else:
                         rejected_msg = json.dumps({
-                            "content": f"No tool named {tool_name} exists. Use tools_load with the module name to load that module's tools.",
+                            "content": f"No tool named {tool_name} exists. Use tools_load with a module name to get its tools' schemas.",
                             "status": "error"
                         })
 
@@ -202,18 +208,11 @@ class ToolcallManager:
                     yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": rejected_msg}
                     continue
 
-                # check if tool is loaded
-                if tool_name not in self.channel.manager.tool_names:
-                    if not dynamic_loading:
-                        rejected_msg = json.dumps({
-                            "content": f"Tool {tool_name} is not available. This tool may be disabled or unavailable.",
-                            "status": "error"
-                        })
-                    else:
-                        rejected_msg = json.dumps({
-                            "content": f"Tool {tool_name} is not loaded. Load it first by calling tools_load with module_name=\"{tool_name.split('_')[0]}\", then call it again.",
-                            "status": "error"
-                        })
+                # fork: a tool that isn't in the list (tools_load only returns schemas)
+                # runs as it would through tools_call; one blocked in this run isn't
+                rejection = tool_loader.call_rejection(tool_name)
+                if rejection:
+                    rejected_msg = json.dumps({"content": rejection, "status": "error"})
                     await self.channel.context.chat.messages.add({
                         "role": "tool",
                         "tool_call_id": tool_call_dict['id'],
@@ -223,6 +222,7 @@ class ToolcallManager:
                     continue
 
                 func_callable = getattr(module_instance, method_name)
+                bypass_timeout = getattr(func_callable, "_bypass_timeout", False)
 
             # execute the tool function/method
             tool_call_str = self.display_call(tool_call_dict)
@@ -234,7 +234,7 @@ class ToolcallManager:
                     return await func_callable(**tool_args)
 
                 tool_task = asyncio.create_task(_run_tool())
-                if not getattr(func_callable, "_bypass_timeout", False):
+                if not bypass_timeout:
                     func_response = await asyncio.wait_for(tool_task, timeout=timeout_val)
                 else:
                     func_response = await tool_task
@@ -369,10 +369,6 @@ class ToolcallManager:
                     final_msg["reasoning_content"] = "".join(final_reasoning)
 
                 yield {"type": "final", "content": final_msg}
-
-                # set the agentic loop marker so that context.py knows where to start removing reasoning from toolcall messages
-                # (stored on the per-user context so concurrent multi-user streams don't clobber each other)
-                self.channel.context.agentic_loop_start = len(await self.channel.context.chat.messages.get())-1
 
         except asyncio.CancelledError:
             # cancellation during recursive toolcalling, so we just take the content/reasoning accumulated so far and add it to context

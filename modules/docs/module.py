@@ -557,8 +557,9 @@ when a task calls for it. Each user has their own docs. TJ-GPT's own documentati
 
         if not lines:
             return None
-        if core.config.get("model", "dynamic_tool_loading", default=True):
-            lines.append('Load the docs tools with tools_load("docs").')
+        hint = core.tool_loader.tools_hint("docs")
+        if hint:
+            lines.append(hint)
         return "\n".join(lines)
 
     # -------------------------

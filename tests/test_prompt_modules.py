@@ -108,6 +108,18 @@ for _name, _mod in {"core": _core, "core.config": _core_config, "core.module": _
     sys.modules[_name] = _mod
 
 
+def _load_tool_loader():
+    # module prompts take their tools hint from the real loader (core.tool_loader.tools_hint)
+    path = os.path.join(ROOT, "core", "tool_loader.py")
+    spec = importlib.util.spec_from_file_location("ol_tool_loader_for_prompts", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_core.tool_loader = _load_tool_loader()
+
+
 def _load(filename):
     spec = importlib.util.spec_from_file_location(f"ol_{filename}_under_test",
                                                   os.path.join(ROOT, "modules", filename, "module.py"))
@@ -347,6 +359,7 @@ class CoderTest(unittest.TestCase):
     def test_prompt_is_short_and_uses_real_tool_names(self):
         prompt = run(self._mod().on_system_prompt())
         self.assertIn('tools_load("coder")', prompt)
+        self.assertIn("tools_call", prompt)
         self.assertIn("coder_read_template", prompt)
         self.assertIn("should see in the WebUI, show it with coder_open_preview", prompt)
         for gone in ("Live Preview", "Site Media", "object-fit", "media_placeholder"):

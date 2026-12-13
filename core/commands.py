@@ -505,17 +505,10 @@ class Commands:
             if subcmd == "load":
                 if not dynamic_loading:
                     return "Dynamic tool loading is disabled. All tools are already loaded at startup."
-                module_names = args[1:]
-                if not module_names:
-                    return "Usage: /tools load <module_name> [module_name2 ...]"
-                lines = [f"▣ Load result for {len(module_names)} module(s):"]
-                for module_name in module_names:
-                    result = await self.channel.tool_loader.tools_load(module_name)
-                    if result.get("status") == "success":
-                        lines.append(f"  ✔ {module_name} tools loaded")
-                    else:
-                        lines.append(f"   ✖ Failed to load {module_name} tools!")
-                return "\n".join(lines)
+                # fork: tools_load only returns schemas now (upstream b50f25d7), so there's
+                # nothing to load: the AI can call every enabled module's tools
+                return ("Tools don't need loading: the AI gets a module's tool schemas with tools_load "
+                        "and runs any enabled module's tool with tools_call.")
 
             else:
                 return f"Unknown subcommand: {subcmd}. Use /tools load, or /tools (no args) for help."
@@ -524,7 +517,7 @@ class Commands:
         tool_map = {}
         for tool in self.channel.manager.tools:
             tool_name = tool.get("function").get("name")
-            module_name = "core" if tool_name in ("tools_load",) else tool_name.split("_")[0]
+            module_name = "core" if tool_name in self.channel.tool_loader.meta_tool_names else tool_name.split("_")[0]
 
             if module_name not in tool_map:
                 tool_map[module_name] = []
@@ -755,7 +748,8 @@ class Commands:
             return "CONTEXT DISABLED"
         
         if not len(args):
-            _sysprompt = await self.channel.manager.get_system_prompt()
+            # upstream 3bfb1004: the frozen prompt this chat is sent
+            _sysprompt = await self.channel.context.chat.get_system_prompt()
             if not _sysprompt:
                 _sysprompt = "BLANK"
             sysprompt = f"=== system prompt ===\n{_sysprompt}"

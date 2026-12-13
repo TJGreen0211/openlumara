@@ -37,6 +37,9 @@ DIM = 64
 core = types.ModuleType("core")
 core.current_user = contextvars.ContextVar("current_user", default=None)
 core.current_execution = contextvars.ContextVar("current_execution", default=None)
+# modules ask core.chat to rebuild a user's frozen system prompts; record who
+PROMPT_REFRESHES = []
+core.chat = types.SimpleNamespace(refresh_user_system_prompts=PROMPT_REFRESHES.append)
 core.log = lambda category, msg: LOGS.append((category, msg))
 core.detail_error = lambda e: f"{type(e).__name__}: {e}"
 
@@ -117,6 +120,8 @@ def _load(name, rel):
     return mod
 
 
+# the real loader: outside_content_since_user() looks through tools_call with it
+core.tool_loader = _load("ol_tool_loader_for_module_test", "core/tool_loader.py")
 core.memory_store = _load("ol_memstore_for_module_test", "core/memory_store.py")
 sys.modules["core.memory_store"] = core.memory_store
 # no sync to disk on every commit: it was most of this file's run time (test_memory_store.py
@@ -666,8 +671,11 @@ class IdleFallbackTests(ModuleTestCase):
 
 class ToolTests(ModuleTestCase):
     async def test_remember_search_update_forget(self):
+        PROMPT_REFRESHES.clear()
         r = await self.mod.remember("The user's daughter is called Lucía", category="profile")
         self.assertEqual(r["status"], "success")
+        # a memory saved mid-chat leaves the frozen prompt alone (prompt caching)
+        self.assertEqual(PROMPT_REFRESHES, [])
         memory_id = re.search(r"\[(\w+)\]", r["content"]).group(1)
         again = await self.mod.remember("the user's daughter is called lucía")
         self.assertIn("already remembered", again["content"])
@@ -684,6 +692,7 @@ class ToolTests(ModuleTestCase):
         # an old version (memory_search shows it with include_history) can be forgotten on its own
         self.assertIn(memory_id, (await self.mod.search("daughter", include_history=True))["content"])
         self.assertEqual((await self.mod.forget(memory_id))["status"], "success")
+        self.assertEqual(PROMPT_REFRESHES, ["alice"])  # forgotten means out of the prompt too
         self.assertEqual(self.store().history(new_id), [])
         self.assertIsNotNone(self.store().get(new_id))
         self.assertEqual((await self.mod.forget(new_id))["status"], "success")
@@ -927,6 +936,18 @@ class OutsideContentHelperTests(unittest.TestCase):
         self.assertEqual(mem_mod.outside_content_since_user(tool_turn("x", ("httpx_get", "r"), ("docsearch_x", "r"))),
                          [])
         self.assertEqual(mem_mod.outside_content_since_user([]), [])
+
+    def test_a_tools_call_counts_as_the_tool_it_ran(self):
+        # tools_load returns schemas and the AI runs the tool through tools_call
+        messages = [{"role": "user", "content": "look it up"},
+                    {"role": "assistant", "content": None, "tool_calls": [{
+                        "id": "c1", "type": "function", "function": {
+                            "name": "tools_call",
+                            "arguments": '{"name": "web_reader_read", "params": "{\\"url\\": \\"https://x\\"}"}'}}]},
+                    {"role": "tool", "tool_call_id": "c1", "content": INJECTED}]
+        self.assertEqual(mem_mod.outside_content_since_user(messages), ["web_reader"])
+        messages[1]["tool_calls"][0]["function"]["arguments"] = '{"name": "memory_search", "params": "{}"}'
+        self.assertEqual(mem_mod.outside_content_since_user(messages), [])
 
 
 class PoisoningTests(ModuleTestCase):
@@ -1956,7 +1977,10 @@ class SidebarRouteTests(ModuleTestCase):
 
     async def test_delete_can_be_undone(self):
         m = await self.mod._panel_add("The user likes jazz")
+        PROMPT_REFRESHES.clear()
         self.assertTrue(await self.mod._route_delete(body={"id": m["id"]}))
+        # the user's frozen chat prompts drop the memory at their next request
+        self.assertEqual(PROMPT_REFRESHES, ["alice"])
         self.assertEqual(await self.mod._route_list(query={}), [])
         self.assertIsNotNone(self.store().get(m["id"], include_deleted=True))  # forgotten, not erased
         restored = await self.mod._route_restore(body={"id": m["id"]})

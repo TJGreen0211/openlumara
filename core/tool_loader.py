@@ -1,16 +1,175 @@
 import core
 import inspect
+import json
+import json_repair
 import types
 import typing
 import regex as re
 
-META_TOOL_NAMES = {"tools_load"}
+# upstream b50f25d7: tools_load returns tool schemas instead of adding the tools, and
+# tools_call runs them, so the tools list sent to the API never changes mid-chat (a
+# change makes a prompt-caching server process the whole context again)
+BRIDGE_TOOL = "tools_call"
+META_TOOL_NAMES = {"tools_load", BRIDGE_TOOL}
 
 _TYPE_MAP = {str: "string", int: "integer", bool: "boolean", list: "array", dict: "object"}
 _ARG_SECTION = "Args:"
 _END_SECTIONS = ("Returns:", "Raises:", "Note:", "Example:")
 _ALL_SECTIONS = (_ARG_SECTION,) + _END_SECTIONS
 _PARAM_RE = re.compile(r"(\w+)(?:\s*\([^)]*\))?\s*:\s*(.+)")
+
+
+def _lenient_object(value):
+    """a JSON object from a dict or a (possibly partial, streaming) JSON string, else {}"""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        try:
+            parsed = json_repair.loads(value)
+        except Exception:
+            return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def bridged_call(name, arguments):
+    """for a complete tools_call call: (the tool it runs, or None when it names none; its
+    arguments as a dict). (None, None) for any other call. the name is read the way
+    tools_call reads it, so what this says ran is what ran (the memory module's
+    outside-content check relies on that)"""
+    if name != BRIDGE_TOOL:
+        return None, None
+    wrapper = _lenient_object(arguments)
+    inner_name = wrapper.get("name")
+    inner_name = inner_name.strip() if isinstance(inner_name, str) and inner_name.strip() else None
+    inner = wrapper.get("params", wrapper.get("arguments"))
+    return inner_name, _lenient_object(inner) if inner is not None else {}
+
+
+def tools_hint(module_name):
+    """the system-prompt line telling the AI how to reach a module's tools, or "" when
+    they are in its tools list already (dynamic loading off, or a preloaded module)"""
+    if not core.config.get("model", "dynamic_tool_loading", default=True):
+        return ""
+    if module_name in (core.config.get("model", "preloaded_modules", default=[]) or []):
+        return ""
+    return f'Get the {module_name} tools\' schemas with tools_load("{module_name}"), then run them with {BRIDGE_TOOL}.'
+
+
+_INVALID = object()
+
+
+def _decode_params(text):
+    """tools_call's params string -> its value, or _INVALID. fork: exact JSON first,
+    repaired only when it isn't (json_repair guesses), and an object the model encoded
+    twice is decoded again. upstream always repaired"""
+    if not text.strip():
+        return {}
+    try:
+        value = json.loads(text, strict=False)
+    except ValueError:
+        try:
+            return json_repair.loads(text)
+        except Exception:
+            return _INVALID
+    if isinstance(value, str) and value.strip().startswith("{"):
+        try:
+            return json.loads(value, strict=False)
+        except ValueError:
+            return value
+    return value
+
+
+def called_tool_name(call):
+    """the tool an API tool call runs: the wrapped one for tools_call"""
+    function = (call or {}).get("function") or {}
+    name = str(function.get("name") or "")
+    inner_name, _ = bridged_call(name, function.get("arguments"))
+    return inner_name or name
+
+
+# a finished name: its closing quote has arrived, so "docs_sa" never shows as a tool
+# (upstream turns.py _bridge_from_args). escaped quotes inside the params string never match
+_STREAMED_NAME_RE = re.compile(r'"name"\s*:\s*"([^"\\]+)"')
+# the params string value so far: escaped characters, then anything but a quote or backslash
+_STREAMED_PARAMS_RE = re.compile(r'"(?:params|arguments)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)')
+_STREAMED_OBJECT_RE = re.compile(r'"(?:params|arguments)"\s*:\s*(\{.*)', re.S)
+
+
+def _json_text(value):
+    """a tool's arguments as JSON text, repaired only when the model's text isn't JSON"""
+    if value is None:
+        return "{}"
+    if isinstance(value, str):
+        try:
+            json.loads(value)
+            return value
+        except ValueError:
+            pass
+        try:  # raw newlines in strings: valid for us, not for the browser's JSON.parse
+            return json.dumps(json.loads(value, strict=False), ensure_ascii=False)
+        except ValueError:
+            return json.dumps(_lenient_object(value), ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _streamed_bridge(arguments):
+    """(tool name, its arguments text so far) of a tools_call call whose arguments are
+    still streaming in, or (None, None) before the name is complete.
+
+    fork: no json_repair, because this runs for every streamed token: repairing a long
+    file write on each one took ~80 ms a token at 37 KB and held up the event loop. the
+    arguments text stays invalid JSON until it is complete, as a direct call's does, so
+    the WebUI's checks that wait for complete arguments (artifact.js _parseCall) never
+    see a half-streamed path. upstream re-serializes a repaired guess"""
+    match = _STREAMED_NAME_RE.search(arguments)
+    if not match:
+        return None, None
+    params = _STREAMED_PARAMS_RE.search(arguments)
+    if params:
+        body = params.group(1)
+        # the cut may fall inside an escape ("\u00" of "é"): drop it until it decodes
+        for cut in range(0, min(6, len(body)) + 1):
+            try:
+                return match.group(1).strip(), json.loads('"' + body[:len(body) - cut] + '"', strict=False)
+            except ValueError:
+                continue
+        return match.group(1).strip(), ""
+    obj = _STREAMED_OBJECT_RE.search(arguments)
+    return match.group(1).strip(), obj.group(1) if obj else ""
+
+
+def display_tool_call(call):
+    """a copy of an API tool call that shows a tools_call call as the tool it runs, for
+    channels (WebUI tool views, logs). the stored history keeps the call as it was made.
+    the arguments may still be streaming in"""
+    function = (call or {}).get("function") or {}
+    if function.get("name") != BRIDGE_TOOL:
+        return call
+    raw = function.get("arguments")
+    wrapper = raw if isinstance(raw, dict) else None
+    if isinstance(raw, str):
+        try:
+            wrapper = json.loads(raw, strict=False)
+        except ValueError:
+            wrapper = None
+    if isinstance(wrapper, dict):
+        inner_name = wrapper.get("name")
+        inner_name = inner_name.strip() if isinstance(inner_name, str) else ""
+        inner_text = _json_text(wrapper.get("params", wrapper.get("arguments")))
+    elif isinstance(raw, str):
+        inner_name, inner_text = _streamed_bridge(raw)
+    else:
+        inner_name = None
+    if not inner_name:
+        return call
+    shown = dict(call)
+    shown["function"] = {**function, "name": inner_name, "arguments": inner_text}
+    shown["_metadata"] = {**(call.get("_metadata") or {}), "bridge": True}
+    return shown
 
 
 def _schema_for_annotation(annotation):
@@ -48,6 +207,7 @@ class ToolLoader:
         self._active_tools = []  # view-state tool dicts sent to the API
         self._active_names = []  # view-state active tool names
         self._meta_def = None  # tools_load meta tool dict (part of the baseline)
+        self._bridge_def = None  # tools_call bridge def (part of the baseline)
 
     @property
     def active_tools(self):
@@ -272,7 +432,7 @@ class ToolLoader:
             self.channel.log("core", f"unloaded {len(removed)} tools from '{module.name}'")
 
     # ------------------------------------------------------------------
-    # Meta tool
+    # Meta tools
     # ------------------------------------------------------------------
 
     @property
@@ -295,13 +455,62 @@ class ToolLoader:
             "function": {
                 "name": "tools_load",
                 "description": (
-                    "Loads all tools belonging to a module into your active toolset. "
-                    f"Currently enabled modules (pass one of these as module_name): {modules}."
+                    "Returns full schemas of all tools in the modules you request"
+                    ", as array. Tools are NOT added to your tool list: call "
+                    "them with tools_call using returned schemas. "
+                    f"Currently enabled modules: {modules}"
                 ),
                 "parameters": {
                     "type": "object",
-                    "properties": {"module_name": {"type": "string"}},
-                    "required": ["module_name"],
+                    "properties": {
+                        "module_names": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Names of the modules whose tool schemas to return",
+                        }
+                    },
+                    "required": ["module_names"],
+                    "additionalProperties": False,
+                },
+                "strict": True,
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Tool bridge (cache-stable dynamic invocation)
+    # ------------------------------------------------------------------
+
+    def _build_bridge_def(self):
+        """Build the tools_call bridge tool definition."""
+        return {
+            "type": "function",
+            "function": {
+                "name": BRIDGE_TOOL,
+                "description": (
+                    "Calls tool directly by name. If do not know tool's "
+                    "params, call tools_load with module name first to get "
+                    "schemas. When writing the call, ALWAYS emit the 'name' key "
+                    "FIRST, then 'params'. Arguments are validated against tool's schema before it "
+                    "runs; invalid calls are rejected with valid parameter "
+                    "list."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Exact tool name to call. Always output this key first",
+                        },
+                        "params": {
+                            "type": "string",
+                            "description": (
+                                "JSON-encoded arguments object for the tool, matching "
+                                "its schema. Output AFTER name. Example: "
+                                "{\"path\": \"foo.py\", \"content\": \"...\"}"
+                            ),
+                        },
+                    },
+                    "required": ["name", "params"],
                     "additionalProperties": False,
                 },
                 "strict": True,
@@ -309,18 +518,22 @@ class ToolLoader:
         }
 
     def register_meta_tools(self):
-        """Register the tools_load meta tool."""
+        """Build the meta tool + bridge defs when dynamic loading is enabled."""
         if not core.config.get("model", "dynamic_tool_loading", default=True):
             return
         if self._meta_def:
             return
 
         self._meta_def = self._build_meta_def()
-        self.active_tools = [self._meta_def]
-        self.active_names = ["tools_load"]
+        self._bridge_def = self._build_bridge_def()
+        self.reset_for_new_chat()
 
     def refresh_meta_tool_descriptions(self):
-        """Rebuild the dynamic tools_load description with the current module list."""
+        """Rebuild the dynamic tools_load description with the current module list.
+
+        only on module-lifecycle events (startup, a module toggled): the tools list
+        never changes mid-chat, since tools_load returns schemas and everything
+        runs through tools_call (upstream b50f25d7)"""
         if not self._meta_def:
             return
         self._meta_def = self._build_meta_def()
@@ -333,6 +546,8 @@ class ToolLoader:
         """Return the bound method for a meta tool name."""
         if tool_name == "tools_load":
             return self.tools_load
+        if tool_name == BRIDGE_TOOL:
+            return self.tools_call
         return None
 
     # ------------------------------------------------------------------
@@ -340,11 +555,14 @@ class ToolLoader:
     # ------------------------------------------------------------------
 
     def _baseline_tools(self):
-        """(tools, names) for the baseline: the meta tool + loadable default-module tools."""
+        """(tools, names) for the baseline: the meta tools + loadable default-module tools.
+
+        fork: built per run (reset_for_new_chat), so a scheduled run leaves out the
+        tools of its blocked modules"""
         tools, names = [], []
         if self._meta_def:
-            tools.append(self._meta_def)
-            names.append("tools_load")
+            tools += [self._meta_def, self._bridge_def]
+            names += ["tools_load", BRIDGE_TOOL]
         for name, entry in self._default_tools().items():
             if name in names or self._loadable_entry(name) is None:
                 continue
@@ -359,16 +577,14 @@ class ToolLoader:
         if not self._meta_def:
             return
 
-        loaded = []
         for name, entry in self._default_tools().items():
             if name in self.active_names or self._loadable_entry(name) is None:
                 continue
             self.active_tools.append(entry["tool"])
             self.active_names.append(name)
-            loaded.append(name)
 
     def reset_for_new_chat(self):
-        """Reset active tools to the baseline (meta tool + default tools)."""
+        """Reset active tools to the baseline (meta tools + default tools)."""
         if core.config.get("model", "dynamic_tool_loading", default=True):
             self.active_tools, self.active_names = self._baseline_tools()
         else:
@@ -386,100 +602,261 @@ class ToolLoader:
             self.active_names.append(name)
 
     # ------------------------------------------------------------------
-    # Per-chat tool persistence
-    # ------------------------------------------------------------------
-
-    def get_active_non_baseline_modules(self):
-        """Modules whose tools are active but that are NOT part of the baseline.
-
-        This is the set of modules the AI explicitly loaded for this chat; it
-        gets persisted per-chat so it can be restored on load.
-        """
-        baseline_modules = self._preloaded_modules()
-        modules = set()
-        for name in self.active_names:
-            entry = self.catalog.get(name)
-            if entry is None or entry["module"] in baseline_modules:
-                continue
-            modules.add(entry["module"])
-        return sorted(modules)
-
-    def persist_active_tools(self):
-        """Persist active non-baseline modules to the chat's metadata (no-op if no chat)."""
-        chat = self.channel.context.chat
-        if chat is None or chat.current is None:
-            return
-        chat.set_loaded_modules(self.get_active_non_baseline_modules())
-
-    def restore_chat_tools(self):
-        """Load the modules persisted in the chat's metadata (call after reset_for_new_chat)."""
-        chat = self.channel.context.chat
-        if chat is None or chat.current is None:
-            return
-        for module_name in chat.get_loaded_modules():
-            self._load_module_tools(module_name)
-
-    # ------------------------------------------------------------------
     # Meta tool implementation
     # ------------------------------------------------------------------
 
-    def _load_module_tools(self, module_name):
-        """Load all cataloged tools of an enabled module"""
-        module_name = str(module_name).lower().strip()
-        module = self.channel.manager.modules.get(module_name)
-        if module is None:
+    def _blocked_message(self, module_name):
+        return (
+            f"The {module_name} module isn't available in scheduled runs, because nobody is "
+            "watching them. Do what you can without it, and tell the user what you couldn't do."
+        )
+
+    async def tools_load(self, module_names: list = None, module_name: str = None):
+        """Returns the full parameter schemas of all tools in the given modules.
+
+        The tools are not added to your tool list; call them with tools_call
+        using the returned schemas.
+
+        Args:
+        module_names (list): Names of the modules whose tool schemas to return
+        """
+        # fork: older chats show tools_load(module_name=...), and a model copies its calls
+        if module_names is None:
+            module_names = module_name
+        if isinstance(module_names, str):
+            module_names = [module_names]
+        if not isinstance(module_names, list):
+            return {"status": "error", "content": "module_names must be a list of module names"}
+
+        tools = []
+        unknown = []
+        disabled = []
+        blocked = []
+        for module_name in module_names:
+            name = str(module_name).lower().strip()
+            module = self.channel.manager.modules.get(name)
+            if module is None:
+                unknown.append(name)
+                continue
+            if self.module_blocked(name):
+                blocked.append(name)
+                continue
+            for tool_name, entry in sorted(self.catalog.items()):
+                if entry["module"] != name:
+                    continue
+                if entry["method"] in module.disabled_tools:
+                    disabled.append(tool_name)
+                    continue
+                func = entry["tool"]["function"]
+                tools.append({
+                    "name": tool_name,
+                    "description": func.get("description", ""),
+                    "parameters": func.get("parameters", {}),
+                })
+
+        if not tools:
+            if blocked:
+                return {"status": "error", "content": self._blocked_message(blocked[0])}
+            if unknown:
+                return {
+                    "status": "error",
+                    "content": (
+                        f"No enabled module named '{unknown[0]}'"
+                        + (f" (also unknown: {', '.join(unknown[1:])})" if len(unknown) > 1 else "")
+                        + f". Enabled modules: {', '.join(self._enabled_module_names())}."
+                    ),
+                }
             return {
                 "status": "error",
-                "unknown_module": module_name,
-                "enabled_modules": self._enabled_module_names(),
+                "content": "None of those modules have loadable tools.",
             }
-        if self.module_blocked(module_name):
-            return {"status": "error", "blocked_module": module_name}
 
-        loaded = []
-        already_loaded = []
-        disabled = []
-        for name, entry in self.catalog.items():
-            if entry["module"] != module_name:
-                continue
-            if entry["method"] in module.disabled_tools:
-                disabled.append(name)
-            elif name in self.active_names:
-                already_loaded.append(name)
-            else:
-                self.active_tools.append(entry["tool"])
-                self.active_names.append(name)
-                loaded.append(name)
-
-        result = {"loaded": loaded, "already_loaded": already_loaded}
+        result = {
+            "status": "success",
+            "tools": tools,
+            "note": "These tools are not in your tool list; call them with tools_call(name, params) - name first.",
+        }
+        if unknown:
+            result["not_found"] = unknown
+            result["enabled_modules"] = self._enabled_module_names()
+        if blocked:
+            result["unavailable_in_scheduled_runs"] = blocked
         if disabled:
             result["disabled"] = disabled
         return result
 
-    async def tools_load(self, module_name: str):
-        """Loads all tools of an enabled module into your active toolset"""
-        result = self._load_module_tools(module_name)
+    _NAME_TO_TYPE = {"str": str, "int": int, "bool": bool, "list": list, "dict": dict}
 
-        if result.get("blocked_module"):
-            return {
-                "status": "error",
-                "content": (
-                    f"The {result['blocked_module']} module isn't available in scheduled runs, because nobody is "
-                    "watching them. Do what you can without it, and tell the user what you couldn't do."
-                ),
-            }
-        if result.get("status") == "error":
-            return {
-                "status": "error",
-                "content": (
-                    f"No enabled module named '{result['unknown_module']}'. "
-                    f"Enabled modules: {', '.join(result['enabled_modules'])}."
-                ),
-            }
+    def _simple_annotation(self, annotation):
+        """Return the raw type for simple annotations (incl. stringized ones), else None."""
+        if isinstance(annotation, str):
+            return self._NAME_TO_TYPE.get(annotation)
+        # fork: Optional[int] / int | None coerce as int (upstream skipped them)
+        if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+            args = [a for a in typing.get_args(annotation) if a is not type(None)]
+            return self._simple_annotation(args[0]) if len(args) == 1 else None
+        try:
+            if annotation in _TYPE_MAP:
+                return annotation
+        except TypeError:  # unhashable annotation
+            return None
+        return None
 
-        # persist the current tool state to the active chat's metadata so it
-        # can be restored when this chat is loaded again
-        self.persist_active_tools()
+    @staticmethod
+    def _coerce_arg(value, target):
+        """Leniently coerce a JSON value to a simply-annotated parameter type. Returns (value, ok)."""
+        if target is int and isinstance(value, bool):
+            return value, False
+        if isinstance(value, target):
+            return value, True
+        if target is int:
+            if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+                return int(value.strip()), True
+            if isinstance(value, float) and value.is_integer():
+                return int(value), True
+        elif target is bool:
+            # fork: only 0 and 1 (upstream read any number, so 2 or -1 became True)
+            if isinstance(value, int) and value in (0, 1):
+                return bool(value), True
+            if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+                return value.strip().lower() == "true", True
+        elif target is str:
+            # fork: not True/False (bool is an int: upstream turned it into "True")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return str(value), True
+        elif target in (list, dict) and isinstance(value, str):
+            # fork: a list or object the model sent JSON-encoded a second time
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return value, False
+            if isinstance(parsed, target):
+                return parsed, True
+        return value, False
 
-        has_success = bool(result["loaded"] or result["already_loaded"])
-        return {"status": "success" if has_success else "error"}
+    def _param_summary(self, sig):
+        """Render 'name: type (required)' for each parameter of a signature."""
+        parts = []
+        for name, param in sig.parameters.items():
+            target = self._simple_annotation(param.annotation)
+            label = _TYPE_MAP[target] if target else "any"
+            marker = "" if param.default is not inspect.Parameter.empty else " (required)"
+            parts.append(f"{name}: {label}{marker}")
+        return ", ".join(parts) if parts else "(none)"
+
+    def _preflight_args(self, func, tool_name, arguments):
+        """Check arguments against the target function's signature before dispatch.
+
+        Returns (clean_arguments, None) if the call can proceed (possibly with
+        coerced values), or (None, error_message) if it would raise before
+        reaching the tool body.
+        """
+        try:
+            sig = inspect.signature(func)
+        except (TypeError, ValueError):
+            return arguments, None  # exotic callable; don't block on introspection
+        try:
+            sig.bind(**arguments)
+        except TypeError as exc:
+            return None, (
+                f"Invalid arguments for '{tool_name}': {exc}. "
+                f"Valid parameters: {self._param_summary(sig)}. "
+                "Call tools_load with this tool's module name to get the full schema."
+            )
+
+        coerced = {}
+        mismatches = []
+        for key, value in arguments.items():
+            param = sig.parameters.get(key)
+            target = self._simple_annotation(param.annotation) if param is not None else None
+            if target is None or value is None:
+                # unknown extra keys already rejected by sig.bind; anything
+                # consumed by *args/**kwargs, unannotated, or an explicit None
+                # (Optional-style params) passes through untouched
+                coerced[key] = value
+                continue
+            new_value, ok = self._coerce_arg(value, target)
+            if ok:
+                coerced[key] = new_value
+            else:
+                mismatches.append(
+                    f"'{key}' expects {_TYPE_MAP[target]}, got {type(value).__name__}: {value!r}"
+                )
+        if mismatches:
+            return None, (
+                f"Invalid arguments for '{tool_name}': " + "; ".join(mismatches)
+                + f". Expected: {self._param_summary(sig)}."
+            )
+        return coerced, None
+
+    def call_rejection(self, name):
+        """why the AI can't call this cataloged tool now, or None when it can.
+        fork: a module blocked in this run (a scheduled run) says so"""
+        entry = self.catalog.get(name)
+        if entry is None:
+            return (
+                f"No tool named '{name}'. Call tools_load with a module name to get its "
+                f"tools' schemas. Enabled modules: {', '.join(self._enabled_module_names())}."
+            )
+        if self.module_blocked(entry["module"]):
+            return self._blocked_message(entry["module"])
+        if self._loadable_entry(name) is None:
+            return f"Tool '{name}' is disabled (module or tool setting)."
+        return None
+
+    def bridge_target(self, arguments):
+        """the method a tools_call call runs, or None (fork: toolcalls reads its timeout setting)"""
+        name, _ = bridged_call(BRIDGE_TOOL, arguments)
+        entry = self._loadable_entry(name) if name else None
+        if entry is None:
+            return None
+        module = self.channel.manager.modules.get(entry["module"])
+        return getattr(module, entry["method"], None) if module is not None else None
+
+    async def tools_call(self, name: str, params=None, arguments=None):
+        """Calls a cataloged tool directly by name without loading it into your toolset.
+
+        Args:
+        name (str): Exact name of the tool to call
+        params (str): JSON-encoded arguments object for the tool, matching its schema (a raw object is accepted too)
+        """
+        if params is None:
+            params = arguments
+
+        if isinstance(params, str):
+            params = _decode_params(params)
+            if params is _INVALID:
+                return {"status": "error", "content": "params is not valid JSON"}
+
+        if params is None:
+            params = {}
+
+        if not isinstance(params, dict):
+            return {"status": "error", "content": "params must be a JSON object of the tool's arguments"}
+
+        # fork: upstream ran str(name), so a missing name looked for a tool called 'None'
+        if not isinstance(name, str) or not name.strip():
+            return {"status": "error", "content": "name must be the name of the tool to call"}
+        name = name.strip()
+        if name in META_TOOL_NAMES:
+            return {"status": "error", "content": f"'{name}' is a meta tool; call it directly."}
+
+        rejection = self.call_rejection(name)
+        if rejection:
+            return {"status": "error", "content": rejection}
+
+        entry = self.catalog[name]
+        module = self.channel.manager.modules.get(entry["module"])
+        if module is None:
+            return {"status": "error", "content": f"Module '{entry['module']}' is not enabled."}
+
+        func = getattr(module, entry["method"])
+        params, preflight_error = self._preflight_args(func, name, params)
+        if preflight_error:
+            self.channel.log("toolcall", f"bridge rejected '{name}': {preflight_error}")
+            return {"status": "error", "content": preflight_error}
+
+        result = func(**params)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
