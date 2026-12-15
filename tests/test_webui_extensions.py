@@ -66,6 +66,9 @@ _scheduler_mod.CHECKINS_CATEGORY = "Check-ins"
 _core_mod.scheduler = _scheduler_mod
 _chat_mod = types.ModuleType("core.chat")
 _chat_mod.MEETINGS_CATEGORY = "Meetings"
+# a panel write asks for the user's system prompts to be built again at their next turn
+PROMPT_REFRESHES = []
+_chat_mod.refresh_user_system_prompts = PROMPT_REFRESHES.append
 _core_mod.chat = _chat_mod
 sys.modules["core"] = _core_mod
 
@@ -471,9 +474,13 @@ class RouteTest(unittest.IsolatedAsyncioTestCase):
 
     def test_result_envelope_and_errors(self):
         headers = self._login("bob")
+        PROMPT_REFRESHES.clear()
         resp = self.client.post("/api/ext/ext_test/echo", json={"a": 1}, headers=headers).json()
         self.assertEqual(resp, {"success": True, "data": {"a": 1}})
+        # a panel changed something the system prompt may list: bob's chats, next turn
+        self.assertEqual(PROMPT_REFRESHES, ["bob"])
         self.assertEqual(self.client.get("/api/ext/ext_test/fails").json(), {"success": False, "data": "nope"})
+        self.assertEqual(PROMPT_REFRESHES, ["bob"])  # reads don't
         self.assertEqual(self.client.get("/api/ext/ext_test/raises").json(), {"success": False, "data": "boom"})
 
     def test_writes_need_the_csrf_token(self):

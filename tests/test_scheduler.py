@@ -39,9 +39,6 @@ LOGS = []
 core = types.ModuleType("core")
 core.current_user = contextvars.ContextVar("current_user", default=None)
 core.current_execution = contextvars.ContextVar("current_execution", default=None)
-# modules ask core.chat to rebuild a user's frozen system prompts; record who
-PROMPT_REFRESHES = []
-core.chat = types.SimpleNamespace(refresh_user_system_prompts=PROMPT_REFRESHES.append)
 core.log = lambda category, msg: LOGS.append((category, msg))
 core.detail_error = lambda e: f"{type(e).__name__}: {e}"
 
@@ -549,8 +546,12 @@ class ModuleTests(unittest.TestCase):
     def test_list_pause_resume_remove_and_system_prompt(self):
         run(self.module.add_job("Stretch", kind="reminder", in_duration="1h", repeat=True))
         (job,) = run(self.module.list_jobs())["content"]
-        self.assertIn(job["id"], run(self.module.on_system_prompt()))
+        prompt = run(self.module.on_system_prompt())
+        self.assertIn(job["id"], prompt)
+        # never the next run time: it moves after every run, which would change the prompt
+        self.assertNotIn(job["next_run_text"], prompt)
         self.assertTrue(run(self.module.pause_job(job["id"]))["content"]["paused"]["paused"])
+        self.assertIn(", paused) id", run(self.module.on_system_prompt()))
         self.assertFalse(run(self.module.resume_job(job["id"]))["content"]["resumed"]["paused"])
         self.assertEqual(run(self.module.remove_job(job["id"]))["status"], "success")
         self.assertEqual(run(self.module.remove_job(job["id"]))["status"], "error")
@@ -1876,6 +1877,24 @@ class CalendarReadICloudTests(unittest.TestCase):
         self.icloud.unreadable.update({self.HOME, self.WORK})
         prompt = run(self.calendar.on_system_prompt())
         self.assertIn("couldn't be read just now", prompt)
+
+    def test_a_failed_read_gives_the_prompt_the_last_good_one(self):
+        # a chat keeps its system prompt for the day: a passing failure mustn't stay in it
+        self._connect()
+        self._phone()
+        self.assertIn("Dentist", run(self.calendar.on_system_prompt()))
+        self.icloud.unreadable.update({self.HOME, self.WORK})
+        self.calendar._remote_cache.clear()  # the cached read has expired
+        prompt = run(self.calendar.on_system_prompt())
+        self.assertIn("Dentist", prompt)
+        # an event that began before the range and is still going on stays too
+        self.assertIn("on 2026-12-01 to 2026-12-04 (all day): Conference", prompt)
+        self.assertNotIn("couldn't be read", prompt)
+        # the tab (and the AI's calendar tools) still say it couldn't be read
+        self.assertTrue(self._upcoming()["errors"])
+        # another calendar connected: nothing old is shown for it
+        self.calendar._forget_remote()
+        self.assertIn("couldn't be read just now", run(self.calendar.on_system_prompt()))
 
 
 class CalendarReadOutlookTests(unittest.TestCase):

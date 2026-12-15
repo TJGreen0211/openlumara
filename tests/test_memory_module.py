@@ -37,11 +37,11 @@ DIM = 64
 core = types.ModuleType("core")
 core.current_user = contextvars.ContextVar("current_user", default=None)
 core.current_execution = contextvars.ContextVar("current_execution", default=None)
-# modules ask core.chat to rebuild a user's frozen system prompts; record who
-PROMPT_REFRESHES = []
-core.chat = types.SimpleNamespace(refresh_user_system_prompts=PROMPT_REFRESHES.append)
 core.log = lambda category, msg: LOGS.append((category, msg))
 core.detail_error = lambda e: f"{type(e).__name__}: {e}"
+# memory_forget asks core.chat to rebuild the user's system prompts at their next turn
+PROMPT_REFRESHES = []
+core.chat = types.SimpleNamespace(refresh_user_system_prompts=PROMPT_REFRESHES.append)
 
 
 def _get_data_path(subpath=None, user=None):
@@ -671,11 +671,8 @@ class IdleFallbackTests(ModuleTestCase):
 
 class ToolTests(ModuleTestCase):
     async def test_remember_search_update_forget(self):
-        PROMPT_REFRESHES.clear()
         r = await self.mod.remember("The user's daughter is called Lucía", category="profile")
         self.assertEqual(r["status"], "success")
-        # a memory saved mid-chat leaves the frozen prompt alone (prompt caching)
-        self.assertEqual(PROMPT_REFRESHES, [])
         memory_id = re.search(r"\[(\w+)\]", r["content"]).group(1)
         again = await self.mod.remember("the user's daughter is called lucía")
         self.assertIn("already remembered", again["content"])
@@ -691,8 +688,9 @@ class ToolTests(ModuleTestCase):
 
         # an old version (memory_search shows it with include_history) can be forgotten on its own
         self.assertIn(memory_id, (await self.mod.search("daughter", include_history=True))["content"])
+        PROMPT_REFRESHES.clear()
         self.assertEqual((await self.mod.forget(memory_id))["status"], "success")
-        self.assertEqual(PROMPT_REFRESHES, ["alice"])  # forgotten means out of the prompt too
+        self.assertEqual(PROMPT_REFRESHES, ["alice"])  # out of the system prompt at the next turn
         self.assertEqual(self.store().history(new_id), [])
         self.assertIsNotNone(self.store().get(new_id))
         self.assertEqual((await self.mod.forget(new_id))["status"], "success")
@@ -1977,10 +1975,7 @@ class SidebarRouteTests(ModuleTestCase):
 
     async def test_delete_can_be_undone(self):
         m = await self.mod._panel_add("The user likes jazz")
-        PROMPT_REFRESHES.clear()
         self.assertTrue(await self.mod._route_delete(body={"id": m["id"]}))
-        # the user's frozen chat prompts drop the memory at their next request
-        self.assertEqual(PROMPT_REFRESHES, ["alice"])
         self.assertEqual(await self.mod._route_list(query={}), [])
         self.assertIsNotNone(self.store().get(m["id"], include_deleted=True))  # forgotten, not erased
         restored = await self.mod._route_restore(body={"id": m["id"]})

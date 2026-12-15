@@ -31,6 +31,8 @@ DATA_DIR = {"path": None}
 def _fake_get(section=None, key=None, default=None):
     if section == "model" and key == "dynamic_tool_loading":
         return True
+    if section == "core" and key == "cmd_prefix":
+        return "/"
     if section == "core":
         return {"auto_resume_chats": False}
     return default if default is not None else {}
@@ -233,6 +235,37 @@ class ExecutionContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other_chat.current, other_chat._find_index(other_id))
         self.assertIs(self.chat.messages, self.history_a)
         _core.current_execution.reset(token)
+
+
+class TurnStartTest(unittest.IsolatedAsyncioTestCase):
+    """a turn's first request is the one that builds the chat's system prompt"""
+
+    async def asyncSetUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_turn_start_")
+        self.channel, self.context = _new_channel()
+
+        async def connected():
+            return True
+        self.channel.manager.API = types.SimpleNamespace(
+            connected=True, supports_developer_role=False, attempt_connect=connected)
+        await self.context.chat.new(title="A")
+
+    async def asyncTearDown(self):
+        await asyncio.sleep(0.4)  # debounced saves
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    async def test_the_users_message_builds_the_system_prompt(self):
+        chat = self.context.chat
+        calls = []
+        original = chat.get_system_prompt
+
+        async def recording(new_turn=False):
+            calls.append(new_turn)
+            return await original(new_turn=new_turn)
+        chat.get_system_prompt = recording
+        result = await self.channel._send_preprocess("hello")
+        self.assertEqual(result["type"], "ready", result)
+        self.assertEqual(calls, [True])
 
 
 if __name__ == "__main__":

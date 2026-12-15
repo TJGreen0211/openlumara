@@ -610,18 +610,27 @@ Known gaps, highest priority first:
   request makes it process the whole conversation again (measured on llama-server: one
   line added to the system prompt, or one tool added to `tools`, took reuse from ~6,200
   tokens to 0). Keep both stable within a chat.
-- The system prompt is frozen per chat (`Chat.get_system_prompt()`, upstream `3bfb1004`):
-  a tool call that changes a module's prompt (`docs_save`, a new job, a coder file)
-  shows from the next rebuild, not the next request. It is rebuilt for a different
-  character, after the chat was idle 30 minutes, on `/clear`, compression, a WebUI
-  settings save and any module toggle (`refresh_system_prompts()`), and for one user when
-  a module asks (`core.chat.refresh_user_system_prompts(username)`). Not on a switch to
-  the chat: a run may still be going in it. A module asks after a change the user made
-  outside the chat (Memories panel edits, `memory_forget`) or a build that hit a passing
-  failure (memory's `_safely()`, an unreadable calendar), never for what the AI saves
-  mid-chat. A rebuild that comes out the same costs the server nothing. Build module
-  prompts from absolute dates, never "in 5 minutes" (upstream `817f85c4`). Per-turn
-  things go in `on_end_prompt()`.
+- The system prompt is a snapshot per chat (`Chat.get_system_prompt()`, upstream
+  `3bfb1004`), as the ChatGPT and Claude apps keep theirs for a conversation. It is built
+  again only at a turn's first request (`new_turn=True`, passed only by
+  `Channel._send_preprocess`), never mid-loop, and only when one of these changed since:
+  the user's day (`Chat._today()`), saved settings or a module switched
+  (`refresh_system_prompts()`, called by the WebUI settings routes and module toggles; a
+  toggle changes the tools list anyway), the chat's character, or the user changing
+  something outside the chat (`refresh_user_system_prompts(username)`: any write to a
+  module panel route, `/api/ext/...`, and the Check-ins strip's `/api/schedule` actions,
+  plus `memory_forget`). A rebuild that comes out the same costs the server nothing.
+  Compression, `/clear` and deleting the chat drop it. What the AI changes itself
+  (`docs_save`, `memory_remember`, a coder file) it already sees in the chat, so the
+  snapshot catches up at the next day or compression; a rebuild between tool calls made the server process the whole
+  conversation again on every call. Kept per chat id (one `Chat` serves all of a user's
+  chats, and runs go on in several at once). Don't add other refresh calls. Keep module
+  prompts stable: absolute dates, never "in 5 minutes" (upstream `817f85c4`), nothing
+  that moves on its own (the scheduler lists jobs without their next run time), and no
+  passing failures (the calendar's prompt falls back to its last good read,
+  `_remote_events(stale_ok=True)`). Per-turn things go in `on_end_prompt()`. Check a
+  caching change live by saving each request body and diffing consecutive ones (system
+  message, `tools`, earlier messages): unit tests don't show it.
 - The tools list never changes mid-chat (upstream's tool bridge, `b50f25d7` and after):
   with dynamic loading it is `tools_load`, `tools_call` and the preloaded modules' tools
   (`core.config.PRELOADED_MODULES`, docs included; `upgrade_default_values()` gives a saved
@@ -683,6 +692,15 @@ Known gaps, highest priority first:
     it read. Only results the AI is sent count (`context_ranges()`: after the last
     cutoff, or in its kept turns). The history keeps them whole. `measured_tokens()`
     corrects the API measurement for sent results shortened since it was taken.
+    Shortening an earlier message costs the server's cache from that message on, so
+    it happens in batches, as Anthropic's context editing does: only results before the
+    chat's `shorten_through` mark are shortened, and `_shorten_batch()` moves the mark
+    only at a turn's first request, once the context passes `SHORTEN_FROM_SHARE` (half)
+    of `api.max_context` and the waiting results would save `SHORTEN_MIN_CHARS`. Each
+    API measurement keeps the mark it was taken with (`token_usage_through`), so a batch
+    comes off the measured size at once. The calendar's last-good fallback keeps events
+    that overlap the range (one that began earlier and is still going on). Tests:
+    `tests/test_compress_token_usage.py` (`TestShorteningBatches`).
   - **No /compress warning.** The `token_threshold` module adds its "warn the user, suggest
     `/compress`" prompt only while auto-compress is off; with it on, compression is
     invisible (its 0.8 warning would otherwise fire before the 0.9 compression).

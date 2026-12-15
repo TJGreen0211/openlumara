@@ -114,7 +114,7 @@ class FakeChat:
         self.data[0][key] = value
         return True
 
-    def set_token_usage(self, tokens, mark=0, index=None):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0):
         self.data[0]["token_usage"] = tokens
         self.data[0]["token_usage_mark"] = mark
 

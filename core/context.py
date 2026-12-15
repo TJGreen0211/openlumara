@@ -6,6 +6,11 @@ import json
 TOOL_RESULTS_KEPT_WHOLE = 3
 SHORTEN_TOOL_RESULTS_OVER = 2000  # characters
 SHORTENED_TOOL_RESULT_CHARS = 1000
+# shortening an earlier message makes the server process the conversation again from
+# there, so it happens in batches, as Anthropic's context editing does: only once the
+# context passes this share of api.max_context, and only when it saves this much
+SHORTEN_FROM_SHARE = 0.5
+SHORTEN_MIN_CHARS = 20000
 
 # fork: compress() keeps the newest turns word for word while they fit in this share
 # of the context
@@ -87,12 +92,13 @@ def apply_cutoff(messages):
     return messages
 
 
-def shortened_tool_results(messages):
+def shortened_tool_results(messages, through=0):
     """fork: indices of the tool results in a chat history that the AI is sent
     shortened: long ones from turns before the newest one, except the newest few of
-    those. the newest turn's results stay whole, so a task in progress keeps what it
-    read. only results the AI is sent at all count (apply_cutoff drops the rest).
-    off with core.shorten_old_tool_results"""
+    those, and only before `through` (the chat's shorten_through, moved on in batches by
+    Context._shorten_batch). the newest turn's results stay whole, so a task in progress
+    keeps what it read. only results the AI is sent at all count (apply_cutoff drops the
+    rest). off with core.shorten_old_tool_results"""
     if not core.config.get("core", "shorten_old_tool_results"):
         return set()
 
@@ -106,7 +112,8 @@ def shortened_tool_results(messages):
     older = earlier[:-TOOL_RESULTS_KEPT_WHOLE] if len(earlier) > TOOL_RESULTS_KEPT_WHOLE else []
     return {
         i for i in older
-        if isinstance(messages[i].get("content"), str) and len(messages[i]["content"]) > SHORTEN_TOOL_RESULTS_OVER
+        if i < through
+        and isinstance(messages[i].get("content"), str) and len(messages[i]["content"]) > SHORTEN_TOOL_RESULTS_OVER
     }
 
 
@@ -272,7 +279,7 @@ class Context:
             self._cancel_token = value
 
     async def _prepare(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False,
-                       history_end=None):
+                       history_end=None, new_turn=False):
         """
         builds and preprocesses the three context components (system prompt,
         message history, end prompt) without trimming them for token count.
@@ -302,7 +309,7 @@ class Context:
             content = None
             try:
                 # upstream 3bfb1004: frozen, so tool calls don't change it mid-chat
-                content = await self.chat.get_system_prompt()
+                content = await self.chat.get_system_prompt(new_turn=new_turn)
             except Exception as e:
                 self.channel.log_error("Error while getting system prompt", e)
 
@@ -317,8 +324,12 @@ class Context:
             messages = [dict(msg) for msg in raw[:history_end]]
 
             # fork: long tool results the AI already read are sent shortened. picked from
-            # the whole history, so a history_end slice shortens the same ones
-            for i in shortened_tool_results(raw):
+            # the whole history, so a history_end slice shortens the same ones. more of
+            # them only at a turn's first request, in a batch (_shorten_batch)
+            through = self._shorten_through(raw)
+            if new_turn:
+                through = await self._shorten_batch(raw, through)
+            for i in shortened_tool_results(raw, through):
                 if i < len(messages):
                     messages[i]["content"] = shorten_tool_result(messages[i]["content"])
 
@@ -515,7 +526,7 @@ class Context:
         return best_trim, reserved_tokens
 
     async def get(self, system_prompt=True, end_prompt=True, history=True, prevent_recursion=False, trim=True,
-                  history_end=None):
+                  history_end=None, new_turn=False):
         """
         builds the full context window using system prompt + message history + end prompt
         to the API, we send this full context.
@@ -531,7 +542,9 @@ class Context:
         # Configuration
         max_tokens = int(core.config.get("api").get("max_context", 16768))
 
-        parts = await self._prepare(system_prompt, end_prompt, history, prevent_recursion, history_end=history_end)
+        # new_turn: a turn's first request, which builds the system prompt (Chat.get_system_prompt)
+        parts = await self._prepare(system_prompt, end_prompt, history, prevent_recursion, history_end=history_end,
+                                    new_turn=new_turn)
         if not isinstance(parts, dict):
             # API connect failed; pass the error object through like the original code did
             return parts
@@ -666,7 +679,7 @@ class Context:
             return None
 
         starts = [i for i in range(cutoff_start(messages), len(messages)) if is_turn_start(messages[i])]
-        shortened = shortened_tool_results(messages)
+        shortened = shortened_tool_results(messages, self._shorten_through(messages))
         budget = max_tokens * KEPT_TURNS_SHARE
         kept_from = None
         for start in list(reversed(starts[1:]))[:turns]:
@@ -914,6 +927,37 @@ Hard rules:
         chat_id = getattr(self.chat.messages, "chat_id", None)
         return self.chat._find_index(chat_id) if chat_id else None
 
+    def _shorten_through(self, messages):
+        """fork: the running chat's shorten_through (see shortened_tool_results), at most
+        its history's length (messages deleted since, /clear)"""
+        index = self._usage_index()
+        if index is None:
+            return 0
+        return min(int(self.chat.data[index].get("shorten_through") or 0), len(messages))
+
+    async def _shorten_batch(self, messages, through):
+        """fork, at a turn's first request: shorten the long older tool results waiting
+        past `through` in one batch, once the context passes SHORTEN_FROM_SHARE of
+        api.max_context and they'd save SHORTEN_MIN_CHARS. -> the chat's new mark.
+        each change to an earlier message costs the server's cache from there on, so
+        this happens now and then, not a little every turn"""
+        index = self._usage_index()
+        if index is None:
+            return through
+        if int(self.chat.data[index].get("shorten_through") or 0) > len(messages):
+            self.chat.set_shorten_through(through, index=index)  # messages were deleted
+        waiting = [i for i in shortened_tool_results(messages, len(messages)) if i >= through]
+        saved = sum(len(messages[i]["content"]) - SHORTENED_TOOL_RESULT_CHARS for i in waiting)
+        max_tokens = int(core.config.get("api", "max_context") or 0)
+        if not waiting or saved < SHORTEN_MIN_CHARS or max_tokens <= 0:
+            return through
+        used = await self.measured_tokens()
+        if used is None or used < max_tokens * SHORTEN_FROM_SHARE:
+            return through
+        through = max(waiting) + 1
+        self.chat.set_shorten_through(through, index=index)
+        return through
+
     async def record_api_usage(self, num_tokens):
         """caches the API's real prompt token count as the single source of truth,
         along with a mark of how many messages were included in that measurement"""
@@ -922,7 +966,10 @@ Hard rules:
         if index is None or not isinstance(num_tokens, int) or num_tokens <= 0:
             return
 
-        self.chat.set_token_usage(num_tokens, mark=len(await self.chat.messages.get()), index=index)
+        messages = await self.chat.messages.get()
+        # fork: with the shortening mark it was measured with (measured_tokens)
+        self.chat.set_token_usage(num_tokens, mark=len(messages), index=index,
+                                  through=self._shorten_through(messages))
         self.using_api_token_data = True
 
     async def measured_tokens(self, chat_data=None, messages=None):
@@ -949,14 +996,17 @@ Hard rules:
         # estimate only what landed after the API measured, on top of the real number.
         # strip _metadata since it's never sent to the API and would inflate the estimate
         # fork: as the AI is sent them, with older tool results shortened
-        shortened = shortened_tool_results(messages)
+        through = min(int(chat_data.get("shorten_through") or 0), len(messages))
+        shortened = shortened_tool_results(messages, through)
         delta = 0
         if len(messages) > mark:
             delta = await self.count_tokens(self._history_view(messages, mark, shortened))
 
         # fork: measured results that have been shortened since (or no longer are)
         # only results the AI is sent: one before a cutoff was never in the measurement
-        measured_shortened = shortened_tool_results(messages[:mark])
+        # with the mark in force then: a batch since (_shorten_batch) moved it
+        measured_through = min(int(chat_data.get("token_usage_through") or 0), mark)
+        measured_shortened = shortened_tool_results(messages[:mark], measured_through)
         sent = {i for start, end in context_ranges(messages) for i in range(start, end)}
         for i in shortened ^ measured_shortened:
             if i >= mark or i not in sent:

@@ -684,6 +684,9 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
         self._caldav_send = None
         # the connected calendar's events as last read, per user (_remote_events)
         self._remote_cache = {}
+        # the last read without a problem, per user: what the system prompt shows when a
+        # read fails (_remote_events stale_ok)
+        self._last_good_read = {}
 
         # reminders are one-off jobs in the core scheduler (core/scheduler.py), so they
         # survive restarts and show up in the Check-ins panel. events from before that
@@ -716,6 +719,7 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
         self._events.pop(username, None)
         self._accounts_cache.pop(username, None)
         self._remote_cache.pop(username, None)
+        self._last_good_read.pop(username, None)
 
     # -- the user's connected calendar (iCloud, or Outlook through the mail module) --
     @property
@@ -823,12 +827,34 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
         """the user's calendar changed (an event made, moved or deleted, another calendar
         connected): read it again next time"""
         self._remote_cache.pop(core.current_user.get(), None)
+        self._last_good_read.pop(core.current_user.get(), None)
 
-    async def _remote_events(self, start, end, fresh: bool = False, wait: float = None) -> dict:
+    async def _remote_events(self, start, end, fresh: bool = False, wait: float = None,
+                             stale_ok: bool = False) -> dict:
         """the connected calendar's events from `start` to `end` (naive, the user's wall clock),
         as _fetch_remote reads them. kept REMOTE_CACHE_SECONDS; one read at a time per range,
         so the tab and the system prompt share it. `wait`: give up waiting after that many
-        seconds (the read goes on and is kept for next time)"""
+        seconds (the read goes on and is kept for next time). stale_ok (the system prompt):
+        when it can't be read, the last good read's events in the range instead of an error.
+        a chat keeps its system prompt for the day, so a passing failure would stay in it,
+        and the calendar tools still read it live"""
+        owner = core.current_user.get()
+        read = await self._read_remote(start, end, fresh=fresh, wait=wait)
+        if not read["errors"]:
+            if read["provider"]:
+                self._last_good_read[owner] = read
+            return read
+        good = self._last_good_read.get(owner)
+        if not stale_ok or good is None or self._connected() is None:
+            return read
+        # every event overlapping the range, as the live read gives (one that began
+        # before it, like a trip, is still going on)
+        low, high = start.isoformat(), end.isoformat()
+        return {**good, "events": [e for e in good["events"] if (e.get("end") or e["date"]) >= low
+                                   and e["date"] <= high]}
+
+    async def _read_remote(self, start, end, fresh: bool = False, wait: float = None) -> dict:
+        """_remote_events without the last good read"""
         owner = core.current_user.get()
         cache = self._remote_cache.setdefault(owner, {})
         key = (start.isoformat(), end.isoformat())
@@ -964,13 +990,13 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
             when = when.astimezone(core.scheduler.user_timezone(owner)).replace(tzinfo=None)
         return when
 
-    async def _calendar_events(self, start, end, fresh: bool = False, wait: float = None):
+    async def _calendar_events(self, start, end, fresh: bool = False, wait: float = None, stale_ok: bool = False):
         """the user's events from `start` to `end` (naive, their wall clock): their connected
         calendar's, read live, and the ones kept here. -> (events sorted by date, problems reading
         the calendar). one of our reminders shows as its calendar has it now (moved or renamed on
         the phone), and not at all once deleted there"""
         owner = core.current_user.get()
-        read = await self._remote_events(start, end, fresh=fresh, wait=wait)
+        read = await self._remote_events(start, end, fresh=fresh, wait=wait, stale_ok=stale_ok)
         ours = {}
         for event in self.events:
             ref = self._local_ref(event)
@@ -1150,8 +1176,10 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
         else:
             past_boundary = today
 
-        # fork: their connected calendar's events too, read live (not waiting long for it)
-        matches, errors = await self._calendar_events(past_boundary, future_boundary, wait=PROMPT_WAIT_SECONDS)
+        # fork: their connected calendar's events too, read live (not waiting long for it).
+        # this is for the system prompt only: a failed read gives the last good one
+        matches, errors = await self._calendar_events(past_boundary, future_boundary, wait=PROMPT_WAIT_SECONDS,
+                                                      stale_ok=True)
         return matches, errors
 
     async def _get_event_by_id(self, id: str):
@@ -1205,8 +1233,6 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
             if errors:
                 parts.append("Their calendar couldn't be read just now, so events in it may be missing: "
                              + " ".join(errors))
-                # the chat's prompt is frozen: build it again next request, not after 30 idle minutes
-                core.chat.refresh_user_system_prompts(core.current_user.get())
 
         return "\n\n".join(parts) or None
 

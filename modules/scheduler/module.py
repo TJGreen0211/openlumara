@@ -215,10 +215,13 @@ shows at_time.
             return None
         lines = []
         for job in jobs[:20]:
-            state = "paused" if job["paused"] else f"next {job['next_run_text']}"
-            lines.append(f"- {job['title']} ({job['kind']}, {job['schedule']}, {state}) id {job['id']}")
+            # no next run time: it moves every time a repeating job runs, and any change to
+            # the system prompt makes the server process the whole conversation again
+            paused = ", paused" if job["paused"] else ""
+            lines.append(f"- {job['title']} ({job['kind']}, {job['schedule']}{paused}) id {job['id']}")
         more = f"\n(and {len(jobs) - 20} more)" if len(jobs) > 20 else ""
-        return "The user's scheduled jobs:\n" + "\n".join(lines) + more
+        return ("The user's scheduled jobs (scheduler_list_jobs gives their next run times):\n"
+                + "\n".join(lines) + more)
 
     async def on_user_deleted(self, username):
         self._engine.forget_owner(username)

@@ -37,6 +37,8 @@ def register(app, channel):
         owner = core.current_user.get() or None
         try:
             await fn(owner)
+            # fork: the job list in the system prompt, at the chats' next turn
+            core.chat.refresh_user_system_prompts(owner)
             return api_result(_schedule_list(owner, uctx))
         except core.scheduler.ScheduleError as e:
             return api_result(str(e), success=False)

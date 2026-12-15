@@ -117,6 +117,11 @@ def register(app, channel):
         except Exception as e:
             channel.log("webui", f"ext api error {module_name}/{route_path}: {core.detail_error(e)}")
             return api_result(core.detail_error(e), success=False)
+        finally:
+            if request.method != "GET":
+                # fork: a module panel changed something (a memory, a doc, a job, an
+                # event): the user's chats build their system prompts again at their next turn
+                core.chat.refresh_user_system_prompts(core.current_user.get())
 
         # unwrap the module-side self.result() convention into the api envelope
         if isinstance(outcome, dict) and "status" in outcome and "content" in outcome:

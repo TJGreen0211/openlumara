@@ -5,6 +5,8 @@ Self-contained tests for the frozen system prompt (Chat.get_system_prompt, upstr
 The system prompt is the first thing in every request, so when a tool call changes what
 a module puts in it (docs_save adds a doc to the docs listing, a new job joins the
 scheduler's list...) a prompt-caching server processes the whole conversation again.
+So it is a snapshot per chat, built again only at a turn's first request, and only for a
+new day, saved settings or a different character.
 (The tools list stays the same too: tests/test_tool_bridge.py.)
 
 Uses the REAL core/storage.py, core/messages.py and core/chat.py
@@ -78,6 +80,8 @@ class FakeManager:
 
     async def get_system_prompt(self):
         self.builds += 1
+        if getattr(self, "empty", False):
+            return ""
         return "You are helpful.\n# Docs\n" + "\n".join(f"- {d}" for d in self.docs)
 
 
@@ -157,33 +161,52 @@ class FrozenSystemPromptTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("new.md", await self.chat.get_system_prompt())
         self.assertNotEqual(other, self.chat_id)
 
-    async def test_a_user_refresh_builds_only_that_users_prompts_again(self):
-        await self.chat.get_system_prompt()
+    async def test_a_new_turn_keeps_it_while_nothing_it_depends_on_changed(self):
+        # what the AI saves itself (a doc, a memory) it already sees in the chat
+        first = await self.chat.get_system_prompt(new_turn=True)
         self.manager.docs.append("new.md")
-        chat_mod.refresh_user_system_prompts("someone else")
-        self.assertNotIn("new.md", await self.chat.get_system_prompt())
-        chat_mod.refresh_user_system_prompts(None)  # this chat's owner: the global data/
-        self.assertIn("new.md", await self.chat.get_system_prompt())
+        self.assertEqual(await self.chat.get_system_prompt(new_turn=True), first)
+        self.assertEqual(self.manager.builds, 1)
 
-    async def test_a_character_change_builds_it_again(self):
-        await self.chat.get_system_prompt()
-        self.manager.docs.append("new.md")
-        self.chat.get("metadata")["character"] = "Ada"
-        self.assertIn("new.md", await self.chat.get_system_prompt())
-
-    async def test_saved_settings_build_it_again(self):
-        await self.chat.get_system_prompt()
+    async def test_saved_settings_build_it_again_at_the_next_turn(self):
+        first = await self.chat.get_system_prompt(new_turn=True)
         self.manager.docs.append("new.md")
         chat_mod.refresh_system_prompts()
-        self.assertIn("new.md", await self.chat.get_system_prompt())
+        self.assertEqual(await self.chat.get_system_prompt(), first)  # never mid-loop
+        self.assertIn("new.md", await self.chat.get_system_prompt(new_turn=True))
 
-    async def test_an_idle_chat_builds_it_again(self):
-        await self.chat.get_system_prompt()
+    async def test_a_change_the_user_made_elsewhere_builds_it_again_at_the_next_turn(self):
+        # a memory deleted in the panel, a doc uploaded, memory_forget
+        first = await self.chat.get_system_prompt(new_turn=True)
         self.manager.docs.append("new.md")
-        self.chat._system_prompts[self.chat_id]["used"] -= chat_mod.SYSTEM_PROMPT_IDLE_SECONDS - 5
-        self.assertNotIn("new.md", await self.chat.get_system_prompt())  # each use keeps it fresh
-        self.chat._system_prompts[self.chat_id]["used"] -= chat_mod.SYSTEM_PROMPT_IDLE_SECONDS + 1
-        self.assertIn("new.md", await self.chat.get_system_prompt())
+        chat_mod.refresh_user_system_prompts("someone else")
+        self.assertEqual(await self.chat.get_system_prompt(new_turn=True), first)
+        chat_mod.refresh_user_system_prompts(None)  # this chat's owner: the global data/
+        self.assertEqual(await self.chat.get_system_prompt(), first)  # never mid-loop
+        self.assertIn("new.md", await self.chat.get_system_prompt(new_turn=True))
+
+    async def test_a_new_day_builds_it_again(self):
+        first = await self.chat.get_system_prompt(new_turn=True)
+        self.manager.docs.append("new.md")
+        original = chat_mod.Chat.__dict__["_today"]
+        chat_mod.Chat._today = staticmethod(lambda: "2099-01-01")
+        try:
+            self.assertEqual(await self.chat.get_system_prompt(), first)
+            self.assertIn("new.md", await self.chat.get_system_prompt(new_turn=True))
+        finally:
+            chat_mod.Chat._today = original
+
+    async def test_a_character_change_builds_it_again(self):
+        await self.chat.get_system_prompt(new_turn=True)
+        self.manager.docs.append("new.md")
+        self.chat.get("metadata")["character"] = "Ada"
+        self.assertIn("new.md", await self.chat.get_system_prompt(new_turn=True))
+
+    async def test_an_empty_prompt_is_kept_for_the_turn_too(self):
+        self.manager.empty = True
+        self.assertEqual(await self.chat.get_system_prompt(new_turn=True), "")
+        await self.chat.get_system_prompt()
+        self.assertEqual(self.manager.builds, 1)
 
     async def test_clear_and_delete_forget_it(self):
         await self.chat.get_system_prompt()

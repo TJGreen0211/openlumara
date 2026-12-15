@@ -1880,20 +1880,10 @@ class Memory(core.module.Module):
         try:
             return await fn()
         except core.embeddings.EmbeddingsError:
-            self._refresh_prompts()
             return fallback  # model still loading or failed: expected, retried later
         except Exception as e:
             self.log("module error", f"memory: error while {what}: {core.detail_error(e)}")
-            self._refresh_prompts()
             return fallback
-
-    def _refresh_prompts(self):
-        """the current user's chats build their system prompts again at their next
-        request (they are frozen per chat): after a failed build, so the fallback isn't
-        kept, and after a change the user made outside the chat (the panel) or asked
-        for (memory_forget). not after memories the AI saves mid-chat: that would make
-        the server process the whole conversation again"""
-        core.chat.refresh_user_system_prompts(core.current_user.get())
 
     def _timezone(self):
         """the current user's timezone (the scheduler's: time setting, then the zone their
@@ -2143,7 +2133,6 @@ class Memory(core.module.Module):
         if category not in core.memory_store.CATEGORIES:
             category = "fact"
         memory, _ = await self._save_new(self._store(), content, category=category, source="user")
-        self._refresh_prompts()
         return _panel_item(memory)
 
     async def _panel_update(self, memory_id: str, content=None, category=None, pinned=None) -> dict:
@@ -2157,7 +2146,6 @@ class Memory(core.module.Module):
             await self._changed(name_relevant=memory.get("content") if memory else None)
         if content is not None and content != memory["content"]:
             memory = await self._update_content(store, memory_id, content)
-        self._refresh_prompts()
         return _panel_item(memory)
 
     async def _panel_forget(self, memory_id: str) -> bool:
@@ -2166,7 +2154,6 @@ class Memory(core.module.Module):
         if not deleted:
             raise ValueError("No memory with that id")
         await self._changed(name_relevant=deleted.get("content"))
-        self._refresh_prompts()
         return True
 
     async def _panel_restore(self, memory_id: str) -> dict:
@@ -2175,7 +2162,6 @@ class Memory(core.module.Module):
         if memory is None:
             raise ValueError("That memory can't be brought back")
         await self._changed(name_relevant=memory.get("content"))
-        self._refresh_prompts()
         await self._embed_missing(store)
         return _panel_item(memory)
 
@@ -2345,7 +2331,6 @@ class Memory(core.module.Module):
                 keep_out.append(i)
         await self._run(store.set_meta, CONSOLIDATE_EXCLUDED_META, json.dumps(keep_out[-CONSOLIDATE_MAX_EXCLUDED:]))
         await self._changed(name_relevant=" ".join(m["content"] for m in restored))
-        self._refresh_prompts()
         await self._embed_missing(store)
         return {"restored": [self._ui_item(m) for m in restored]}
 
@@ -2555,8 +2540,8 @@ class Memory(core.module.Module):
             return self.result(f"couldn't forget the memory: {e}", success=False)
         if deleted:
             await self._changed(name_relevant=deleted.get("content"))
-            # a forgotten core memory leaves the prompt now, not at the next rebuild
-            self._refresh_prompts()
+            # asked to forget it: out of the system prompt from the chat's next turn
+            core.chat.refresh_user_system_prompts(core.current_user.get())
         message = f"memory {id} forgotten" if deleted else "memory with that id not found!"
         return self.result(message, success=bool(deleted))
 

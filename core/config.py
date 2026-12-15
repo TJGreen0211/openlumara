@@ -204,7 +204,7 @@ core_settings_schema = {
         },
         "shorten_old_tool_results": {
             "default": True,
-            "description": "Show the AI only the start of long tool results from earlier turns, except the newest 3. Results from the turn the AI is working on are always sent whole. The full results stay in the chat, and the AI can run a tool again if it needs the rest. This keeps web pages and files from filling the context."
+            "description": "Show the AI only the start of long tool results from earlier turns, except the newest 3. Results from the turn the AI is working on are always sent whole. The full results stay in the chat, and the AI can run a tool again if it needs the rest. This keeps web pages and files from filling the context. It starts once the chat fills half the context, and shortens several results at a time, so the server can keep reusing its cache in between."
         }
     },
     "api": {

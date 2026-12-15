@@ -4,33 +4,30 @@ import ulid
 import datetime
 import os
 import asyncio
-import time
 
 # meeting mode (WebUI) files its chats here. js/stores/meets.js MEETINGS_CATEGORY is the same name
 MEETINGS_CATEGORY = "Meetings"
 
-# a chat's frozen system prompt is built again once the chat has been idle this long
-# (see Chat.get_system_prompt)
-SYSTEM_PROMPT_IDLE_SECONDS = 30 * 60
-# raised by refresh_system_prompts(): every frozen system prompt is stale
-_system_prompt_generation = 0
+# raised by refresh_system_prompts(): a chat's system prompt is built again at its next
+# turn (see Chat.get_system_prompt)
+_settings_generation = 0
 # raised per user (None: the global data/ owner) by refresh_user_system_prompts()
-_user_prompt_generations = {}
+_user_generations = {}
 
 
 def refresh_system_prompts():
-    """settings changed: every chat builds its system prompt again at its next request"""
-    global _system_prompt_generation
-    _system_prompt_generation += 1
+    """settings were saved or a module switched on or off: every chat builds its system
+    prompt again at its next turn"""
+    global _settings_generation
+    _settings_generation += 1
 
 
 def refresh_user_system_prompts(username):
-    """one user's chats build their system prompts again at their next request. for a
-    module whose prompt the user changed from outside the chat (a memory deleted in the
-    panel), or whose build hit a passing failure (a calendar that couldn't be read): a
-    rebuild that comes out the same costs the server nothing, it caches by content.
-    safe to call while a prompt is being built: that build is kept for one request"""
-    _user_prompt_generations[username] = _user_prompt_generations.get(username, 0) + 1
+    """the user changed something their system prompt lists outside the chat (a module
+    panel: a memory deleted, a doc uploaded, a job removed) or asked the AI to forget a
+    memory: their chats build it again at their next turn, never mid-loop. one that comes
+    out the same costs the server nothing"""
+    _user_generations[username] = _user_generations.get(username, 0) + 1
 
 
 class Chat:
@@ -120,40 +117,48 @@ class Chat:
     # ------------------
     # helper functions
     # ------------------
-    async def get_system_prompt(self):
-        """the running chat's system prompt, frozen (upstream 3bfb1004).
+    async def get_system_prompt(self, new_turn=False):
+        """the running chat's system prompt, a snapshot kept for the whole chat, as the
+        ChatGPT and Claude apps keep theirs for a conversation (upstream 3bfb1004).
 
-        it is the first thing in every request, so any change to it makes a prompt-caching
-        server process the whole conversation again. it is built again only for a
-        different character, after settings were saved or a module switched
-        (refresh_system_prompts), when a module asks for its user
-        (refresh_user_system_prompts), after compression or /clear
-        (forget_system_prompt), or fork: once the chat has been idle
-        SYSTEM_PROMPT_IDLE_SECONDS. upstream keeps it until a new chat, but chats here last
-        for weeks (Check-ins) and the prompt lists things the user changes elsewhere
-        (calendar events, docs). fork: a switch to the chat keeps it (upstream rebuilds):
-        runs go on in chats the user isn't viewing, and clicking back into one mid-run
-        would rebuild its prompt halfway through the loop"""
+        it is the first thing in every request, so a change to it makes a prompt-caching
+        server process the whole conversation again. what the AI changes itself (docs_save,
+        memory_remember) it already sees in the chat; the snapshot catches up later. it is
+        built again only at a turn's first request (new_turn, passed only by
+        Channel._send_preprocess), never mid-loop, and only when something below changed
+        since: the user's day (calendar events and dates go stale), saved settings or a
+        module switched (refresh_system_prompts; a toggle changes the tools list anyway),
+        or the chat's character, or the user changed something it lists outside the chat
+        (refresh_user_system_prompts). compression, /clear and deleting the chat drop it
+        (forget_system_prompt). kept per chat id: one Chat object serves all of a user's
+        chats, and runs go on in several at once"""
         chat_id = getattr(self.messages, "chat_id", None)
         if not chat_id or self.current is None:
             return await self.channel.manager.get_system_prompt()
 
-        stamp = (_system_prompt_generation, _user_prompt_generations.get(core.current_user.get(), 0),
+        user = core.current_user.get()
+        stamp = (_settings_generation, _user_generations.get(user, 0), self._today(),
                  (self.get("metadata") or {}).get("character") or "")
-        now = time.monotonic()
-        frozen = self._system_prompts.get(chat_id)
-        if frozen and frozen["stamp"] == stamp and now - frozen["used"] < SYSTEM_PROMPT_IDLE_SECONDS:
-            frozen["used"] = now
+        entry = self._system_prompts.get(chat_id)
+        if entry is not None and (not new_turn or entry["stamp"] == stamp):
             self._system_prompts.move_to_end(chat_id)
-            return frozen["prompt"]
+            return entry["prompt"]
 
         prompt = await self.channel.manager.get_system_prompt()
-        if prompt:
-            self._system_prompts[chat_id] = {"prompt": prompt, "stamp": stamp, "used": now}
-            self._system_prompts.move_to_end(chat_id)
-            while len(self._system_prompts) > self.SYSTEM_PROMPTS_MAX:
-                self._system_prompts.popitem(last=False)
+        self._system_prompts[chat_id] = {"prompt": prompt, "stamp": stamp}
+        self._system_prompts.move_to_end(chat_id)
+        while len(self._system_prompts) > self.SYSTEM_PROMPTS_MAX:
+            self._system_prompts.popitem(last=False)
         return prompt
+
+    @staticmethod
+    def _today():
+        """the current user's date, in their timezone"""
+        try:
+            tz = core.scheduler.user_timezone(core.current_user.get())
+            return datetime.datetime.now(tz).date().isoformat()
+        except Exception:
+            return datetime.date.today().isoformat()
 
     def forget_system_prompt(self, chat_id):
         """the chat builds its system prompt again at its next request"""
@@ -801,21 +806,35 @@ class Chat:
 
         raise Exception(f"{key} is not a valid chat property")
 
-    def set_token_usage(self, tokens, mark=0, index=None):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0):
         """store a chat's token count, with the number of messages the API measured it
-        over (0: an estimate, not a measurement; see Context.measured_tokens).
-        set() refuses token_usage_mark on chats saved before it existed"""
+        over (0: an estimate, not a measurement; see Context.measured_tokens) and fork: the
+        shorten_through mark it was measured with. set() refuses token_usage_mark on chats
+        saved before it existed"""
         if index is None:
             index = self.current
         if index is None:
             raise Exception("No chat is currently loaded!")
 
         entry = self.data[index]
-        if entry.get("token_usage") == tokens and entry.get("token_usage_mark", 0) == mark:
+        if (entry.get("token_usage") == tokens and entry.get("token_usage_mark", 0) == mark
+                and entry.get("token_usage_through", 0) == through):
             return
         entry["token_usage"] = tokens
         entry["token_usage_mark"] = mark
+        entry["token_usage_through"] = through
         self._schedule_index_save()
+
+    def set_shorten_through(self, value, index=None):
+        """fork: how far into the history older long tool results are sent shortened
+        (core.context.shortened_tool_results)"""
+        if index is None:
+            index = self.current
+        if index is None:
+            raise Exception("No chat is currently loaded!")
+        if self.data[index].get("shorten_through") != value:
+            self.data[index]["shorten_through"] = value
+            self._schedule_index_save()
 
     def update_metadata(self, key, value, index = None):
         """set a single metadata entry on a chat and persist the index.

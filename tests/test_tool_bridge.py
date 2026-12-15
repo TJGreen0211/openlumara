@@ -158,10 +158,12 @@ class FakeChat:
     def get(self, key=None, default=None, index=None):
         return self.data[0].get(key, default)
 
-    async def get_system_prompt(self):
+    async def get_system_prompt(self, new_turn=False):
+        # which requests asked for a new build (only a turn's first may)
+        self.prompt_turns = getattr(self, "prompt_turns", []) + [new_turn]
         return "system prompt"
 
-    def set_token_usage(self, tokens, mark=0, index=None):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0):
         self.data[0]["token_usage"] = tokens
 
 
@@ -420,6 +422,8 @@ class LoopReasoningTest(unittest.IsolatedAsyncioTestCase):
             [t async for t in manager.process(call)]
         finally:
             EXECUTION["current"] = None
+        # no request or measurement inside the loop may build the system prompt again
+        self.assertNotIn(True, channel.context.chat.prompt_turns)
         sent = api.contexts[0]
         reasoning = {m.get("content") or m["tool_calls"][0]["id"]: m.get("reasoning_content")
                      for m in sent if m["role"] == "assistant"}

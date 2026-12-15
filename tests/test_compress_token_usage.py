@@ -93,7 +93,7 @@ class FakeChat:
         self.system_prompt = system_prompt
         self.forgotten = []
 
-    async def get_system_prompt(self):
+    async def get_system_prompt(self, new_turn=False):
         return await self.system_prompt()
 
     def forget_system_prompt(self, chat_id):
@@ -107,11 +107,15 @@ class FakeChat:
         self.data[0][key] = value
         return True
 
-    def set_token_usage(self, tokens, mark=0, index=None):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0):
         self.set_calls.append(("token_usage", tokens, index))
         self.set_calls.append(("token_usage_mark", mark, index))
         self.data[0]["token_usage"] = tokens
         self.data[0]["token_usage_mark"] = mark
+        self.data[0]["token_usage_through"] = through
+
+    def set_shorten_through(self, value, index=None):
+        self.data[0]["shorten_through"] = value
 
     def _find_index(self, chat_id):
         return 0 if chat_id == "chat-1" else None
@@ -545,9 +549,14 @@ def _tool_turn(call_id, content):
     ]
 
 
+# a shorten_through mark past any history: every result that qualifies is shortened
+ALL = 10 ** 6
+
+
 class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
     """fork: long tool results from earlier turns are sent shortened, except the newest 3.
-    the newest turn's results are always sent whole"""
+    the newest turn's results are always sent whole. they are shortened in batches
+    (the chat's shorten_through mark), so the server's cache isn't broken every turn"""
 
     def setUp(self):
         CONFIG["api"]["max_context"] = 100000
@@ -575,22 +584,27 @@ class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
         messages = self._page_turns(turns=5)
         tools = self._tools(messages)
         # the two oldest; the newest 3 stay whole
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), set(tools[:2]))
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), set(tools[:2]))
 
         # short results are never shortened
         messages[tools[0]]["content"] = "short"
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), {tools[1]})
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), {tools[1]})
+
+        # only before the chat's mark
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, tools[1]), set())
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, tools[1] + 1), {tools[1]})
+        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
 
         CONFIG["core"]["shorten_old_tool_results"] = False
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), set())
 
     def test_the_current_turn_keeps_what_it_read(self):
         # however many calls the task makes, its own results stay whole
         messages = self._page_turns(turns=0, current=6)
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), set())
 
         messages = self._page_turns(turns=4, current=6)
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), {self._tools(messages)[0]})
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), {self._tools(messages)[0]})
 
     def test_results_the_ai_is_not_sent_do_not_count(self):
         # before the last cutoff (not kept): never sent, so never shortened
@@ -598,14 +612,15 @@ class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
             dict(CUTOFF), {"role": "assistant", "content": "summary"},
             {"role": "user", "content": "next"},
         ]
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), set())
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), set())
 
         # kept turns are sent, so theirs count
         messages[-3] = {"_metadata": {"signal": "SUMMARIZATION_CUTOFF", "keep": 20}}
-        self.assertEqual(ctx_mod.shortened_tool_results(messages), set(self._tools(messages)[:2]))
+        self.assertEqual(ctx_mod.shortened_tool_results(messages, ALL), set(self._tools(messages)[:2]))
 
     async def test_the_ai_is_sent_the_start_and_the_chat_keeps_all(self):
         channel = _chat(self._page_turns(turns=4))
+        channel.context.chat.data[0]["shorten_through"] = ALL
         context = await channel.context.get(system_prompt=False, end_prompt=False)
         tools = [m["content"] for m in context if m.get("role") == "tool"]
 
@@ -617,6 +632,7 @@ class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
 
     async def test_measurement_follows_results_shortened_since(self):
         channel = _chat(self._page_turns(turns=3, current=1))
+        channel.context.chat.data[0]["shorten_through"] = ALL
         context = channel.context
         await context.record_api_usage(5000)
         self.assertEqual(await context.measured_tokens(), 5000)
@@ -637,6 +653,7 @@ class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "new task"},
         ]
         channel = _chat(history)
+        channel.context.chat.data[0]["shorten_through"] = ALL
         context = channel.context
         await context.record_api_usage(4000)
 
@@ -647,6 +664,71 @@ class TestShortenedToolResults(unittest.IsolatedAsyncioTestCase):
             await context.chat.messages.add(message)
         # the old results were never in the measurement: nothing is taken off for them
         self.assertEqual(await context.measured_tokens(), 4000 + await context.count_tokens(added))
+
+
+class TestShorteningBatches(unittest.IsolatedAsyncioTestCase):
+    """fork: older tool results are shortened at a turn's first request, all waiting ones
+    at once, once the context is half full and it saves SHORTEN_MIN_CHARS"""
+
+    def setUp(self):
+        CONFIG["api"]["max_context"] = 100000
+        CONFIG["core"]["shorten_old_tool_results"] = True
+
+    def tearDown(self):
+        CONFIG["core"].pop("shorten_old_tool_results", None)
+        CONFIG["api"]["max_context"] = 1000
+
+    async def _sent(self, channel, new_turn=True):
+        context = await channel.context.get(system_prompt=False, end_prompt=False, new_turn=new_turn)
+        return [m["content"] for m in context if m.get("role") == "tool"]
+
+    def _chat(self, turns):
+        return _chat(TestShortenedToolResults._page_turns(None, turns=turns))
+
+    async def test_nothing_while_the_context_is_under_half_full(self):
+        channel = self._chat(turns=14)  # 11 waiting: ~22,000 characters to save
+        await channel.context.record_api_usage(49000)
+        self.assertTrue(all(len(t) > 3000 for t in await self._sent(channel)))
+        self.assertNotIn("shorten_through", channel.context.chat.data[0])
+
+    async def test_a_batch_once_half_full_then_nothing_until_it_saves_enough(self):
+        channel = self._chat(turns=14)
+        context = channel.context
+        await context.record_api_usage(50000)
+        self.assertTrue(all(len(t) > 3000 for t in await self._sent(channel, new_turn=False)))  # never mid-loop
+        sent = await self._sent(channel)
+        self.assertEqual([len(t) < 1200 for t in sent], [True] * 11 + [False] * 3)
+        mark = context.chat.data[0]["shorten_through"]
+
+        # one more turn: one more result waits, too little to be worth breaking the cache
+        for message in [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"},
+                        *_tool_turn("x", "page x " + "p" * 3000), {"role": "assistant", "content": "read x"},
+                        {"role": "user", "content": "and now"}]:
+            await context.chat.messages.add(message)
+        self.assertEqual([len(t) < 1200 for t in await self._sent(channel)], [True] * 11 + [False] * 4)
+        self.assertEqual(context.chat.data[0]["shorten_through"], mark)
+
+    async def test_the_measurement_follows_a_batch(self):
+        # measured before the batch: the results it shortened come off the size at once,
+        # not only at the next measurement (the context ring and the compression check)
+        channel = self._chat(turns=14)
+        context = channel.context
+        await context.record_api_usage(50000)
+        await self._sent(channel)
+        messages = context.chat.messages.data
+        saved = sum((len(json.dumps(messages[i]["content"]))
+                     - len(json.dumps(ctx_mod.shorten_tool_result(messages[i]["content"])))) // 4
+                    for i in ctx_mod.shortened_tool_results(messages, ALL))
+        self.assertGreater(saved, 0)
+        self.assertEqual(await context.measured_tokens(), 50000 - saved)
+        # measured again with the batch in: nothing more comes off
+        await context.record_api_usage(44000)
+        self.assertEqual(await context.measured_tokens(), 44000)
+
+    async def test_too_little_to_save_waits(self):
+        channel = self._chat(turns=12)  # 9 waiting: ~18,000 characters
+        await channel.context.record_api_usage(90000)
+        self.assertTrue(all(len(t) > 3000 for t in await self._sent(channel)))
 
 
 class TestCompressHooks(unittest.IsolatedAsyncioTestCase):

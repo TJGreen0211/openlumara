@@ -105,6 +105,7 @@ _core.channel = _channel_mod
 
 _chat_mod = types.ModuleType("core.chat")
 _chat_mod.MEETINGS_CATEGORY = "Meetings"
+_chat_mod.refresh_user_system_prompts = lambda username: None
 _core.chat = _chat_mod
 
 _scheduler_mod = types.ModuleType("core.scheduler")

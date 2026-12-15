@@ -628,8 +628,9 @@ class Channel:
         if result is not True:
             return {"type": "error", "content": str(result)}
 
-        # build the context window
-        context = await self.context.get(system_prompt=True, end_prompt=True)
+        # build the context window. a turn's first request: the one that builds the
+        # chat's system prompt, which the rest of the turn reuses (Chat.get_system_prompt)
+        context = await self.context.get(system_prompt=True, end_prompt=True, new_turn=True)
 
         # and return the results for use in send() and send_stream()
         return {

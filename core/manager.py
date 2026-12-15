@@ -715,7 +715,7 @@ class Manager:
             channel.tool_loader.register_module(module)
             # keep the dynamic tools_load description in sync with enabled modules
             channel.tool_loader.refresh_meta_tool_descriptions()
-        # fork: open chats' frozen system prompts get the module's part (any toggle path)
+        # fork: chats' system prompts get the module's part at their next turn
         core.chat.refresh_system_prompts()
 
     async def unload_module_tools(self, module):

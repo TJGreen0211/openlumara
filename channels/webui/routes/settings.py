@@ -174,7 +174,7 @@ def register(app, channel):
                 return utils.api_result("Unauthorized", success=False)
             core.config.ConfigManager(core.config.config, base_path=keys[:-1])[keys[-1]] = value
 
-        # fork: open chats pick up the change (their system prompts are frozen)
+        # fork: chats build their system prompts again at their next turn
         core.chat.refresh_system_prompts()
         return utils.api_result({"path": keys, "value": value}, success=True)
 
@@ -263,7 +263,7 @@ def register(app, channel):
         # reload all webui extensions
         channel.setup_ui_extensions()
 
-        # fork: open chats pick up the change (their system prompts are frozen)
+        # fork: chats build their system prompts again at their next turn
         core.chat.refresh_system_prompts()
         return utils.api_result(success=True)
 
