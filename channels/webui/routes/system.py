@@ -5,6 +5,8 @@ Structure follows upstream channels/webui/routes/system.py at c1f5a135, with
 only the routes this fork actually registers. Fork adaptations are marked.
 """
 
+import asyncio
+
 import fastapi
 
 import core
@@ -100,4 +102,22 @@ def register(app, channel):
         """restarts the server (admin only in multi-user mode)"""
         if not security.system_authorize(channel, request):
             return utils.api_result("Unauthorized", success=False)
-        await channel.manager.restart()
+
+        # fork: answer first, then restart. restarting inside the request cancelled it on
+        # the way down, and the page got a plain-text 500 it couldn't read as JSON. a restart
+        # that fails is logged and told to the page that asked, whose overlay would otherwise
+        # wait for a reconnect that never comes
+        username = request.session.get("username") if channel.config.get("require_login", False) else None
+
+        async def restart_soon():
+            await asyncio.sleep(0.3)
+            try:
+                await channel.manager.restart()
+            except Exception as e:
+                channel.manager.log_error("Restart failed", e)
+                await channel.websocket_manager.broadcast(
+                    {"type": "restart_failed", "message": f"The server couldn't restart: {core.detail_error(e)}"},
+                    username=username)
+
+        channel._restart_task = asyncio.create_task(restart_soon())
+        return utils.api_result(success=True)

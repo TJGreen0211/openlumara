@@ -30,6 +30,26 @@ function detectFieldType(value, key = '') {
     }
 }
 
+const SCHEMA_METADATA_KEYS = ['type', 'default', 'description', 'options', 'min', 'max', 'step', 'depends', 'unsafe'];
+
+function schemaDefault(schema) {
+    // placeholder for a schema field that isn't in config.yml yet
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+    if (Object.prototype.hasOwnProperty.call(schema, 'default')) return schema.default;
+    if (Object.prototype.hasOwnProperty.call(schema, 'type')) return undefined;
+    const value = {};
+    for (const [key, child] of Object.entries(schema)) {
+        if (!SCHEMA_METADATA_KEYS.includes(key)) value[key] = schemaDefault(child);
+    }
+    return value;
+}
+
+// the kind /api/settings/get_module_info gives each category's items
+const MODULE_CATEGORY_KINDS = {
+    modules: 'module', user_modules: 'user_module',
+    channels: 'channel', user_channels: 'user_channel'
+};
+
 function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
     const categories = {};
     let order = 0;
@@ -116,10 +136,19 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
 
             category.settings = {};
             if (topValue.settings && typeof topValue.settings === 'object') {
-                for (const [itemName, itemSettings] of Object.entries(topValue.settings)) {
-                    if (!itemSettings) continue;
+                // only this category's kind: moduleInfo also holds the other kinds and the
+                // core sections, and a schema-only name isn't in this category's values
+                const kind = MODULE_CATEGORY_KINDS[topKey];
+                const schemaNames = Object.entries(moduleInfo)
+                    .filter(([, info]) => info.type === kind
+                        && info.settings_schema && Object.keys(info.settings_schema).length)
+                    .map(([name]) => name);
+                const names = [...new Set([...Object.keys(topValue.settings), ...schemaNames])];
+                for (const itemName of names) {
+                    const itemSettings = topValue.settings[itemName];
                     const itemInfo = moduleInfo[itemName] || {};
                     const itemSchema = itemInfo.settings_schema || {};
+                    if (!itemSettings && !Object.keys(itemSchema).length) continue;
                     category.settings[itemName] = {
                         title: formatLabel(itemName),
                         description: itemInfo.description || '',
@@ -130,9 +159,14 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
             }
         } else {
             // For core config sections (api, model, core, etc.), use the schema from moduleInfo
-            const sectionSchema = (moduleInfo[topKey] && moduleInfo[topKey].settings_schema) || {};
-            category.settings = (topValue && typeof topValue === 'object') ? 
-                buildFieldSettings(topValue, sectionSchema, topKey) : {};
+            let sectionSchema = (moduleInfo[topKey] && moduleInfo[topKey].settings_schema) || {};
+            // schema-only fields are rendered too, so a non-admin's "core" schema is cut to
+            // the per-user keys as its values are above, or every instance-wide field shows
+            if (!isAdmin && topKey === 'core') {
+                sectionSchema = Object.fromEntries(
+                    Object.entries(sectionSchema).filter(([key]) => PER_USER_CORE_KEYS.includes(key)));
+            }
+            category.settings = buildFieldSettings(topValue, sectionSchema, topKey);
         }
 
         categories[topKey] = category;
@@ -142,13 +176,19 @@ function buildSettingsStructure(originalData, moduleInfo = {}, isAdmin = true) {
 }
 
 function buildFieldSettings(obj, schema, prefix = '') {
-    if (!obj || typeof obj !== 'object') return {};
-    
+    obj = (obj && typeof obj === 'object') ? obj : {};
+    schema = (schema && typeof schema === 'object') ? schema : {};
+    if (!Object.keys(obj).length && !Object.keys(schema).length) return {};
+
     const settings = {};
 
-    for (const [key, value] of Object.entries(obj)) {
+    // config.yml holds values, not the full set of fields: after an update a new
+    // schema key may not be there yet. render schema-only fields with their default.
+    const keys = [...new Set([...Object.keys(obj), ...Object.keys(schema)])];
+    for (const key of keys) {
         const fullKey = prefix ? `${prefix}.${key}` : key;
         const fieldSchema = schema[key] || {};
+        const value = Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : schemaDefault(fieldSchema);
 
         // Check if schema defines this field with metadata
         const hasSchemaDefinition = fieldSchema && (fieldSchema.type !== undefined || fieldSchema.default !== undefined || fieldSchema.description !== undefined);

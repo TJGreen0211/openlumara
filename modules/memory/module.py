@@ -139,10 +139,11 @@ gracias hola vale sí bien buenas buenos dias días tardes noches adiós adios p
 
 CORE_CATEGORIES = ("profile", "instruction")
 
-# modules whose tool results bring outside text into the chat (web pages, mail, files). a
-# memory the ai saves after one of them ran may have been planted by that text (prompt
-# injection), so it is saved as a plain, unpinned memory marked untrusted (see remember())
-OUTSIDE_CONTENT_MODULES = ("web_search", "web_reader", "http", "mail", "pdf", "docs", "file_manager")
+# modules whose tool results bring outside text into the chat (web pages, mail, files, and
+# the MCP servers' pull requests and tickets). a memory the ai saves after one of them ran
+# may have been planted by that text (prompt injection), so it is saved as a plain,
+# unpinned memory marked untrusted (see remember())
+OUTSIDE_CONTENT_MODULES = ("web_search", "web_reader", "http", "mail", "pdf", "docs", "file_manager", "mcp")
 
 # a failed model download/load is retried with backoff: 1 min, 2, 4, ... up to 30 min
 MODEL_RETRY_FIRST_SECONDS = 60

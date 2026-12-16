@@ -63,6 +63,10 @@ row whenever you copy from upstream.
 
 ## Multi-user: direction and known gaps (to fix later)
 
+The production server has many users: every feature is multi-user, with no single-user
+exceptions, including code copied from upstream (single-user by design: rewrite it per
+user as part of the copy). Never call shared access acceptable "for one user".
+
 Direction (this fork has moved away from the original single-user design): the admin
 sets the instance up and most settings apply to every user. Regular users get only their
 own data and a small set of personal preferences. Module and channel settings, and which
@@ -83,6 +87,8 @@ Known gaps, highest priority first:
 - **Machine-access tools are shared.** `file_manager` reaches the whole filesystem with
   no per-user root. `host_shell` is the host shell. `shell` runs one container
   (`openlumara_shell`) with one workspace for everyone, so users see each other's files.
+- **MCP stdio servers run on the host.** Each user gets their own process, but it has
+  OpenLumara's own access to the machine (the `stdio` setting is marked unsafe).
 - **Non-WebUI channels have no user.** Telegram, Discord, Matrix, ntfy and CLI always use
   the global `data/` root, so their chats, memories and lists belong to no one. ntfy has
   one global topic, so a notification can't target one user.
@@ -117,12 +123,24 @@ Known gaps, highest priority first:
   install/uninstall runs on enable/disable, and at startup for disabled ones. Uninstalling
   also removes the packages they pulled in that no enabled module or `requirements.txt`
   needs (upstream's loader). Missing deps skip the module with a warning.
+  Settings still describes such a module: `core.modules._static_schema_from_file()` reads
+  the Module/Channel class's docstring and literal `settings` from the file (a computed
+  setting is left out, not the rest), and the schema cache marks that entry `static` and
+  reads the module properly once its packages are installed. A module or channel's
+  schema-only settings are listed only under its own kind (`type` in
+  `/api/settings/get_module_info`).
 - AI tools are the methods marked `@core.module.tool` (copied from upstream); nothing else is
   registered, so a new tool without the decorator silently isn't one (a module with public
   methods and no marked ones logs a warning at startup). `@core.module.tool(bypass_timeout=True)`
   skips `core.tool_timeout`, also through `tools_call`. `on_*` are event hooks; a command is never a tool.
   Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
   `on_background()` is a persistent task only when its body is non-empty.
+- A module's tools that belong to one user (the MCP servers they connected) come from
+  `Module.user_tools()` (fork hook): `{name: {"tool", "call", "description", "group"}}` for
+  `core.current_user`, names starting with the module's name. `ToolLoader.entry()` finds a
+  catalog tool or one of these, and `tools_load` (by module, or by `group`), `tools_call`,
+  direct calls in `core/toolcalls.py` and `/tools` all go through it. It runs on every
+  lookup: no network there. Never put per-user tools in the shared `catalog`.
 - Slash commands use `@core.module.command("name", help=...)`.
 - Channels implement `async def run()` and deliver via `self.send()`,
   `self.send_stream()`, `self.announce()`. Each channel owns its context/chat.
@@ -535,6 +553,81 @@ Known gaps, highest priority first:
   EXDATE, RDATE and moved occurrences, and shows only the first time of any other rule. No
   iCalendar library is used.
 
+## MCP (GitHub, Linear, monday.com and other MCP servers)
+
+- `modules/mcp/` is upstream's module rewritten per user (UPSTREAM_PARITY.md "Keep ours").
+  Every server is on one page, Settings > Connections (`webui/templates/modals/settings/`, the
+  `buttons`, `settings_page` and fork `mobile_buttons` slots; `$store.mcpConnections`). Rows are
+  grouped Needs attention (a sign-in that ran out), Connected and Available, each with one
+  Connect button (a sign-in popup, or the key form opening in place) and a `⋯` menu. GitHub,
+  Linear and monday.com (`KNOWN_SERVICES`) are listed for everyone; an admin can hide one
+  (users' keys and sign-ins stay). Admins add servers on the same page: paste the address,
+  Check (`/api/ext/mcp/probe`) tries it without signing in and answers `none`, `signin` (a 401
+  and a sign-in service with a registration endpoint, found from the server's protected-resource
+  metadata) or `key`; then name it and add it (`add`; "Add and sign in" opens the popup inside
+  the click). Added servers are in `data/mcp_servers.json` (global instance setup, no secrets:
+  a key header holds `{token}`, shown as `{key}`), changed with `edit` and removed with
+  `delete`; a new address or a removed server takes everyone's keys, sign-ins and tool lists
+  for it (`_forget_everywhere`). Names never take a built-in's (hidden or not). These routes
+  and `admin` are `admin_only`; the page asks `admin` only for an admin (`data-user-role`).
+  Only programs run on the host stay a module setting (`stdio`: `[name] NAME=value command
+  args`, `{token}` for each user's key). Users' routes: `/api/ext/mcp/servers|key|test|remove`.
+  Keys are in `data/{owner}/mcp_accounts.json`, built by hand and never seeded; a key is tried
+  (connect and list tools) before it's saved, never comes back out, is blanked from errors, and
+  is only sent where it was saved for (`target`: the server's URL, or its program); a sign-in
+  only to its URL. Keys only go over https or to a loopback host (`_remote_cfg`). Any change to
+  the setup rebuilds the servers, closes changed connections and calls
+  `core.chat.refresh_system_prompts()` (`_reconfigure`).
+- Each user has their own connection per server (`_conns[(owner, server)]`, one task owning
+  the SDK's anyio scopes, opened on first use, closed after `idle_minutes`, on user delete
+  and on shutdown), and their own stored tool list (`mcp_tools.json`, keyed by the entry's
+  `fingerprint`, so a changed entry hides the old list). `user_tools()` builds
+  `mcp_<server>_<tool>` entries grouped as `mcp_<server>`; a call checks the entry's owner
+  is the current user. A new connection lists the tools again in the background, and the
+  system prompt build lists a usable server that has no list yet (waiting at most
+  `PROMPT_WAIT_SECONDS`). The prompt never says a server can't be reached: that would be
+  frozen into the chat's snapshot. A listing the same as the stored one writes nothing.
+- `read_only` (default on) offers only tools with `readOnlyHint`. MCP results are outside
+  content for the memory module (`OUTSIDE_CONTENT_MODULES`). Results over 100,000
+  characters are cut; image blocks go through `Module.result(images=...)`.
+- The SDK (`mcp>=2,<3`, `httpx2`) reports an HTTP 401 only as "Server returned an error
+  response": a response hook on the HTTP client keeps the status (`conn["http_status"]`),
+  so a refused key says so.
+- Built-in services get their URL, `Authorization: Bearer {token}` and, for GitHub,
+  `X-MCP-Toolsets: pull_requests,repos` plus `X-MCP-Readonly: true` while `read_only` is on.
+  Each has a `description`, `key_help` and `key_url` (the key form's "Create a key on ..."
+  link). Admins see setup problems on the page (`admin`'s `problems`); errors name a stdio entry
+  by its place, never its text. An HTTP error shows what the service said (GitHub answers 400
+  "Authorization header is badly formatted" for a key not shaped like a token, 401 for a wrong
+  one); a 401 from a server set up as needing no sign-in says an admin can change that.
+  Checked against the real GitHub and Linear servers with made-up keys (2026-12-15), not yet
+  with real ones. The page was checked live 2026-12-15 as an admin and a regular user against
+  local servers (adding a sign-in server signs the admin in from the popup; adding a key server
+  opens the key form; hide, show and edit; a regular user sees no admin controls and none of
+  the admin's connections, and connects their own key).
+- Browser sign-in (OAuth, fork): a server set up for it (Linear and monday.com from
+  `KNOWN_SERVICES` `signin`, or one added as "they sign in"; GitHub's server refuses
+  self-registration, so it stays key-only) has Connect open the sign-in popup. `/api/ext/mcp/signin`
+  runs the SDK's `OAuthClientProvider` (discovery, OpenLumara registering itself, PKCE) in a
+  task that stops at the service's sign-in page and answers its address; the popup (a tab in
+  an installed app) comes back to `/api/ext/mcp/callback`, which takes only a state started by
+  the same logged-in user within `SIGNIN_TTL`, trades the code, lists the tools and only then
+  saves `{"signin": {...}}` in the user's `mcp_accounts.json` (tokens, expiry, the client it
+  registered as, the server URL, the return address, and the service's sign-in metadata). A key
+  and a sign-in replace each other. The return address is the page's own origin and must be
+  https (or loopback). Connections use `_SignInAuth`, which restores the expiry and metadata the
+  SDK would otherwise lose at a restart (it refreshed at the MCP server's own origin, wrong for
+  monday.com's `auth.monday.com`); a token that can't be refreshed marks the sign-in `expired`
+  ("Reconnect") instead of starting a new one. The return page needs the extension-route
+  pass-through for a ready-made response (`routes/ext.py`, fork). Checked live 2026-12-15 against
+  a local OAuth service (sign-in in the popup, the real AI using it, refresh in place and after a
+  restart, a second user seeing none of it) and the real Linear and monday.com sign-in pages,
+  not yet with a real account.
+- Tests: `tests/test_mcp_module.py` (fake SDK; `SetupTest` and `AdminTest` for the setup and the
+  admin routes, `SignInTest` with a fake OAuth provider),
+  `tests/test_tool_bridge.py` `UserToolsTest` (the core hook) and
+  `tests/test_webui_extensions.py` `test_a_route_can_answer_with_a_page`.
+
 ## Mail
 
 - `modules/mail/module.py`: Gmail and other mailboxes over IMAP; Outlook (`provider: outlook`,
@@ -553,6 +646,7 @@ Known gaps, highest priority first:
 
 ## Tests
 
+- `tests/test_mcp_module.py`: the MCP module, per-user keys, connections and tools.
 - Module-panel route tests: `tests/test_memory_module.py`, `tests/test_scheduler.py`
   (calendar, Check-ins and its new panel cases), `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
@@ -575,6 +669,9 @@ Known gaps, highest priority first:
   events, read only, ongoing events), `node tests\test_startup_requests.js`,
   `node tests\test_checkins_welcome.js`, `node tests\test_service_worker_cache.js`,
   `node tests\test_pinned_chats.js`, `node tests\test_turn_steps.js` (context summaries as steps) and
+  `node tests\test_restart_reload.js` (restarting from Settings: the request dying with the server isn't an
+  error, the page reloads once the server is back, and a failed restart sends
+  `restart_failed`, which clears the overlay; `tests/test_restart_route.py` covers the route),
   `node tests\test_history_scroll.js` (older turns appearing above the view keep the
   turn in view in place; each reply is laid out once, `cv-measure` + `layoutOnce`,
   before `content-visibility: auto` may skip it).

@@ -36,6 +36,8 @@
                                         <span x-text="data.title"></span>
                                     </button>
                                 </template>
+                                <!-- fork: a module's own settings pages (the nav's "buttons" slot on desktop) -->
+                                {{ extension_slot("mobile_buttons") }}
                             </div>
                         </template>
 
@@ -63,9 +65,11 @@
                         {{ extension_slot("settings_page") }}
                         
                         <!-- ALL OTHER $store.settings.categories (core and so on) -->
+                        <!-- fork: only a category the settings have; a module's own page
+                                             (settings_page slot above) has none -->
                         <template x-if="!activeModule && !activeChannel && 
                                          !['appearance', 'audio', 'modules', 'user_modules', 'channels', 'user_channels', 'mail', 'system_prompt', 'system_logs'].includes(activeCategory) && 
-                                         activeCategory">
+                                         activeCategory && $store.settings.categories[activeCategory]">
                             <div class="section">
                                 <h3 class="section-title" x-text="$store.settings.categories[activeCategory].title"></h3>
                                 <p class="section-desc" x-text="$store.settings.categories[activeCategory].description"></p>

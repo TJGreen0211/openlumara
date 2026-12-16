@@ -317,13 +317,48 @@ class ToolLoader:
             tool["function"]["description"] = docstring
         return tool
 
+    def user_entries(self):
+        """fork: the current user's own tools (Module.user_tools(), eg. the MCP servers
+        they connected), as {name: catalog entry with "call"}. they never go in the
+        catalog, which every user shares. a name the catalog has wins"""
+        entries = {}
+        for module_name, module in self.channel.manager.modules.items():
+            hook = getattr(module, "user_tools", None)
+            if hook is None:
+                continue
+            try:
+                tools = hook() or {}
+            except Exception as e:
+                self.channel.log("module error", f"{module_name}: in user_tools(): {core.detail_error(e)}")
+                continue
+            prefix = f"{module_name}_"
+            for name, entry in tools.items():
+                if name in self.catalog or name in META_TOOL_NAMES or not name.startswith(prefix):
+                    continue
+                entries[name] = {**entry, "module": module_name, "method": name[len(prefix):]}
+        return entries
+
+    def entry(self, name):
+        """the catalog entry for a tool, or the current user's own tool of that name, or None"""
+        entry = self.catalog.get(name)
+        if entry is None and name:
+            entry = self.user_entries().get(name)
+        return entry
+
+    def entry_callable(self, entry):
+        """what runs a tool entry: a user tool's "call", else the module's method"""
+        module = self.channel.manager.modules.get(entry["module"])
+        if module is None:
+            return None
+        return entry.get("call") or getattr(module, entry["method"], None)
+
     def _loadable_entry(self, name):
         """Return the catalog entry for a tool if loadable, else None.
 
-        Loadable means: in the catalog, its module is enabled, and the tool
-        itself is not disabled.
+        Loadable means: in the catalog (or the current user's own tools), its module is
+        enabled, and the tool itself is not disabled.
         """
-        entry = self.catalog.get(name)
+        entry = self.entry(name)
         if entry is None:
             return None
         module = self.channel.manager.modules.get(entry["module"])
@@ -348,7 +383,7 @@ class ToolLoader:
         """Cataloged tools belonging to the preloaded modules, as {name: entry}."""
         preloaded = self._preloaded_modules()
         return {
-            name: entry for name, entry in self.catalog.items()
+            name: entry for name, entry in {**self.user_entries(), **self.catalog}.items()
             if entry["module"] in preloaded
         }
 
@@ -594,7 +629,7 @@ class ToolLoader:
 
     def load_all_tools(self):
         """Load every loadable tool from the catalog into the active set."""
-        for name in self.catalog:
+        for name in list(self.catalog) + list(self.user_entries()):
             entry = self._loadable_entry(name)
             if entry is None or name in self.active_names:
                 continue
@@ -632,18 +667,24 @@ class ToolLoader:
         unknown = []
         disabled = []
         blocked = []
+        user = self.user_entries()
         for module_name in module_names:
             name = str(module_name).lower().strip()
             module = self.channel.manager.modules.get(name)
+            if module is not None:
+                entries = sorted(self.catalog.items()) + sorted(user.items())
+                entries = [(n, e) for n, e in entries if e["module"] == name]
+            else:
+                # fork: a group of the user's own tools (an MCP server: "mcp_github")
+                entries = sorted((n, e) for n, e in user.items() if e.get("group") == name)
+                module = self.channel.manager.modules.get(entries[0][1]["module"]) if entries else None
             if module is None:
                 unknown.append(name)
                 continue
-            if self.module_blocked(name):
+            if self.module_blocked(entries[0][1]["module"] if entries else name):
                 blocked.append(name)
                 continue
-            for tool_name, entry in sorted(self.catalog.items()):
-                if entry["module"] != name:
-                    continue
+            for tool_name, entry in entries:
                 if entry["method"] in module.disabled_tools:
                     disabled.append(tool_name)
                     continue
@@ -664,6 +705,7 @@ class ToolLoader:
                         f"No enabled module named '{unknown[0]}'"
                         + (f" (also unknown: {', '.join(unknown[1:])})" if len(unknown) > 1 else "")
                         + f". Enabled modules: {', '.join(self._enabled_module_names())}."
+                        + self._groups_note(user)
                     ),
                 }
             return {
@@ -684,6 +726,12 @@ class ToolLoader:
         if disabled:
             result["disabled"] = disabled
         return result
+
+    @staticmethod
+    def _groups_note(user_entries):
+        """' Your own tool groups: ...' for an unknown-name error, or ''"""
+        groups = sorted({e["group"] for e in user_entries.values() if e.get("group")})
+        return f" Your own tool groups: {', '.join(groups)}." if groups else ""
 
     _NAME_TO_TYPE = {"str": str, "int": int, "bool": bool, "list": list, "dict": dict}
 
@@ -792,7 +840,7 @@ class ToolLoader:
     def call_rejection(self, name):
         """why the AI can't call this cataloged tool now, or None when it can.
         fork: a module blocked in this run (a scheduled run) says so"""
-        entry = self.catalog.get(name)
+        entry = self.entry(name)
         if entry is None:
             return (
                 f"No tool named '{name}'. Call tools_load with a module name to get its "
@@ -808,10 +856,7 @@ class ToolLoader:
         """the method a tools_call call runs, or None (fork: toolcalls reads its timeout setting)"""
         name, _ = bridged_call(BRIDGE_TOOL, arguments)
         entry = self._loadable_entry(name) if name else None
-        if entry is None:
-            return None
-        module = self.channel.manager.modules.get(entry["module"])
-        return getattr(module, entry["method"], None) if module is not None else None
+        return self.entry_callable(entry) if entry is not None else None
 
     async def tools_call(self, name: str, params=None, arguments=None):
         """Calls a cataloged tool directly by name without loading it into your toolset.
@@ -845,12 +890,11 @@ class ToolLoader:
         if rejection:
             return {"status": "error", "content": rejection}
 
-        entry = self.catalog[name]
-        module = self.channel.manager.modules.get(entry["module"])
-        if module is None:
-            return {"status": "error", "content": f"Module '{entry['module']}' is not enabled."}
+        entry = self.entry(name)
+        func = self.entry_callable(entry) if entry is not None else None
+        if func is None:
+            return {"status": "error", "content": f"Module '{entry['module'] if entry else name}' is not enabled."}
 
-        func = getattr(module, entry["method"])
         params, preflight_error = self._preflight_args(func, name, params)
         if preflight_error:
             self.channel.log("toolcall", f"bridge rejected '{name}': {preflight_error}")

@@ -168,8 +168,10 @@ class ToolcallManager:
                 module_instance = None
                 method_name = None
 
-                if tool_name in self.channel.tool_loader.catalog:
-                    entry = self.channel.tool_loader.catalog[tool_name]
+                # fork: tool_loader.entry() also finds the current user's own tools
+                # (Module.user_tools(): their MCP servers)
+                entry = tool_loader.entry(tool_name)
+                if entry is not None:
                     module_instance = self.channel.manager.modules.get(entry["module"])
                     if module_instance is not None:
                         method_name = entry["method"]
@@ -221,7 +223,7 @@ class ToolcallManager:
                     yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": rejected_msg}
                     continue
 
-                func_callable = getattr(module_instance, method_name)
+                func_callable = tool_loader.entry_callable(entry)
                 bypass_timeout = getattr(func_callable, "_bypass_timeout", False)
 
             # execute the tool function/method

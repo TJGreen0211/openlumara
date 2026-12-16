@@ -163,6 +163,11 @@ class ExtTestModule:
     async def _route_danger(self, body=None, query=None):
         return "done"
 
+    @webui.route("page")
+    async def _route_page(self, body=None, query=None):
+        import fastapi.responses
+        return fastapi.responses.HTMLResponse(f"<p>{_core_mod.current_user.get()}</p>")
+
 
 class _SidebarFixtureModule:
     settings = {}
@@ -482,6 +487,14 @@ class RouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.get("/api/ext/ext_test/fails").json(), {"success": False, "data": "nope"})
         self.assertEqual(PROMPT_REFRESHES, ["bob"])  # reads don't
         self.assertEqual(self.client.get("/api/ext/ext_test/raises").json(), {"success": False, "data": "boom"})
+
+    def test_a_route_can_answer_with_a_page(self):
+        # fork: a ready-made response goes out as it is (the mcp module's sign-in return page)
+        self._login("bob")
+        resp = self.client.get("/api/ext/ext_test/page")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.headers["content-type"].startswith("text/html"))
+        self.assertEqual(resp.text, "<p>bob</p>")
 
     def test_writes_need_the_csrf_token(self):
         self._login("bob")

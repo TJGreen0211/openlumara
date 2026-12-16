@@ -22,6 +22,11 @@ SPECIAL_FIELD_TYPES = {
 }
 
 MODULE_CATEGORY_KEYS = ("modules", "user_modules", "channels", "user_channels")
+# the kind core.config.get_module_structure() gives each category's items
+MODULE_CATEGORY_KINDS = {
+    "modules": "module", "user_modules": "user_module",
+    "channels": "channel", "user_channels": "user_channel",
+}
 
 
 # fork: words a key spells in lower case that read as acronyms or brand casing
@@ -76,17 +81,39 @@ def detect_field_type(value, key=""):
     return "text"
 
 
+_SCHEMA_METADATA_KEYS = ("type", "default", "description", "options", "min", "max", "step", "depends", "unsafe")
+
+
+def _schema_default(schema):
+    """A placeholder value for a schema field that isn't in config.yml yet."""
+    if not isinstance(schema, dict):
+        return schema
+    if "default" in schema:
+        return schema["default"]
+    if "type" in schema:
+        return None
+    return {
+        key: _schema_default(value) for key, value in schema.items()
+        if key not in _SCHEMA_METADATA_KEYS
+    }
+
+
 def build_field_settings(obj, schema, prefix=""):
-    if not obj or not isinstance(obj, dict):
+    obj = obj if isinstance(obj, dict) else {}
+    schema = schema if isinstance(schema, dict) else {}
+    if not obj and not schema:
         return {}
 
     settings = {}
 
-    for key, value in obj.items():
+    # config.yml holds values, not the full set of fields: after an update a new
+    # schema key may not be there yet. render schema-only fields with their default.
+    for key in dict.fromkeys((*obj, *schema)):
         full_key = f"{prefix}.{key}" if prefix else key
         field_schema = schema.get(key) or {}
         if not isinstance(field_schema, dict):
             field_schema = {}
+        value = obj[key] if key in obj else _schema_default(field_schema)
 
         has_schema_definition = any(
             k in field_schema for k in ("type", "default", "description")
@@ -267,11 +294,20 @@ def build_settings_structure(original_data, module_info, core_sections, skills_e
             category["settings"] = {}
             top_settings = (top_value or {}).get("settings")
             if isinstance(top_settings, dict):
-                for item_name, item_settings in top_settings.items():
-                    if not item_settings:
-                        continue
+                # only this category's kind: module_info also holds the other kinds and the
+                # core sections, and a schema-only name isn't in this category's values
+                kind = MODULE_CATEGORY_KINDS[top_key]
+                schema_names = {
+                    name for name, info in module_info.items()
+                    if info.get("type") == kind
+                    and isinstance(info.get("settings_schema"), dict) and info["settings_schema"]
+                }
+                for item_name in dict.fromkeys((*top_settings, *sorted(schema_names))):
+                    item_settings = top_settings.get(item_name)
                     item_info = module_info.get(item_name) or {}
                     item_schema = item_info.get("settings_schema") or {}
+                    if not item_settings and not item_schema:
+                        continue
                     category["settings"][item_name] = {
                         "title": format_label(item_name),
                         "description": item_info.get("description") or "",
@@ -281,10 +317,7 @@ def build_settings_structure(original_data, module_info, core_sections, skills_e
         else:
             # core config sections (api, model, core, etc.), schema from core_sections
             section_schema = (core_sections.get(top_key) or {}).get("settings_schema") or {}
-            if isinstance(top_value, dict) and top_value:
-                category["settings"] = build_field_settings(top_value, section_schema, top_key)
-            else:
-                category["settings"] = {}
+            category["settings"] = build_field_settings(top_value, section_schema, top_key)
 
         categories[top_key] = category
 
@@ -348,6 +381,9 @@ def get_module_info():
             "unsafe": metadata.get("unsafe", False),
             "category": metadata.get("category", ""),
             "settings_schema": module_data.get("settings", {}),
+            # "module", "channel", "user_module" or "user_channel": the settings page lists a
+            # schema-only item only under its own kind's category
+            "type": metadata.get("type", ""),
         }
 
     core_sections = {}

@@ -440,6 +440,15 @@ def _insert_setting(target_class, setting_name, setting_value, position="append"
     return True
 
 
+WEBUI_EXTENSION_SETTING = {
+    "default": True,
+    "description": (
+        "Whether to load this module's WebUI Extensions, which extend the WebUI with "
+        "module-specific features, sidebars, panels, etc"
+    ),
+}
+
+
 def _ensure_webui_extension_setting(package, module_name, target_class):
     """auto-adds the enable_webui_extension setting if a module ships webui assets"""
     if package.__name__.split(".")[-1] not in ("modules", "user_modules"):
@@ -447,15 +456,92 @@ def _ensure_webui_extension_setting(package, module_name, target_class):
     if not _module_has_folder(package, module_name, "webui"):
         return
 
-    _insert_setting(
-        target_class,
-        "enable_webui_extension",
-        {
-            "default": True,
-            "description": "Whether to load this module's WebUI Extensions, which extend the WebUI with module-specific features, sidebars, panels, etc"
-        },
-        position="top"
-    )
+    _insert_setting(target_class, "enable_webui_extension", dict(WEBUI_EXTENSION_SETTING), position="top")
+
+
+def _base_name(base):
+    """the last part of a class's base: core.module.Module -> Module"""
+    if isinstance(base, ast.Attribute):
+        return base.attr
+    return base.id if isinstance(base, ast.Name) else ""
+
+
+def _class_assigns(node, name):
+    return any(isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in item.targets)
+               for item in node.body)
+
+
+def _literal_settings(value):
+    """the settings that are written out as literals. one with a computed part (a default from
+    a constant, options built in code, `**Other.settings`) is left out, rather than all of them"""
+    if not isinstance(value, ast.Dict):
+        return {}
+    settings = {}
+    for key, item in zip(value.keys, value.values):
+        if key is None:
+            continue
+        try:
+            settings[ast.literal_eval(key)] = ast.literal_eval(item)
+        except Exception:
+            continue
+    return settings
+
+
+def _static_schema_from_file(file_path, package, module_name):
+    """Literal schema/metadata for a module whose dependencies aren't installed.
+
+    The loader cannot import such a module, but Settings still needs its
+    description and settings so an admin can find it and enable it (which
+    installs the dependency). Only literal class attributes can be read this
+    way; a module that builds settings at import time gets its schema once its
+    dependencies are installed and it can be imported normally."""
+    try:
+        with open(file_path, "r", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+    except Exception as e:
+        log("core", f"could not parse settings from {file_path}: {e}")
+        return None
+
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    # the module's own class, not the helpers and errors defined before it: one based on
+    # Module or Channel, else one that sets `settings` (a module based on another, such as
+    # web_search on http), else the last class
+    node = (next((c for c in classes if any(_base_name(b) in ("Module", "Channel") for b in c.bases)), None)
+            or next((c for c in classes if _class_assigns(c, "settings")), None)
+            or (classes[-1] if classes else None))
+
+    settings = {}
+    docstring = ""
+    unsafe = False
+    category = ""
+    if node is not None:
+        docstring = ast.get_docstring(node) or ""
+        for item in node.body:
+            if not isinstance(item, ast.Assign):
+                continue
+            for target in item.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if target.id == "settings":
+                    settings = _literal_settings(item.value)
+                    continue
+                try:
+                    value = ast.literal_eval(item.value)
+                except Exception:
+                    continue
+                if target.id == "unsafe":
+                    unsafe = bool(value)
+                elif target.id == "category":
+                    category = value or ""
+
+    if package.__name__.split(".")[-1] in ("modules", "user_modules") \
+            and _module_has_folder(package, module_name, "webui"):
+        settings = {"enable_webui_extension": dict(WEBUI_EXTENSION_SETTING), **settings}
+
+    return {
+        "schema": settings,
+        "metadata": {"docstring": docstring, "unsafe": unsafe, "category": category},
+    }
 
 
 def load(package, base_class = None, filter: list = None, reload: bool = False, loading_config=False):

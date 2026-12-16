@@ -179,6 +179,16 @@ class Module:
             result["_images"] = list(images)
         return result
 
+    def user_tools(self):
+        """Tools that belong to the current user (core.current_user), next to the @tool
+        methods every user shares (fork). Return {tool_name: entry}, entry being
+        {"tool": an API tool dict, "call": an async callable taking the tool's arguments,
+        "description": str, and optionally "group": a name tools_load also answers to}.
+        Names must start with the module's name. It runs on every tool lookup, so keep it
+        cheap and never do I/O on the network here (eg. the MCP module's connected servers,
+        each user's own)."""
+        return None
+
     async def on_system_prompt(self):
         """This method will insert its return value into the system prompt if something is returned (defaults to None)"""
         return None

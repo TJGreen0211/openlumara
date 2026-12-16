@@ -123,6 +123,11 @@ def register(app, channel):
                 # event): the user's chats build their system prompts again at their next turn
                 core.chat.refresh_user_system_prompts(core.current_user.get())
 
+        # fork: a handler can answer with a ready-made response, such as a page the browser loads
+        # (the mcp module's sign-in return page), which goes out as it is
+        if isinstance(outcome, fastapi.Response):
+            return outcome
+
         # unwrap the module-side self.result() convention into the api envelope
         if isinstance(outcome, dict) and "status" in outcome and "content" in outcome:
             return api_result(outcome["content"], outcome["status"] == "success")

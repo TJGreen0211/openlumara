@@ -1,0 +1,10 @@
+{# fork: the settings nav entry for Settings > Connections (templates/modals/settings/index.html) #}
+{% from 'mcp/modals/settings/index.html' import connections_icon %}
+
+{% macro buttons() %}
+<button type="button" class="item" :class="{ active: activeNavCategory === 'mcp_connections' }"
+        @click="await switchCategory('mcp_connections')">
+    {{ connections_icon() }}
+    <span>Connections</span>
+</button>
+{% endmacro %}

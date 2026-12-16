@@ -536,7 +536,9 @@ class Commands:
         # Show catalog only if dynamic loading is enabled
         if dynamic_loading:
             catalog_by_module = {}
-            for name, entry in self.channel.tool_loader.catalog.items():
+            loader = self.channel.tool_loader
+            # fork: and the user's own tools (their MCP servers)
+            for name, entry in {**loader.user_entries(), **loader.catalog}.items():
                 if name in self.channel.tool_loader.active_names:
                     # already loaded (including preloaded default tools)
                     continue

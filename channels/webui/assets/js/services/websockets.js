@@ -66,6 +66,16 @@ async function connectWebSocket() {
     wsSocket.onopen = async () => {
         clearTimeout(connectTimer);
         console.log('WebSocket connected');
+
+        // the server is back from a restart this page asked for (Settings, after
+        // switching a module or channel): reload, so the switched modules' pages
+        // and assets load (upstream fe12bcfa). fork: only then, not after any
+        // outage, which the stale-tab refresh toast handles without losing a draft
+        if (wsHasOpened && Alpine.store('system').restarting) {
+            window.location.reload();
+            return;
+        }
+
         Alpine.store('ui').connectionState = 'connected';
         isWsConnected = true;
         wsReconnecting = false;
@@ -546,6 +556,16 @@ async function handleWebSocketMessage(data) {
                 await sys.loadData();
                 Alpine.store('update').check();
             }
+            break;
+        }
+
+        // the restart this page asked for failed: the server never went down, so no
+        // reconnect will clear the overlay
+        case "restart_failed": {
+            const sys = Alpine.store("system");
+            sys.restarting = false;
+            sys.message = data.message || "The server couldn't restart.";
+            Alpine.store('ui').notify(sys.message, 12000);
             break;
         }
 

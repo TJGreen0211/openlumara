@@ -389,6 +389,132 @@ class AgenticLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("isn't available in scheduled runs", results[0]["content"])
 
 
+CURRENT_USER = {"name": None}
+
+
+class Connected(FakeModule):
+    """a module with tools of each user's own (Module.user_tools(), as the MCP module's
+    servers): alice has a github server, bob has none"""
+
+    @_tool()
+    async def servers(self):
+        """lists the user's servers"""
+        return self.result(CURRENT_USER["name"])
+
+    def user_tools(self):
+        if CURRENT_USER["name"] != "alice":
+            return {}
+
+        async def read_pr(**arguments):
+            self.calls.append(("alice", arguments))
+            return self.result(f"pr {arguments.get('number')}")
+        read_pr._bypass_timeout = True
+        schema = {"type": "object", "properties": {"number": {"type": "integer"}}}
+        return {
+            "connected_github_read_pr": {
+                "tool": {"type": "function", "function": {"name": "connected_github_read_pr",
+                                                          "description": "reads a PR", "parameters": schema}},
+                "description": "reads a PR", "group": "connected_github", "call": read_pr},
+            # never shadows a shared tool, and must carry the module's prefix
+            "connected_servers": {"tool": {}, "description": "", "call": read_pr},
+            "github_read_pr": {"tool": {}, "description": "", "call": read_pr},
+        }
+
+
+class UserToolsTest(unittest.IsolatedAsyncioTestCase):
+    """fork: Module.user_tools(), tools that belong to the current user: found by
+    tools_load (by module or group), tools_call and a direct call, never another user's"""
+
+    def setUp(self):
+        EXECUTION["current"] = None
+        CURRENT_USER["name"] = "alice"
+        self.channel = FakeChannel()
+        self.module = Connected("connected")
+        self.channel.modules["connected"] = self.module
+        self.channel.tool_loader.register_module(self.module)
+        self.loader = self.channel.tool_loader
+
+    def tearDown(self):
+        CURRENT_USER["name"] = None
+
+    async def test_tools_load_finds_them_by_module_and_by_group(self):
+        by_module = await self.loader.tools_load(["connected"])
+        self.assertEqual([t["name"] for t in by_module["tools"]], ["connected_servers", "connected_github_read_pr"])
+        by_group = await self.loader.tools_load(["connected_github"])
+        self.assertEqual([t["name"] for t in by_group["tools"]], ["connected_github_read_pr"])
+        self.assertIn("number", by_group["tools"][0]["parameters"]["properties"])
+
+    async def test_tools_call_runs_the_users_own_tool(self):
+        result = await self.loader.tools_call("connected_github_read_pr", '{"number": 7}')
+        self.assertEqual(result, {"status": "success", "content": "pr 7"})
+        self.assertEqual(self.module.calls, [("alice", {"number": 7})])
+        # the shared tool of the same name wins, and a name without the prefix isn't taken
+        self.assertEqual((await self.loader.tools_call("connected_servers", "{}"))["content"], "alice")
+        self.assertIn("No tool named", (await self.loader.tools_call("github_read_pr", "{}"))["content"])
+
+    async def test_another_user_never_reaches_them(self):
+        CURRENT_USER["name"] = "bob"
+        loaded = await self.loader.tools_load(["connected_github"])
+        called = await self.loader.tools_call("connected_github_read_pr", '{"number": 7}')
+        self.assertEqual(loaded["status"], "error")
+        self.assertIn("No tool named", called["content"])
+        self.assertEqual(self.module.calls, [])
+        # alice's group is named only in alice's errors
+        CURRENT_USER["name"] = "alice"
+        self.assertIn("Your own tool groups: connected_github", (await self.loader.tools_load(["nope"]))["content"])
+
+    async def test_a_direct_call_and_a_bridged_call_run_through_the_agentic_loop(self):
+        api = FakeAPI([{"content": "done"}])
+        channel = FakeChannel([{"role": "user", "content": "go"}], api=api)
+        channel.modules["connected"] = self.module
+        channel.tool_loader.register_module(self.module)
+        manager = toolcalls_mod.ToolcallManager(channel)
+        calls = [_call("d1", "connected_github_read_pr", {"number": 1}),
+                 _bridge("b1", "connected_github_read_pr", {"number": 2})]
+        tokens = [t async for t in manager.process({"role": "assistant", "content": "", "tool_calls": calls})]
+        results = [json.loads(t["content"]) for t in tokens if t.get("type") == "tool"]
+        self.assertEqual(results, [{"status": "success", "content": "pr 1"}, {"status": "success", "content": "pr 2"}])
+        # the tools list sent to the API is unchanged
+        self.assertEqual(api.tools_sent, [["tools_load", "tools_call", "memory_search"]])
+
+    async def test_a_disabled_tool_and_a_blocked_module_are_refused(self):
+        self.module.disabled_tools = ["github_read_pr"]
+        try:
+            result = await self.loader.tools_call("connected_github_read_pr", "{}")
+            self.assertIn("disabled", result["content"])
+        finally:
+            self.module.disabled_tools = []
+        EXECUTION["current"] = types.SimpleNamespace(blocked_modules={"connected"}, active_tools=[], active_names=[])
+        try:
+            loaded = await self.loader.tools_load(["connected_github"])
+            called = await self.loader.tools_call("connected_github_read_pr", "{}")
+        finally:
+            EXECUTION["current"] = None
+        for result in (loaded, called):
+            self.assertIn("isn't available in scheduled runs", result["content"])
+        self.assertEqual(self.module.calls, [])
+
+    async def test_without_dynamic_loading_the_users_tools_are_listed(self):
+        CONFIG["model"]["dynamic_tool_loading"] = False
+        try:
+            self.loader.reset_for_new_chat()
+            self.assertIn("connected_github_read_pr", self.loader.active_names)
+            CURRENT_USER["name"] = "bob"
+            self.loader.reset_for_new_chat()
+            self.assertNotIn("connected_github_read_pr", self.loader.active_names)
+        finally:
+            CONFIG["model"]["dynamic_tool_loading"] = True
+
+    async def test_a_failing_hook_is_logged_and_the_rest_still_works(self):
+        def broken():
+            raise RuntimeError("boom")
+        self.module.user_tools = broken
+        self.assertEqual(self.loader.user_entries(), {})
+        self.assertTrue(any("boom" in message for _, message in self.channel.logs))
+        self.assertEqual((await self.loader.tools_call("docs_save", '{"name": "a", "content": "b"}'))["status"],
+                         "success")
+
+
 class LoopReasoningTest(unittest.IsolatedAsyncioTestCase):
     """only_preserve_reasoning_for_current_agentic_loop: finished loops lose their
     tool-call reasoning, the loop in progress keeps it"""

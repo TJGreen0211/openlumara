@@ -1,0 +1,268 @@
+{# fork: Settings > Connections, the one page for MCP servers. Everyone connects their own
+   account here (a browser sign-in or a key); admins also add servers, change or remove
+   them, and hide built-in ones, on the same rows. GitHub, Linear and monday.com are listed
+   from the start. Styles: the email page's (css/modals/settings/mail.css) plus
+   assets/css/mcp.css. Logic: assets/js/mcp.js ($store.mcpConnections). A key goes in and
+   never comes back out. #}
+
+{% macro connections_icon() %}
+<span class="item-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+    </svg>
+</span>
+{% endmacro %}
+
+{% macro mobile_buttons() %}
+<button type="button" @click="await switchCategory('mcp_connections')" class="mobile-category-btn">
+    {{ connections_icon() }}
+    <span>Connections</span>
+</button>
+{% endmacro %}
+
+{# admins: add or change a server. paste the address, Check works out how people connect,
+   then name it and add it. adding one that needs a sign-in signs the admin in straight away #}
+{% macro server_form() %}
+<form class="mcp-server-form" @submit.prevent="mc.submitForm()">
+    <h4 x-text="mc.form.mode === 'edit' ? 'Change ' + mc.form.original.label : 'Add a server'"></h4>
+    <label for="mcp-form-url">The server's address</label>
+    <div class="mcp-key-row">
+        <input id="mcp-form-url" type="url" placeholder="https://mcp.example.com/mcp" spellcheck="false"
+               autocomplete="off" x-model="mc.form.url" @input="mc.urlChanged()"
+               @keydown.enter.prevent="mc.form.checked ? mc.submitForm() : mc.probe()"
+               x-init="$nextTick(() => $el.focus())">
+        <button type="button" class="btn-small" x-show="!mc.form.checked"
+                :disabled="!!mc.form.busy || !(mc.form.url || '').trim()" @click="mc.probe()"
+                x-text="mc.form.busy === 'checking' ? 'Checking…' : 'Check'"></button>
+    </div>
+    <p class="mail-help" x-show="!mc.form.checked">
+        Paste the address of the service's MCP server. OpenLumara works out how people connect to it.
+    </p>
+    <p class="mail-test-result" x-show="mc.form.found" x-text="mc.form.found"></p>
+    <p class="mail-test-result failed" x-show="mc.form.error" x-text="mc.form.error"></p>
+
+    <template x-if="mc.form.checked">
+        <div class="mcp-form-fields">
+            <label for="mcp-form-label">Name</label>
+            <input id="mcp-form-label" type="text" maxlength="40" x-model="mc.form.label">
+
+            <label for="mcp-form-description">What the assistant can read there
+                <span class="mcp-optional">(optional)</span></label>
+            <input id="mcp-form-description" type="text" maxlength="120" placeholder="Docs and guides"
+                   x-model="mc.form.description">
+
+            <label for="mcp-form-auth">How people connect</label>
+            <select id="mcp-form-auth" x-model="mc.form.auth">
+                <option value="signin" :disabled="mc.form.transport === 'sse'">They sign in with their account</option>
+                <option value="key">They add their own key</option>
+                <option value="none">Nothing: anyone can use it</option>
+            </select>
+
+            <template x-if="mc.form.auth === 'key'">
+                <div class="mcp-form-fields">
+                    <label for="mcp-form-key-help">Which key they need <span class="mcp-optional">(optional)</span></label>
+                    <input id="mcp-form-key-help" type="text" maxlength="200"
+                           placeholder="an API token (Settings > API tokens)" x-model="mc.form.key_help">
+                    <label for="mcp-form-key-url">The page where they make one
+                        <span class="mcp-optional">(optional)</span></label>
+                    <input id="mcp-form-key-url" type="url" placeholder="https://" x-model="mc.form.key_url">
+                    <label for="mcp-form-key-header">Key header</label>
+                    <input id="mcp-form-key-header" type="text" spellcheck="false" x-model="mc.form.key_header">
+                    <p class="mail-help">Where each person's key goes in the requests. Most servers take
+                        <code>Authorization: Bearer {key}</code>.</p>
+                </div>
+            </template>
+            <p class="mail-help" x-show="mc.form.auth === 'none'">
+                Everyone uses it as it is, with nothing of their own: only pick this for a public service.
+            </p>
+            <p class="mail-help" x-show="mc.form.mode === 'edit' && mc.moved()">
+                A new address disconnects everyone from it: they connect again on this page.
+            </p>
+        </div>
+    </template>
+
+    <div class="mcp-form-buttons">
+        <button type="submit" class="btn-small" x-show="mc.form.checked" :disabled="!!mc.form.busy"
+                x-text="mc.form.busy === 'saving' ? 'Saving…' : mc.submitLabel()"></button>
+        <button type="button" class="btn-small btn-secondary" @click="mc.cancelForm()">Cancel</button>
+    </div>
+</form>
+{% endmacro %}
+
+{% macro settings_page() %}
+<template x-if="activeCategory === 'mcp_connections' && !activeModule && !activeChannel">
+    <div class="fullwidth mail-panel mcp-panel" x-data="{ get mc() { return $store.mcpConnections } }"
+         x-init="$store.mcpConnections.load()">
+        <h3 class="section-title">Connections</h3>
+        <p class="section-desc">
+            Connect your own accounts on outside services, so the assistant can look things up there for you.
+            Each account you connect is yours: only you can use it, and the assistant reaches the service as you,
+            with what you allowed when you signed in or made the key.
+        </p>
+
+        <div x-show="mc.loading" class="mail-empty">Loading…</div>
+        <p class="mail-test-result failed" x-show="mc.error" x-text="mc.error"></p>
+        <p class="mail-test-result" x-show="mc.notice" x-text="mc.notice"></p>
+        <div class="mail-test-result failed mcp-problems" x-show="mc.problems.length">
+            Some servers couldn't be set up (only admins see this):
+            <ul><template x-for="problem in mc.problems" :key="problem">
+                <li x-text="problem"></li>
+            </template></ul>
+        </div>
+
+        <template x-if="!mc.loading && mc.loaded">
+            <div>
+                <div x-show="!mc.servers.length" class="mail-empty"
+                     x-text="mc.admin ? 'Nothing is listed. Add a server below.'
+                                      : 'Nothing is listed yet. An admin can add services here.'"></div>
+
+                <template x-for="group in mc.groups()" :key="group.id">
+                    <section class="mcp-group">
+                        <h4 class="mcp-group-title" x-text="group.title"></h4>
+                        <ul class="mcp-list">
+                            <template x-for="server in group.servers" :key="server.name">
+                                <li class="mcp-row" :class="{ 'mcp-attention': group.id === 'attention' }"
+                                    x-data="{ menu: false }">
+                                    <div class="mcp-row-head">
+                                        <span class="mcp-tile" aria-hidden="true" x-text="mc.initial(server)"></span>
+                                        <div class="mcp-row-info">
+                                            <span class="mcp-row-name" x-text="mc.label(server)"></span>
+                                            <span class="mcp-row-desc" x-show="mc.description(server)"
+                                                  x-text="mc.description(server)"></span>
+                                            <span class="mcp-row-status" :class="{ connected: group.id === 'connected' }"
+                                                  x-show="mc.status(server)" x-text="mc.status(server)"></span>
+                                            <span class="mail-test-result failed" x-show="server.error"
+                                                  x-text="server.error"></span>
+                                        </div>
+                                        <div class="mcp-row-actions">
+                                            <template x-if="mc.primary(server)">
+                                                <button type="button" class="btn-small"
+                                                        :disabled="!!mc.busy[server.name]"
+                                                        @click="mc.primary(server).run()"
+                                                        x-text="mc.primary(server).label"></button>
+                                            </template>
+                                            <div class="mcp-menu" x-show="mc.menuItems(server).length"
+                                                 @click.outside="menu = false" @keydown.escape="menu = false">
+                                                <button type="button" class="mcp-menu-button" @click="menu = !menu"
+                                                        :aria-expanded="menu" :aria-label="'More for ' + mc.label(server)"
+                                                        :disabled="!!mc.busy[server.name]">⋯</button>
+                                                <div class="mcp-menu-list" x-show="menu" x-transition.opacity role="menu">
+                                                    <template x-for="item in mc.menuItems(server)" :key="item.label">
+                                                        <button type="button" role="menuitem" class="mcp-menu-item"
+                                                                :class="{ danger: item.danger, divided: item.divider }"
+                                                                :disabled="!!item.disabled"
+                                                                @click="menu = false; item.run && item.run()"
+                                                                x-text="item.label"></button>
+                                                    </template>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <button type="button" class="mcp-use-key" x-show="mc.offersKeyInstead(server)"
+                                            @click="mc.openKey(server)">Use a key instead</button>
+
+                                    {# the key, in place on the row: where to make it, then paste it #}
+                                    <template x-if="mc.open[server.name] === 'key'">
+                                        <form class="mcp-key-form" x-data="{ revealed: false }"
+                                              @submit.prevent="mc.saveKey(server.name)">
+                                            <ol class="mcp-steps">
+                                                <li x-show="server.key_url || server.key_help">
+                                                    <a x-show="server.key_url" :href="server.key_url" target="_blank"
+                                                       rel="noopener noreferrer"
+                                                       x-text="'Create a key on ' + mc.label(server) + ' ↗'"></a>
+                                                    <span x-show="!server.key_url">Create a key.</span>
+                                                    <span class="mail-help" x-show="server.key_help"
+                                                          x-text="'You need ' + server.key_help + '.'"></span>
+                                                </li>
+                                                <li>
+                                                    <label :for="'mcp-key-' + server.name"
+                                                           x-text="server.has_key ? 'Paste your new key' : 'Paste it here'"></label>
+                                                    <div class="mcp-key-row">
+                                                        <div class="secret-input-wrap has-toggle">
+                                                            <input :id="'mcp-key-' + server.name"
+                                                                   :type="revealed ? 'text' : 'password'"
+                                                                   autocomplete="off" spellcheck="false"
+                                                                   x-init="$nextTick(() => $el.focus())"
+                                                                   x-model="mc.keys[server.name]">
+                                                            {% include 'modals/settings/reveal_toggle.html' %}
+                                                        </div>
+                                                        <button type="submit" class="btn-small"
+                                                                :disabled="!!mc.busy[server.name] || !(mc.keys[server.name] || '').trim()"
+                                                                x-text="mc.busy[server.name] === 'saving' ? 'Checking…' : 'Connect'"></button>
+                                                        <button type="button" class="btn-small btn-secondary"
+                                                                @click="mc.close(server.name)">Cancel</button>
+                                                    </div>
+                                                </li>
+                                            </ol>
+                                        </form>
+                                    </template>
+
+                                    <template x-if="mc.open[server.name] === 'tools'">
+                                        <div class="mcp-tools">
+                                            <span class="mail-help">The assistant can use:</span>
+                                            <ul><template x-for="tool in server.tool_names" :key="tool">
+                                                <li x-text="tool"></li>
+                                            </template></ul>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mc.form && mc.form.mode === 'edit' && mc.form.name === server.name">
+                                        <div class="mcp-row-form">{{ server_form() }}</div>
+                                    </template>
+                                </li>
+                            </template>
+                        </ul>
+                    </section>
+                </template>
+
+                {# admins: add a server, in place at the bottom of the list #}
+                <template x-if="mc.admin">
+                    <div class="mcp-add">
+                        <button type="button" class="btn-small btn-secondary" x-show="!mc.form || mc.form.mode !== 'add'"
+                                @click="mc.openAdd()">+ Add a server</button>
+                        <template x-if="mc.form && mc.form.mode === 'add'">
+                            <div class="mcp-row-form">{{ server_form() }}</div>
+                        </template>
+                    </div>
+                </template>
+
+                <template x-if="mc.admin && mc.hidden.length">
+                    <section class="mcp-group mcp-hidden">
+                        <h4 class="mcp-group-title">Hidden from everyone</h4>
+                        <ul class="mcp-list">
+                            <template x-for="service in mc.hidden" :key="service.name">
+                                <li class="mcp-row">
+                                    <div class="mcp-row-head">
+                                        <span class="mcp-tile" aria-hidden="true" x-text="mc.initial(service)"></span>
+                                        <div class="mcp-row-info">
+                                            <span class="mcp-row-name" x-text="service.label"></span>
+                                            <span class="mcp-row-desc" x-text="service.description"></span>
+                                        </div>
+                                        <div class="mcp-row-actions">
+                                            <button type="button" class="btn-small btn-secondary"
+                                                    :disabled="!!mc.busy[service.name]"
+                                                    @click="mc.setHidden(service, false)">Show to everyone</button>
+                                        </div>
+                                    </div>
+                                </li>
+                            </template>
+                        </ul>
+                    </section>
+                </template>
+
+                <p class="mail-help" x-show="mc.servers.some(s => s.needs_account)">
+                    A sign-in or key is checked with the service before it's saved. Once you're connected, just ask
+                    the assistant, for example "what's open in my pull requests?" or "summarise issue ENG-123".
+                </p>
+                <p class="mail-help" x-show="mc.readOnly">
+                    The assistant only gets tools that read. Tools that change things (merging a pull request,
+                    editing a ticket) are turned off by the admin.
+                </p>
+            </div>
+        </template>
+    </div>
+</template>
+{% endmacro %}

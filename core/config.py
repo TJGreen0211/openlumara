@@ -663,6 +663,7 @@ def _get_module_schema_cache():
     }
 
     sections_to_refresh = set()
+    static_changes = False
 
     # 1. Check for deletions or changes in existing cache
     for section_key, (package, _) in package_map.items():
@@ -684,14 +685,31 @@ def _get_module_schema_cache():
                 sections_to_refresh.add(section_key)
                 continue
 
-            if cache[section_key][name].get("checksum") == _get_file_checksum(found_file):
+            entry = cache[section_key][name]
+            deps = core.modules._extract_deps_from_file(found_file)
+            missing = bool(deps and core.modules._check_missing_deps(deps))
+            # fork: a schema read from the file (`static`) stands in only while the
+            # dependencies are missing: once they're installed, load the real one. Tried
+            # once per run: a module that still fails to import keeps its static entry,
+            # and every read would otherwise reload the whole section.
+            if entry.get("static") and not missing:
+                tried = (section_key, name, entry.get("checksum"))
+                if tried not in _STATIC_REFRESH_TRIED:
+                    _STATIC_REFRESH_TRIED.add(tried)
+                    sections_to_refresh.add(section_key)
+                    continue
+
+            if entry.get("checksum") == _get_file_checksum(found_file):
                 continue
 
-            # The loader skips entries with missing dependencies, so it cannot
-            # refresh their schema or checksum. Leave the cached copy alone until
-            # the dependencies are installed; the checksum check then applies.
-            deps = core.modules._extract_deps_from_file(found_file)
-            if deps and core.modules._check_missing_deps(deps):
+            # The loader skips entries with missing dependencies. Read literal
+            # metadata from the changed file so Settings still knows the module;
+            # it's marked static, so the real one replaces it once they're installed.
+            if missing:
+                static = core.modules._static_schema_from_file(found_file, package, name)
+                if static:
+                    cache[section_key][name] = _static_entry(static, found_file)
+                    static_changes = True
                 continue
 
             sections_to_refresh.add(section_key)
@@ -700,12 +718,20 @@ def _get_module_schema_cache():
         if section_key not in sections_to_refresh:
             for name in available_names:
                 if name not in cache[section_key]:
-                    # A module whose dependencies are missing is deliberately skipped
-                    # by loader.load(), so it cannot get a schema entry. Don't treat it
-                    # as new on every read; once its deps are installed it becomes new.
+                    # A module whose dependencies are missing is skipped by
+                    # loader.load(), but its literal settings can still be cached
+                    # and synced into config.yml. Don't treat it as new on every
+                    # read; once its deps are installed the normal reload applies.
                     entry_file = core.modules._get_module_file_path(package, name)
                     deps = core.modules._extract_deps_from_file(entry_file) if entry_file else []
                     if deps and core.modules._check_missing_deps(deps):
+                        static = (
+                            core.modules._static_schema_from_file(entry_file, package, name)
+                            if entry_file else None
+                        )
+                        if static:
+                            cache[section_key][name] = _static_entry(static, entry_file)
+                            static_changes = True
                         continue
                     sections_to_refresh.add(section_key)
                     break
@@ -747,6 +773,7 @@ def _get_module_schema_cache():
             except Exception as e:
                 print(f"[CORE] Failed to refresh cache for {section_key}: {core.detail_error(e)}")
 
+    if sections_to_refresh or static_changes:
         try:
             with open(cache_path, 'w') as f:
                 json.dump(cache, f, indent=2)
@@ -754,6 +781,16 @@ def _get_module_schema_cache():
             print(f"[CORE] failed to save module cache: {core.detail_error(e)}")
 
     return cache
+
+# (section, name, checksum) of static entries already reloaded once this run
+_STATIC_REFRESH_TRIED = set()
+
+
+def _static_entry(static, file_path):
+    """a cache entry read from a module's file (its dependencies are missing): marked, so the
+    real one replaces it once they're installed"""
+    return {**static, "checksum": _get_file_checksum(file_path), "static": True}
+
 
 def _get_file_checksum(filepath):
     """Calculate MD5 checksum of a file."""
