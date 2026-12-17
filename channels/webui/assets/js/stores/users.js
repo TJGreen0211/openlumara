@@ -77,6 +77,17 @@ const USERS_STORE = {
         }
     },
 
+    async changeOwnPassword(currentPassword, newPassword) {
+        await this._checkResponse(await fetch('/api/me/password', {
+            method: 'POST',
+            headers: this._csrfHeaders(),
+            body: JSON.stringify({
+                current_password: currentPassword,
+                new_password: newPassword
+            })
+        }));
+    },
+
     async deleteUser(username) {
         this.loading = true;
         this.error = null;

@@ -1,3 +1,4 @@
+import copy
 import os
 import re
 import json
@@ -12,6 +13,7 @@ except ImportError:
     _HAS_FCNTL = False
 
 _USERNAME_RE = re.compile(r'^[a-zA-Z0-9_-]{1,32}$')
+
 
 class UserManager:
     def __init__(self, data_folder):
@@ -77,11 +79,45 @@ class UserManager:
             return False
         return True
 
+    @staticmethod
+    def _as_epoch(value):
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _password_matches(user, password):
+        if not isinstance(user, dict):
+            return False
+        stored = user.get("password_hash")
+        if not stored:
+            return False
+        try:
+            return bcrypt.checkpw(
+                password.encode("utf-8"),
+                stored.encode("utf-8"),
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     def invalidate_session(self, session_id):
         self._revoked_sessions.add(session_id)
 
     def is_session_revoked(self, session_id):
         return session_id in self._revoked_sessions
+
+    def is_session_valid(self, username, epoch):
+        """Check the session epoch stored in a signed WebUI session."""
+        data = self._load()
+        user = data["users"].get(username)
+        if not user:
+            return False
+        try:
+            supplied = int(epoch or 0)
+        except (TypeError, ValueError):
+            return False
+        return self._as_epoch(user.get("session_epoch")) == supplied
 
     def create_user(self, username, password, role="user"):
         if not self._validate_username(username):
@@ -95,6 +131,7 @@ class UserManager:
 
         data["users"][username] = {
             "password_hash": password_hash,
+            "session_epoch": 0,
             "role": role,
             "created_at": now,
             "last_login": None
@@ -107,14 +144,7 @@ class UserManager:
     def authenticate(self, username, password):
         data = self._load()
         user = data["users"].get(username)
-        if not user:
-            return None
-
-        password_hash = user.get("password_hash")
-        if not password_hash:
-            return None
-
-        if not bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8")):
+        if not user or not self._password_matches(user, password):
             return None
 
         now = datetime.datetime.now().isoformat()
@@ -125,8 +155,15 @@ class UserManager:
             "username": username,
             "role": user.get("role"),
             "created_at": user.get("created_at"),
-            "last_login": now
+            "last_login": now,
+            "session_epoch": self._as_epoch(user.get("session_epoch")),
         }
+
+    def verify_password(self, username, password):
+        """Check a password without recording a login or changing user data."""
+        data = self._load()
+        user = data["users"].get(username)
+        return self._password_matches(user, password)
 
     def delete_user(self, username):
         data = self._load()
@@ -150,14 +187,16 @@ class UserManager:
         pass
 
     def change_password(self, username, new_password):
-        data = self._load()
+        # work on a copy so a failed write leaves the live cache on the old hash
+        data = copy.deepcopy(self._load())
         if username not in data["users"]:
             return False
 
         new_hash = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
-        data["users"][username]["password_hash"] = new_hash
-        self._save(data)
-        return True
+        user = data["users"][username]
+        user["password_hash"] = new_hash
+        user["session_epoch"] = self._as_epoch(user.get("session_epoch")) + 1
+        return self._save(data)
 
     def update_role(self, username, role):
         data = self._load()

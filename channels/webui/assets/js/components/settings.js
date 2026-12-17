@@ -40,6 +40,10 @@ function settingsModal() {
                    this.activeChannel ? 'channels' : this.activeCategory;
         },
 
+        get loginEnabled() {
+            return document.documentElement.getAttribute('data-login-enabled') === 'true';
+        },
+
         // --- Init & Load ---
         async init() {
             window.addEventListener('resize', () => {

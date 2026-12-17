@@ -116,6 +116,7 @@ class _FakeChannel:
         self.path = tmp_dir
         self.host = "127.0.0.1"
         self.websocket_manager = webui_mod.WebSocketManager(self)
+        self.user_manager = types.SimpleNamespace(is_session_valid=lambda username, epoch: True)
 
     def log(self, *args, **kwargs):
         pass

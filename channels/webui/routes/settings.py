@@ -6,6 +6,7 @@ the route bodies come from this fork's channels/webui/channel.py. Fork
 adaptations and the upstream-style aliases are marked "fork:".
 """
 
+import asyncio
 import os
 import zoneinfo
 
@@ -327,6 +328,37 @@ def register(app, channel):
         return utils.api_result({"timezone": tz})
 
     # --- fork: user management (admin only)
+    @app.post("/api/me/password")
+    async def api_change_own_password(request: fastapi.Request):
+        """Let a logged-in user change their own password (fork)."""
+        if not channel.config.get("require_login", False):
+            return utils.api_result("Login is not enabled", success=False)
+
+        username = request.session.get("username")
+        if not username:
+            return utils.api_result("Unauthorized", success=False)
+
+        if not security.verify_csrf(channel, request):
+            return utils.api_result("CSRF token missing or invalid", success=False)
+
+        data = await request.json()
+        current = str(data.get("current_password") or "")
+        new = str(data.get("new_password") or "")
+
+        if not current or not new:
+            return utils.api_result("Current and new passwords are required", success=False)
+
+        if not await asyncio.to_thread(channel.user_manager.verify_password, username, current):
+            return utils.api_result("Current password is incorrect", success=False)
+
+        if not await asyncio.to_thread(channel.user_manager.change_password, username, new):
+            return utils.api_result("Failed to change password", success=False)
+
+        # a changed password signs out every session and stops live sockets
+        await channel.websocket_manager.close_where(username=username, code=4001, reason="Password changed")
+        request.session.clear()
+        return utils.api_result(success=True)
+
     @app.get("/api/users")
     async def api_list_users(request: fastapi.Request):
         """List all users (admin only)."""
@@ -377,6 +409,7 @@ def register(app, channel):
             return utils.api_result("CSRF token missing or invalid", success=False)
         data = await request.json()
 
+        password_changed = False
         if "role" in data:
             new_role = data["role"]
             if new_role not in ("admin", "user"):
@@ -385,8 +418,14 @@ def register(app, channel):
                 return utils.api_result("Failed to update role", success=False)
 
         if "password" in data and data["password"]:
-            if not channel.user_manager.change_password(username, data["password"]):
+            if not await asyncio.to_thread(channel.user_manager.change_password, username, data["password"]):
                 return utils.api_result("Failed to change password", success=False)
+            password_changed = True
+
+        if password_changed:
+            await channel.websocket_manager.close_where(username=username, code=4001, reason="Password changed")
+            if request.session.get("username") == username:
+                request.session.clear()
 
         return utils.api_result(channel.user_manager.get_user(username))
 

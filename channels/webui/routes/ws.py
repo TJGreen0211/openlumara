@@ -47,6 +47,9 @@ def register(app, channel):
             session = websocket.scope.get("session") or {}
             if session.get("authenticated"):
                 ws_username = session.get("username")
+                if ws_username and not channel.user_manager.is_session_valid(
+                        ws_username, session.get("session_epoch", 0)):
+                    ws_username = None
                 # per-login random token: lets /logout close this session's sockets
                 ws_sid = session.get("_csrf")
             if not ws_username:

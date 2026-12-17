@@ -93,7 +93,10 @@ class WebuiWsFramesTest(unittest.IsolatedAsyncioTestCase):
             ))
         self.channel.websocket_origin_allowed = lambda ws: True
         self.channel.login_attempts = {}
-        self.channel.user_manager = types.SimpleNamespace(get_user=lambda name: None)
+        self.channel.user_manager = types.SimpleNamespace(
+            get_user=lambda name: None,
+            is_session_valid=lambda username, epoch: True,
+        )
         self.channel._get_session_secret = lambda: "test-session-secret"
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.channel.assets_path = os.path.join(root, "channels", "webui", "assets")

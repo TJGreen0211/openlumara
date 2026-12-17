@@ -64,6 +64,15 @@
             <span class="item-icon" aria-hidden="true">{% include 'svg/reload.svg' %}</span>
             <span>Restart Server</span>
         </button>
+
+        <!-- fork: Account sits below the Connections buttons and admin actions -->
+        <button
+            class="item"
+            x-show="loginEnabled"
+            @click="await switchCategory('account')"
+        >
+            <span class="item-icon" aria-hidden="true">{% include 'svg/user.svg' %}</span>
+            <span>Account</span>
+        </button>
     </nav>
 </aside>
-

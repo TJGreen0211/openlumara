@@ -1,0 +1,55 @@
+.account-password-form {
+    max-width: 480px;
+}
+
+.account-password-form .setting-item {
+    margin-bottom: 16px;
+}
+
+.account-password-form .setting-item label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-primary);
+}
+
+.account-password-actions {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: 20px;
+}
+
+.account-password-actions button {
+    padding: 8px 18px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--button-bg);
+    color: var(--button-text);
+    font-family: var(--font-primary);
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.account-password-actions button:hover:not(:disabled) {
+    background: var(--button-hover);
+}
+
+.account-password-actions button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.account-password-message,
+.account-password-error {
+    margin: 12px 0 0;
+    font-size: 13px;
+}
+
+.account-password-message {
+    color: var(--text-secondary);
+}
+
+.account-password-error {
+    color: var(--error);
+}

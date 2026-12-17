@@ -102,6 +102,14 @@ async def create_fastapi(channel):
         username = request.session.get("username")
         role = request.session.get("role", "user")
         if username:
+            if not channel.user_manager.is_session_valid(username, request.session.get("session_epoch", 0)):
+                request.session.clear()
+                if str(request.url.path).startswith("/api"):
+                    return fastapi.responses.JSONResponse(
+                        status_code=401,
+                        content={"detail": "Unauthorized"}
+                    )
+                return fastapi.responses.RedirectResponse(url="/login", status_code=303)
             core.current_user.set(username)
             request.state.username = username
             request.state.role = role

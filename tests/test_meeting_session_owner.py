@@ -170,6 +170,9 @@ class _FakeUsers:
     def authenticate(self, username, password):
         return {"username": username, "role": self.roles[username]} if username in self.roles else None
 
+    def is_session_valid(self, username, epoch):
+        return True
+
     def get_user(self, username):
         return {"role": self.roles[username]} if username in self.roles else None
 

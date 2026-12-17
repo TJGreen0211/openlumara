@@ -1,0 +1,57 @@
+<template x-if="activeCategory === 'account'">
+    <div class="section account-password-section" x-data="{
+        currentPassword: '',
+        newPassword: '',
+        confirmPassword: '',
+        passwordMessage: '',
+        passwordError: '',
+        busy: false,
+        async changePassword() {
+            this.passwordMessage = '';
+            this.passwordError = '';
+            if (this.newPassword !== this.confirmPassword) {
+                this.passwordError = 'New passwords do not match.';
+                return;
+            }
+            this.busy = true;
+            try {
+                await $store.users.changeOwnPassword(this.currentPassword, this.newPassword);
+                this.currentPassword = '';
+                this.newPassword = '';
+                this.confirmPassword = '';
+                this.passwordMessage = 'Password changed. Redirecting to sign in...';
+                window.setTimeout(() => window.location.assign('/login'), 800);
+            } catch (err) {
+                this.passwordError = err.message || 'Could not change password.';
+            } finally {
+                this.busy = false;
+            }
+        }
+    }">
+        <h3 class="section-title">Account</h3>
+        <p class="section-desc">Change the password for your own account. You need your current password.</p>
+
+        <form class="account-password-form" @submit.prevent="changePassword()">
+            <div class="setting-item">
+                <label for="account-current-password">Current password</label>
+                <input id="account-current-password" type="password" autocomplete="current-password"
+                       x-model="currentPassword" required>
+            </div>
+            <div class="setting-item">
+                <label for="account-new-password">New password</label>
+                <input id="account-new-password" type="password" autocomplete="new-password"
+                       x-model="newPassword" required>
+            </div>
+            <div class="setting-item">
+                <label for="account-confirm-password">Confirm new password</label>
+                <input id="account-confirm-password" type="password" autocomplete="new-password"
+                       x-model="confirmPassword" required>
+            </div>
+            <div class="account-password-actions">
+                <button type="submit" :disabled="busy">Change password</button>
+            </div>
+            <p class="account-password-message" x-show="passwordMessage" x-text="passwordMessage"></p>
+            <p class="account-password-error" x-show="passwordError" x-text="passwordError"></p>
+        </form>
+    </div>
+</template>

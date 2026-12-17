@@ -16,6 +16,15 @@ const build = (data, moduleInfo = {}, coreSections = {}) => JSON.parse(JSON.stri
     context.buildSettingsStructure(data, { ...coreSections, ...moduleInfo }, true),
 ));
 
+const categoryList = build({}, {}, {});
+assert.equal(categoryList.account, undefined, 'Account is a bottom link, not a category');
+
+const sidebar = fs.readFileSync('channels/webui/templates/modals/settings/sidebar.html', 'utf8');
+const mobile = fs.readFileSync('channels/webui/templates/modals/settings/index.html', 'utf8');
+assert.ok(sidebar.indexOf("switchCategory('account')") > sidebar.indexOf('extension_slot("buttons")'));
+assert.ok(sidebar.indexOf("switchCategory('account')") > sidebar.indexOf('Restart Server'));
+assert.ok(mobile.indexOf("switchCategory('account')") > mobile.indexOf('extension_slot("mobile_buttons")'));
+
 const core = build(
     { api: { url: 'http://example.test/v1' } },
     {},

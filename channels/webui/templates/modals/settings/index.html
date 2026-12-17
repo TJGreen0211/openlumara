@@ -38,6 +38,15 @@
                                 </template>
                                 <!-- fork: a module's own settings pages (the nav's "buttons" slot on desktop) -->
                                 {{ extension_slot("mobile_buttons") }}
+                                <button
+                                    type="button"
+                                    x-show="loginEnabled"
+                                    @click="await switchCategory('account')"
+                                    class="mobile-category-btn"
+                                >
+                                    <span class="item-icon" aria-hidden="true">{% include 'svg/user.svg' %}</span>
+                                    <span>Account</span>
+                                </button>
                             </div>
                         </template>
 
@@ -46,6 +55,9 @@
 
                         <!-- CHANNELS CONTENT -->
                         {% include 'modals/settings/channels.html' %}
+
+                        <!-- ACCOUNT CONTENT -->
+                        {% include 'modals/settings/account.html' %}
 
                         <!-- APPEARANCE (special theme section) -->
                         {% include 'modals/settings/appearance.html' %}
@@ -68,7 +80,7 @@
                         <!-- fork: only a category the settings have; a module's own page
                                              (settings_page slot above) has none -->
                         <template x-if="!activeModule && !activeChannel && 
-                                         !['appearance', 'audio', 'modules', 'user_modules', 'channels', 'user_channels', 'mail', 'system_prompt', 'system_logs'].includes(activeCategory) && 
+                                         !['account', 'appearance', 'audio', 'modules', 'user_modules', 'channels', 'user_channels', 'mail', 'system_prompt', 'system_logs'].includes(activeCategory) &&
                                          activeCategory && $store.settings.categories[activeCategory]">
                             <div class="section">
                                 <h3 class="section-title" x-text="$store.settings.categories[activeCategory].title"></h3>

@@ -16,8 +16,10 @@ are the real ones.
 Run:  venv\\Scripts\\python tests\\test_settings_save.py
 """
 import ast
+import base64
 import contextvars
 import copy
+import json
 import importlib.util
 import os
 import shutil
@@ -151,11 +153,41 @@ class _FakeExtensionModule:
 class _FakeUsers:
     roles = {"root": "admin", "bob": "user"}
 
+    def __init__(self):
+        self.passwords = {"root": "old", "bob": "old"}
+        self.session_epochs = {"root": 0, "bob": 0}
+        self.fail_change = False
+
     def authenticate(self, username, password):
-        return {"username": username, "role": self.roles[username]}
+        return {
+            "username": username,
+            "role": self.roles[username],
+            "session_epoch": self.session_epochs[username],
+        }
 
     def get_user(self, username):
         return {"role": self.roles[username]} if username in self.roles else None
+
+    def verify_password(self, username, password):
+        return self.passwords.get(username) == password
+
+    def is_session_valid(self, username, epoch):
+        return self.session_epochs.get(username) == epoch
+
+    def change_password(self, username, password):
+        if self.fail_change or username not in self.passwords:
+            return False
+        self.passwords[username] = password
+        self.session_epochs[username] += 1
+        return True
+
+
+class _FakeWebsocketManager:
+    def __init__(self):
+        self.closed = []
+
+    async def close_where(self, **kwargs):
+        self.closed.append(kwargs)
 
 
 class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
@@ -166,6 +198,7 @@ class _FakeChannel(webui_mod.ui_extensions.UiExtensionsMixin):
         self.path = tmp_dir
         self.manager = _FakeManager()
         self.user_manager = _FakeUsers()
+        self.websocket_manager = _FakeWebsocketManager()
         self.login_attempts = {}
         # the real templates and extension loader (no module ships webui files here)
         from fastapi.templating import Jinja2Templates
@@ -224,6 +257,11 @@ class _SettingsTest(unittest.IsolatedAsyncioTestCase):
 
     def _login(self, username):
         self.assertEqual(self.client.post("/login", data={"username": username, "password": "x"}).status_code, 303)
+
+    def _csrf_headers(self):
+        raw = self.client.cookies.get("session").split(".")[0]
+        decoded = base64.b64decode(raw + "=" * (-len(raw) % 4))
+        return {"X-CSRF-Token": json.loads(decoded)["_csrf"]}
 
     def _save(self, payload):
         resp = self.client.post("/api/settings/save", json=payload)
@@ -324,6 +362,80 @@ class AdminSaveTest(_SettingsTest):
         self._login("root")
         self._save({"modules": {"settings": {"coder": {"aliases": {"b": "2"}}}}})
         self.assertEqual(_config_mod.config["modules"]["settings"]["coder"]["aliases"], {"a": "1", "b": "2"})
+
+
+class OwnPasswordChangeTest(_SettingsTest):
+    """A logged-in user can change only their own password."""
+
+    def _change(self, payload, headers=True):
+        return self.client.post(
+            "/api/me/password",
+            json=payload,
+            headers=self._csrf_headers() if headers else None,
+        )
+
+    async def test_user_changes_only_their_own_password(self):
+        self._login("bob")
+        resp = self._change({
+            "current_password": "old",
+            "new_password": "new",
+            "username": "root",
+        })
+        self.assertTrue(resp.json()["success"], resp.text)
+        self.assertEqual(self.channel.user_manager.passwords["bob"], "new")
+        self.assertEqual(self.channel.user_manager.passwords["root"], "old")
+
+    async def test_wrong_current_password_is_refused(self):
+        self._login("bob")
+        resp = self._change({"current_password": "wrong", "new_password": "new"})
+        self.assertFalse(resp.json()["success"])
+        self.assertIn("incorrect", resp.json()["data"])
+        self.assertEqual(self.channel.user_manager.passwords["bob"], "old")
+
+    async def test_save_failure_is_reported(self):
+        self._login("bob")
+        self.channel.user_manager.fail_change = True
+        resp = self._change({"current_password": "old", "new_password": "new"})
+        self.assertFalse(resp.json()["success"])
+        self.assertEqual(self.channel.user_manager.passwords["bob"], "old")
+
+    async def test_change_signs_out_user_and_closes_websockets(self):
+        self._login("bob")
+        resp = self._change({"current_password": "old", "new_password": "new"})
+        self.assertTrue(resp.json()["success"], resp.text)
+        self.assertEqual(self.channel.websocket_manager.closed, [{
+            "username": "bob", "code": 4001, "reason": "Password changed",
+        }])
+        self.assertEqual(self.client.get("/api/settings/load").status_code, 401)
+
+    async def test_admin_reset_signs_out_target_but_not_admin(self):
+        self._login("root")
+        resp = self.client.patch(
+            "/api/users/bob",
+            json={"password": "new"},
+            headers=self._csrf_headers(),
+        )
+        self.assertTrue(resp.json()["success"], resp.text)
+        self.assertEqual(self.channel.user_manager.session_epochs["bob"], 1)
+        self.assertEqual(self.channel.websocket_manager.closed, [{
+            "username": "bob", "code": 4001, "reason": "Password changed",
+        }])
+        self.assertEqual(self.client.get("/api/settings/load").status_code, 200)
+
+    async def test_missing_csrf_token_is_refused(self):
+        self._login("bob")
+        resp = self._change({"current_password": "old", "new_password": "new"}, headers=False)
+        self.assertFalse(resp.json()["success"])
+        self.assertIn("CSRF", resp.json()["data"])
+        self.assertEqual(self.channel.user_manager.passwords["bob"], "old")
+
+    async def test_password_change_needs_login_enabled(self):
+        self._login("bob")
+        self.channel.config._values["require_login"] = False
+        resp = self._change({"current_password": "old", "new_password": "new"})
+        self.assertFalse(resp.json()["success"])
+        self.assertIn("Login", resp.json()["data"])
+        self.assertEqual(self.channel.user_manager.passwords["bob"], "old")
 
 
 class ExtensionAssetVersionTest(_SettingsTest):

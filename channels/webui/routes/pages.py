@@ -129,6 +129,7 @@ def register(app, channel):
             request.session["authenticated"] = True
             request.session["username"] = auth_result["username"]
             request.session["role"] = auth_result["role"]
+            request.session["session_epoch"] = auth_result.get("session_epoch", 0)
             request.session["_csrf"] = secrets.token_hex(16)
 
             return fastapi.responses.RedirectResponse(url="/", status_code=303)
