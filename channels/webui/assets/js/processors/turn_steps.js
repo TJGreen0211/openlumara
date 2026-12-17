@@ -99,6 +99,13 @@ function stepsSummary(items) {
     };
 }
 
+// fork: whether a call in the group waits for the user's OK (a scheduled run's request,
+// tool.approval: its id; isWaiting(id) says whether it's still waiting)
+function stepsWaiting(items, isWaiting) {
+    return (items || []).some(item => item.kind === 'tools'
+        && (item.message.tool_calls || []).some(tool => tool.approval && isWaiting(tool.approval)));
+}
+
 // what a live steps group is doing right now, e.g. "Thinking" or "Running web_search"
 function stepsActivity(items, state) {
     const current = items.at(-1);

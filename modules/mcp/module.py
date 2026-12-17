@@ -848,6 +848,10 @@ class Mcp(core.module.Module):
                     "description": description,
                     "group": group,
                     "call": self._caller(owner, name, tool["name"]),
+                    # fork: a tool the server doesn't call read-only changes something:
+                    # a scheduled run asks the user first (core.scheduler.RunPolicy)
+                    "approval": not tool.get("read_only"),
+                    "reason": f"change something in {self._label(name)}",
                 }
         self._entries[owner] = (self._generation, entries)
         return entries

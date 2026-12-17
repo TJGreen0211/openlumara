@@ -7,6 +7,9 @@ const CALENDAR_PANEL = {
     error: "",
     days: 14,
     editing: null,
+    // fork: a read-only details modal, like the Email panel's message viewer. The list
+    // already has every field we show, so opening one needs no API call.
+    viewer: { open: false, event: null },
     form: { title: "", date: "", time: "", notify: true, channel: "" },
     saving: false,
 
@@ -128,6 +131,48 @@ const CALENDAR_PANEL = {
         return [this.untilText(ev), ev.location, ev.calendar].filter(Boolean).join(" · ");
     },
 
+    // fork: the details modal shows the whole date and title, not the card's short labels
+    detailDate(value) {
+        const key = (value || "").substring(0, 10);
+        const parts = key.split("-").map(Number);
+        if (parts.length !== 3 || parts.some(n => Number.isNaN(n))) return key;
+        const date = new Date(parts[0], parts[1] - 1, parts[2]);
+        return date.toLocaleDateString(undefined, {
+            weekday: "short", month: "short", day: "numeric", year: "numeric"
+        });
+    },
+
+    detailWhen(ev) {
+        const time = ev.all_day ? "all day" : this.fmtTime(ev.date);
+        return [this.detailDate(ev.date), time].filter(Boolean).join(" · ");
+    },
+
+    detailUntil(ev) {
+        if (!ev.end) return "";
+        const startDay = (ev.date || "").substring(0, 10);
+        if (ev.all_day) {
+            // an all-day event's end is exclusive: DTEND is the day after its last one
+            const parts = ev.end.substring(0, 10).split("-").map(Number);
+            if (parts.length !== 3) return "";
+            const lastDay = this.localDateKey(new Date(parts[0], parts[1] - 1, parts[2] - 1));
+            return lastDay > startDay ? this.detailDate(lastDay) : "";
+        }
+        if (ev.end <= ev.date) return "";
+        const endDay = ev.end.substring(0, 10);
+        const time = this.fmtTime(ev.end);
+        if (endDay === startDay) return time;
+        return [this.detailDate(endDay), time].filter(Boolean).join(" · ");
+    },
+
+    detailCalendar(ev) {
+        return [ev.provider || (ev.calendar ? "iCloud" : ""), ev.calendar].filter(Boolean).join(" · ");
+    },
+
+    detailReminder(ev) {
+        if (ev.provider) return `alerts in your ${ev.provider} calendar`;
+        return ev.notify ? "OpenLumara reminder is on" : "no reminder";
+    },
+
     // fork: the connected iCloud/Outlook calendar, if any ($store.calendar, calendar_account.js)
     connectedText() {
         const account = Alpine.store("calendar")?.account;
@@ -138,6 +183,32 @@ const CALENDAR_PANEL = {
 
     openAccount() {
         Alpine.store("ui").openModal("calendar_account");
+    },
+
+    openDetails(ev) {
+        if (!ev) return;
+        this.viewer = { open: true, event: { ...ev } };
+        Alpine.store("ui").openModal("calendar_event_details");
+    },
+
+    closeDetails() {
+        this.viewer = { open: false, event: null };
+        Alpine.store("ui").closeModal();
+    },
+
+    // fork: a click anywhere on a card opens it, except on its edit/delete buttons. Like
+    // the docs cards, check where the click came from rather than stopping it: an action
+    // button's click belongs to that button.
+    openFromCard(event, ev) {
+        const target = event && event.target;
+        if (target && target.closest && target.closest(".cal-actions")) return;
+        this.openDetails(ev);
+    },
+
+    openFromKey(event, ev) {
+        // only when the card itself has focus; Enter on an action button belongs to it
+        if (event && event.target !== event.currentTarget) return;
+        this.openDetails(ev);
     },
 
     openCreate() {

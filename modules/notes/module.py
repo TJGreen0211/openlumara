@@ -76,7 +76,7 @@ class Notes(core.module.Module):
                 found.append({key: content})
         return self.result(found)
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete a note")
     async def delete(self, category: str, name: str):
         if category not in self.data.keys():
             return self.result("category doesn't exist. use get_categories first!", False)

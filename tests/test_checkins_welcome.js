@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(
     path.join(__dirname, '..', 'channels', 'webui', 'assets', 'js', 'stores', 'schedule.js'), 'utf8');
 
-function makeEnv({ confirmAnswer = true } = {}) {
+function makeEnv({ confirmAnswer = true, failUrl = null } = {}) {
     const requests = [];
     const events = [];
     const confirms = [];
@@ -35,6 +35,9 @@ function makeEnv({ confirmAnswer = true } = {}) {
         fetch: async (url, options = {}) => {
             const body = options.body ? JSON.parse(options.body) : null;
             requests.push({ url, method: options.method || 'GET', body });
+            if (failUrl && url === failUrl) {
+                return { ok: false, json: async () => ({ success: false, data: 'pausing failed: disk full' }) };
+            }
             if (url === '/api/schedule/welcome') {
                 if (body && body.enabled === false) {
                     welcome = { ...welcome, enabled: false, chat_id: null };
@@ -55,6 +58,14 @@ function makeEnv({ confirmAnswer = true } = {}) {
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
+
+test("a strip action's error survives the reload that follows it", async () => {
+    const job = { id: 'job1', title: 'Inbox' };
+    const { schedule, requests } = makeEnv({ failUrl: '/api/schedule/job1/pause' });
+    await schedule.setPaused(job, true);
+    assert.ok(requests.some(r => r.url === '/api/schedule'), 'the strip reloads the jobs');
+    assert.equal(schedule.error, 'pausing failed: disk full');
+});
 
 test('turning the welcome switch off asks before deleting the chat', async () => {
     const { schedule, requests, confirms } = makeEnv({ confirmAnswer: false });

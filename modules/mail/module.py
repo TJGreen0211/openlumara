@@ -1280,7 +1280,7 @@ terms like 'from:boss@x.com', 'subject:invoice', 'hasattachments:true'. Other ac
             return self.result(f"Couldn't read that email ({type(e).__name__}).", success=False)
         return self.result({"notice": UNTRUSTED_NOTICE, "email": result})
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="write an email draft in your mailbox")
     async def create_draft(self, body: str, to: str = "", subject: str = "", cc: str = "", reply_to_id: str = "",
                            account: str = ""):
         """Saves an email to the user's Drafts folder for them to review and send. It is never sent. To draft a \
@@ -1366,7 +1366,7 @@ arrived in.
             return self.result(f"No template called '{name}'. Use mail_list_templates to see them.", success=False)
         return self.result({"name": name.strip(), **template})
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete an email template")
     async def delete_template(self, name: str):
         """Deletes a saved email template.
 

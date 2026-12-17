@@ -79,3 +79,10 @@
     width: 13px;
     height: 13px;
 }
+
+/* a scheduled run that found nothing new (its reply was core.scheduler's QUIET_REPLY) */
+.run-note.quiet {
+    font-size: var(--text-sm, 13px);
+    font-style: italic;
+    color: var(--text-muted);
+}

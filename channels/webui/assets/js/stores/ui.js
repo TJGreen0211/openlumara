@@ -28,6 +28,7 @@ UI_STORE = {
     currentModal: null,
     // short non-blocking message (e.g. "couldn't delete: not connected"), see notify()
     notice: null,
+    noticeAction: null,
     _noticeTimer: null,
     // 'connected' | 'disconnected' - drives the status row and More-button tint
     connectionState: 'disconnected',
@@ -415,6 +416,14 @@ UI_STORE = {
 
     // whether a chat-list panel's tab is rendered: Check-ins and Meetings are module
     // tabs, absent while their module (or its WebUI extension) is off
+    // fork: a scheduled run waits for the user's OK: an amber dot on the Check-ins tab,
+    // or on Chats while Check-ins is a category there (the scheduler's tab is off)
+    approvalDot(tab) {
+        if (!Alpine.store('schedule')?.hasPendingApprovals?.()) return false;
+        if (tab === 'scheduler/check-ins') return true;
+        return tab === '' && !this.hasChatPanel('checkins');
+    },
+
     hasChatPanel(panel) {
         const tab = CHAT_PANEL_TABS[panel];
         return tab !== undefined && this.sidebarTabs().includes(tab);
@@ -490,15 +499,25 @@ UI_STORE = {
         this.currentModal = null;
     },
 
-    notify(message, timeout = 6000) {
+    // action: optional {label, run} for a button beside the message (fork: "Open" on a
+    // scheduled result)
+    notify(message, timeout = 6000, action = null) {
         clearTimeout(this._noticeTimer);
         this.notice = message;
-        this._noticeTimer = setTimeout(() => { this.notice = null; }, timeout);
+        this.noticeAction = action || null;
+        this._noticeTimer = setTimeout(() => { this.notice = null; this.noticeAction = null; }, timeout);
     },
 
     dismissNotice() {
         clearTimeout(this._noticeTimer);
         this.notice = null;
+        this.noticeAction = null;
+    },
+
+    async runNoticeAction() {
+        const action = this.noticeAction;
+        this.dismissNotice();
+        await action?.run?.();
     },
 
     /*

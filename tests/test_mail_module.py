@@ -99,7 +99,7 @@ class FakeModuleBase:
             cache.pop(username, None)
 
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
     def decorator(f):
         f._is_tool = True

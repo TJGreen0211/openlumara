@@ -132,7 +132,16 @@ Known gaps, highest priority first:
 - AI tools are the methods marked `@core.module.tool` (copied from upstream); nothing else is
   registered, so a new tool without the decorator silently isn't one (a module with public
   methods and no marked ones logs a warning at startup). `@core.module.tool(bypass_timeout=True)`
-  skips `core.tool_timeout`, also through `tools_call`. `on_*` are event hooks; a command is never a tool.
+  skips `core.tool_timeout`, also through `tools_call`. `@core.module.tool(approval=True,
+  reason="add an event to your calendar")` (fork) marks a tool that changes something the user
+  cares about: a scheduled run asks the user before it runs one (see Scheduled jobs). `reason`
+  is a verb phrase that follows "Wants to". Flagged so far: the calendar's add/edit/delete,
+  `mail_create_draft`, PDF writes, deletes in docs, lists, notes, mail templates and the
+  coder, and MCP tools without `readOnlyHint` (`user_tools()` entries carry `approval` and
+  `reason` too). `on_*` are event hooks; a command is never a tool.
+  `Module.on_scheduled_result(owner, result)` (fork) hears every scheduled run that ends
+  done, failed, skipped or waiting for the user's OK (`core.scheduler.announce()`): `result`
+  has `run_id`, `job_id`, `title`, `status`, `chat_id` and `approval_id`, never the reply.
   Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
   `on_background()` is a persistent task only when its body is non-empty.
 - A module's tools that belong to one user (the MCP servers they connected) come from
@@ -437,7 +446,38 @@ Known gaps, highest priority first:
   `chat-unread-updated` when a chat's unread state changes or a job makes a chat. The
   panel reloads on both, and each time its tab is shown. It lists every Check-ins chat
   (all pages), so a job's dot doesn't depend on its chat being among the newest. The
-  open chat never shows a dot.
+  open chat never shows a dot. Each card has one status line (`.sched-status` pill plus
+  the result's first 140 characters); a card with no chat yet opens Edit. Recent lists
+  the run log (`runs`), each entry opening its chat unless the chat was deleted. The form
+  puts Once / Repeats first, picks days with chips, shows the next run before Save
+  (`preview`, nothing saved) and has Save & run now for tasks. Starter chips (`starters`,
+  the same examples as `_welcome_text()`) show in the empty panel and at the top of the New
+  job form: a "Morning brief" (mail and/or calendar) and, with mail and repeating jobs on,
+  an "Inbox watch" every 3 hours that stays quiet unless something needs the user. They
+  are ordinary jobs, never a hidden proactive loop. "Pause repeating check-ins"
+  (`pause_all` / `paused_all` routes, `Scheduler.pause_all()`, kept in `checkins.json`)
+  pauses every repeating job (one-off reminders still run, module jobs are left alone) and
+  turning it off resumes only the jobs it paused. The AI changes a job with
+  `scheduler_update_job` (text, title, schedule; a new time keeps a repeating job's days,
+  and a one-off made repeating gets its own chat), like the panel's Edit.
+- Run log (fork): `data/{owner}/scheduled_runs.json` (`RUNS_FILE`, explicit path, last
+  `MAX_RUNS` 30, not written under `--tmp`), one entry per run with its own ULID, `job_id`,
+  title, time, status, chat id and excerpt. Statuses: running, still running, done,
+  quiet, error, skipped, needs approval, approved, denied, expired, cancelled. A run that
+  outlasts `RUN_WAIT_SECONDS` is "still running" and gets its real result from the run's
+  `on_done` (`Scheduler.finish_run()`), also after a one-off was removed. Excerpts stay
+  out of `on_system_prompt`.
+- Quiet outcome: the task instruction tells the AI to reply exactly `NOTHING_NEW`
+  (`QUIET_REPLY`) when nothing is worth the user's attention. The run is still written to
+  the chat (as a note, `_metadata.quiet`) and the run log as `quiet`, but sets no unread
+  dot and notifies nobody. Errors are never quiet.
+- Notifications: a scheduled result reaches the WebUI as a `scheduled_result` websocket
+  message (with the excerpt) for that user only. The page shows a `#ui-notice` toast with
+  Open (Review for an approval) when the chat isn't on screen; only the toast may show the
+  excerpt. Browser notifications and Web Push show the job title and status, never the
+  excerpt (someone near the screen can read them), tagged with the run id so tabs replace
+  each other. The Check-ins panel's notification control asks permission from a click and
+  explains unsupported cases (iOS: only an app added to the Home Screen).
 - Check-ins welcome: each WebUI user gets a "Welcome to Check-ins" chat on page load
   (`POST /api/schedule/welcome`, `Webui.checkins_welcome`), text from
   `modules/scheduler/module.py` `_welcome_text()` based on the enabled modules. State is
@@ -516,9 +556,59 @@ Known gaps, highest priority first:
   closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the
   composer keyboard is open but follows the current `innerHeight` once it closes, so a
   desktop-to-mobile resize shrinks the layout again.
-- Unattended task runs can't use the modules in the scheduler's `blocked_modules`
-  (`ExecutionContext.blocked_modules`, enforced in `tool_loader._loadable_entry` and
-  `call_rejection()`, so `tools_load`, `tools_call` and direct calls all refuse them).
+- Approvals (fork, scheduled runs only): the scheduler's admin setting `approval_policy`
+  (module -> `allow` / `ask` / `block`) replaced `blocked_modules`
+  (`core.config.migrate_blocked_modules()` converts a saved list before the schema sync:
+  the old default becomes the new default, an admin's own list becomes `block`). Default:
+  `ask` for host_shell, shell, file_manager, http and scheduler; other modules `allow`,
+  except tools flagged `approval=True`, which ask. Anything but exactly those three words
+  (a typo, a wrong type) counts as `ask`, and a policy that isn't a map makes everything
+  ask. `block` is admin-only and nothing overrides it: those modules are left out of
+  `tools_load` and refused (`ExecutionContext.blocked_modules`, `call_rejection()`); `ask`
+  tools stay offered, so the tools list doesn't change.
+  One gate, `ToolLoader.decide_call()`, runs before execution in `core/toolcalls.py` and
+  in `tools_call()` (after the argument check), on the inner tool, never on `tools_load`.
+  It answers `allow` unless the run's `ExecutionContext.approvals` holds a
+  `core.scheduler.RunPolicy`, which only scheduled runs (and their follow-ups) have:
+  normal chats never ask, and no approval path may be added to them. A failing check asks.
+  Only where someone can answer (`Channel.can_ask_approval(owner)`: the WebUI, for a user,
+  or any job while login is off): elsewhere (Telegram, Discord, Matrix, ntfy, CLI, or a job
+  with no user while login is on) the old rules apply, `ask` modules are turned off like
+  `block` and flagged tools run, so nothing parks a request nobody can see.
+  A call that asks parks the run (`Scheduler.park()`): it gets a tool result saying it is
+  waiting for the user's OK and hasn't run, later calls in the same message say they weren't
+  run, the run ends as `needs approval`, the request is saved in
+  `data/{owner}/scheduled_approvals.json` (the whole call, a snapshot of the job), the
+  owner's lock is released, the run count isn't raised and a one-off isn't deleted. It
+  expires at the job's next run or after a day (`APPROVAL_TTL_SECONDS`), saying so in the
+  chat with a dot (status `expired` on the asking run, so its notification replaces the
+  "Needs your OK" one), and survives a restart. A run counted when the scheduler stopped
+  waiting for it (`still running`) marks its request `counted`, so the chain never
+  counts twice. Pausing or deleting the job cancels it. There is
+  Allow and Deny only (`POST /api/schedule/approvals/{id}`, CSRF-checked, owner from the
+  session, single use); the AI can never approve. Allow only records the decision and
+  starts a follow-up run (new run id, no `next_run` change), whose first step runs the
+  stored call inside that run's own `ExecutionContext`, before any model request; its
+  result goes into the history as a tool call and result (so it stays outside content for
+  memory). That first step is its own task: Stop and deleting the chat cancel it and wait,
+  and the call still gets a "stopped" result. The request is marked `call_started` before
+  the call and `call_done` after: after a restart a started call never runs again (its
+  call, saved as `approved_call_id`, gets a result and the AI is told it may have run),
+  and an allowed call that hadn't started runs only before the request's expiry. Deny starts a follow-up saying the user declined. The follow-up's own message
+  is `_metadata.approval_followup`: the memory module doesn't count it as the user
+  speaking, and the reasoning strip doesn't count it as a new loop.
+  The chat shows the request as the tool-call card in the reply's steps (amber, "Needs your
+  OK", the whole call with long values behind "show all", Allow/Deny, when it expires,
+  then the decision). The Check-ins card and tab get an amber dot (`var(--important)`).
+  On reconnect the page reloads `/api/schedule` (approvals included), since the parked run
+  has ended. "Always allow for this job" (unticked by default, repeating jobs only, never
+  shell, host_shell or file_manager) saves a standing approval on the job for one tool (for
+  http, one method and host: `standing_scope()`); the card lists them with a revoke
+  (`/api/ext/scheduler/revoke_standing`), and changing the job's instruction text drops
+  them. The run log records approved, denied, expired, cancelled and standing use. Tests:
+  `tests/test_scheduler.py` (`ApprovalTests`), `tests/test_tool_bridge.py`
+  (`ApprovalGateTest`), `tests/test_schedule_approval_routes.py`,
+  `node tests\test_scheduled_approvals.js`.
 - Calendar reminders are one-off `calendar` handler jobs; the event keeps the job id in
   `reminder_job`. Edit/delete move or remove the job; on startup, events without one get
   one, and an event whose job was deleted in the Check-ins panel has its reminder turned
@@ -552,6 +642,45 @@ Known gaps, highest priority first:
   DAILY/WEEKLY/MONTHLY/YEARLY rules with INTERVAL, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH,
   EXDATE, RDATE and moved occurrences, and shows only the first time of any other rule. No
   iCalendar library is used.
+
+## Web Push
+
+- `modules/webpush/` (fork, `pywebpush` dependency) sends Check-ins results to the user's
+  devices with the app closed. Core has only the generic `push` and `notificationclick`
+  handlers in `channels/webui/sw.js`; the module hears results through
+  `on_scheduled_result` (done, failed, skipped, needs your OK, and expired, which replaces
+  the OK request on the lock screen; the OK request is sent `Urgency: high`).
+- The server's VAPID key pair is one global file, `data/webpush_vapid.json`, made on first
+  use; only the public key reaches the browser, and an unreadable file is an error, never
+  replaced (that would orphan every subscription). Each user's devices are
+  `data/{username}/webpush_subscriptions.json`, built by hand, never `user_storage()`, at
+  most 20 (the oldest goes).
+- Routes `/api/ext/webpush/status|subscribe|remove|test`. A subscription is accepted only
+  for a known push service over https on port 443 (FCM, Mozilla, Apple, Windows:
+  `push_host_allowed()`), so the server never posts to an address a user chose. A 404 or
+  410 from the push service removes the device; other failures log the host and the error
+  type only, never the endpoint or the error text (it quotes the URL, which works as a
+  credential). Devices are pushed at once (`asyncio.gather`).
+- The payload is the job title and status, `tag` (the run id) and `chat_id`, never the
+  result. The `contact` setting is the VAPID `sub` (mailto: or https:).
+- `webpush.js` (the `webpush` store) follows the notifications switch and permission:
+  on, it subscribes with the server's key (again if the key changed) and saves it; off,
+  it removes it on the server and unsubscribes. A browser subscription saved by another
+  user of the same browser (`localStorage` `webpush_owner`) is dropped first. Deleting a
+  user forgets their devices.
+- `sw.js` skips the notification while an app window is focused and visible (the page
+  shows its own), except in Apple browsers, which require one for every push. A click
+  focuses an open app tab and posts `notification-click` (the page opens the chat), or
+  opens `/?open_chat=<id>`, which `init.js` opens and removes from the address bar.
+  `sw.js`, `manifest.json`, the icons and `favicon.ico` need no login (upstream's
+  `sw_paths`): the browser fetches the manifest without cookies, and iOS sends push only to
+  an installed app (iOS 16.4+).
+- Tests: `tests/test_webpush_module.py` (fake `pywebpush`, real keys),
+  `node tests\test_webpush.js` (store and service worker),
+  `node tests\test_scheduled_notifications.js` (toast and browser notifications). Checked
+  live 2026-12-16 in Chromium against the real FCM service (subscribe, encrypted delivery,
+  the worker's push event, `?open_chat=`); not yet on a phone, an installed iOS app or with
+  the browser closed.
 
 ## MCP (GitHub, Linear, monday.com and other MCP servers)
 
@@ -647,6 +776,11 @@ Known gaps, highest priority first:
 ## Tests
 
 - `tests/test_mcp_module.py`: the MCP module, per-user keys, connections and tools.
+- Check-ins approvals, results and push: `tests/test_scheduler.py` (run log, quiet runs,
+  `ApprovalTests`), `tests/test_schedule_approval_routes.py`, `tests/test_tool_bridge.py`
+  (`ApprovalGateTest`), `tests/test_webpush_module.py`, and the JS
+  `node tests\test_scheduled_approvals.js`, `node tests\test_scheduled_notifications.js`,
+  `node tests\test_webpush.js`.
 - Module-panel route tests: `tests/test_memory_module.py`, `tests/test_scheduler.py`
   (calendar, Check-ins and its new panel cases), `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
@@ -737,7 +871,8 @@ Known gaps, highest priority first:
   Nothing is saved per chat. Fork changes: a bridged tool keeps its own
   `bypass_timeout` (`bridge_target()`), a tool called by name without the bridge still runs
   (`call_rejection()` refuses only unknown, disabled and blocked ones), and a scheduled
-  run's blocked modules are refused by both meta tools. The history keeps `tools_call` as
+  run's blocked modules (`approval_policy` `block`) are refused by both meta tools, and its
+  `ask` tools wait for the user's OK through `decide_call()`. The history keeps `tools_call` as
   the AI made it; anything that asks which tool ran uses `core.tool_loader.called_tool_name()`
   (the memory module's outside-content check does: a bridged `web_reader_read` result is
   outside content), and channels get `display_tool_call()` copies from `core/turns.py`
@@ -757,7 +892,9 @@ Known gaps, highest priority first:
   set after each loop; here each run's execution reset it to -1, so `messages[:-1]` stripped
   the running loop's reasoning too. Don't bring the marker back. Many models skip thinking
   on easy steps after a tool result: a loop with reasoning only on its first step is the
-  model, not a bug. Test: `tests/test_tool_bridge.py` `LoopReasoningTest`.
+  model, not a bug. A scheduled run's follow-up after the user's Allow or Deny
+  (`_metadata.approval_followup`) isn't a boundary: the parked loop keeps its reasoning.
+  Test: `tests/test_tool_bridge.py` `LoopReasoningTest`.
 
 ## Context compression
 

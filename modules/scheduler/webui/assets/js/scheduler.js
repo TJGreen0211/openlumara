@@ -17,9 +17,45 @@ function loadCollapsedCheckinGroups() {
     }
 }
 
+// fork: how many runs Recent shows before "show all"
+const CHECKIN_RECENT_ROWS = 8;
+
+// fork: the form's day chips, Monday first (core.scheduler.DAY_NAMES)
+const CHECKIN_DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const CHECKIN_DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+// fork: the job form's next-run preview: the latest request and its debounce timer
+const checkinPreview = { seq: 0, timer: null };
+
+// "" / "daily" / "weekdays" / "mon,wed,fri" -> [0, 2, 4] (as core.scheduler.parse_days)
+function checkinDaySet(text) {
+    const value = String(text || "").trim().toLowerCase();
+    if (!value || ["daily", "every day", "everyday", "all"].includes(value)) return [0, 1, 2, 3, 4, 5, 6];
+    if (value === "weekdays" || value === "weekday") return [0, 1, 2, 3, 4];
+    if (value === "weekends" || value === "weekend") return [5, 6];
+    const days = new Set();
+    for (const part of value.split(/[\s,]+/)) {
+        const index = CHECKIN_DAY_KEYS.indexOf(part.slice(0, 3));
+        if (index >= 0) days.add(index);
+    }
+    return [...days].sort((a, b) => a - b);
+}
+
+// [0, 2, 4] -> "mon,wed,fri" ("" is every day, as the module's _days_text)
+function checkinDaysText(set) {
+    const days = [...new Set(set || [])].sort((a, b) => a - b);
+    if (days.length === 7) return "";
+    if (days.join() === "0,1,2,3,4") return "weekdays";
+    if (days.join() === "5,6") return "weekends";
+    return days.map(index => CHECKIN_DAY_KEYS[index]).join(",");
+}
+
 const SCHEDULER_PANEL = {
     jobs: [],
     chats: [],
+    // fork: the last runs, newest first (Recent)
+    runs: [],
+    showAllRecent: false,
     loading: false,
     loaded: false,
     error: "",
@@ -31,12 +67,20 @@ const SCHEDULER_PANEL = {
     busy: {},
     form: {},
 
-    // fork: the form's day choices (core.scheduler.parse_days reads these)
-    dayOptions: [
-        ["", "every day"], ["weekdays", "weekdays"], ["weekends", "weekends"],
-        ["mon", "every Monday"], ["tue", "every Tuesday"], ["wed", "every Wednesday"],
-        ["thu", "every Thursday"], ["fri", "every Friday"], ["sat", "every Saturday"], ["sun", "every Sunday"],
-    ],
+    dayLabels: CHECKIN_DAY_LABELS,
+    // fork: when the form's schedule would next run ({text, error}), before Save
+    preview: null,
+    // fork: the empty panel's starter chips (the welcome chat's examples), and whether
+    // this server lets jobs repeat
+    starters: [],
+    recurringAllowed: true,
+    _startersLoaded: false,
+    // fork: "Pause repeating check-ins" (every repeating job, for a holiday)
+    pausedAll: false,
+    pausingAll: false,
+    // fork: Check-ins options live in a header popover; the footer stays for errors
+    headerMenuOpen: false,
+    headerMenuPos: { top: 0, left: 0 },
 
     async refresh(force = false) {
         if (force || !this.loaded) {
@@ -54,14 +98,19 @@ const SCHEDULER_PANEL = {
 
         try {
             // fork: jobs plus the Check-ins chats they report to, for unread dots and Earlier
-            const [jobs, chats] = await Promise.all([
+            const [jobs, chats, runs, pausedAll] = await Promise.all([
                 simpleApiFetch("/api/ext/scheduler/list"),
                 _checkinPanelChats(),
+                simpleApiFetch("/api/ext/scheduler/runs"),
+                simpleApiFetch("/api/ext/scheduler/paused_all").catch(() => null),
             ]);
             if (seq !== this._seq) return;
             this.jobs = jobs || [];
             this.chats = chats;
+            this.runs = Array.isArray(runs) ? runs : [];
+            if (pausedAll) this.pausedAll = !!pausedAll.paused_all;
             this.loaded = true;
+            if (!this.jobs.length) this.loadStarters();
         } catch (e) {
             if (seq === this._seq) this.error = this.errorText(e);
         } finally {
@@ -132,6 +181,17 @@ const SCHEDULER_PANEL = {
         return !!this.collapsedGroups[key];
     },
 
+    // fork: as in Chats, a folded group still shows the open chat and unread chats
+    chatShownInGroup(group, chat) {
+        if (!this.isGroupCollapsed(group.key)) return true;
+        const open = Alpine.store("chat")?.selectedChat;
+        return (!!open && chat.id === open) || !!chat.metadata?.unread;
+    },
+
+    groupShowsChats(group) {
+        return group.chats.some(chat => this.chatShownInGroup(group, chat));
+    },
+
     toggleGroup(key) {
         const collapsed = !this.isGroupCollapsed(key);
         this.collapsedGroups = { ...this.collapsedGroups, [key]: collapsed };
@@ -143,9 +203,96 @@ const SCHEDULER_PANEL = {
         return collapsed;
     },
 
-    lastError(job) {
-        const status = job.last_status || "";
-        return status.startsWith("error") ? "last run failed: " + status.replace(/^error:\s*/, "") : "";
+    // fork: a job's last run as { st, badge, detail }: st picks the pill's colour
+    // (done, quiet, error, skipped, approval, running, fresh), badge is its label and
+    // detail the line after it. A run in progress counts even before the server says so
+    runStatus(job) {
+        if (!job) return { st: "fresh", badge: "Not run yet", detail: "" };
+        const runs = Alpine.store("runs");
+        if (job.chat_id && runs && typeof runs.isBusy === "function" && runs.isBusy(job.chat_id)) {
+            return { st: "running", badge: "Running", detail: "" };
+        }
+        const waiting = this.pendingApproval(job);
+        if (waiting) {
+            const fallback = waiting.reason ? `Wants to ${waiting.reason}: ${waiting.tool}` : waiting.tool;
+            return { st: "approval", badge: "Needs your OK", detail: waiting.summary || fallback };
+        }
+        if (!String(job.last_status || "").trim()) {
+            return { st: "fresh", badge: "Not run yet", detail: job.chat_id ? "" : "No results yet" };
+        }
+        return this.statusInfo(job.last_status, job.last_result);
+    },
+
+    // fork: a Recent row's status, the same way
+    runRowStatus(run) {
+        return this.statusInfo(run && run.status, run && run.result);
+    },
+
+    statusInfo(lastStatus, lastResult) {
+        const status = String(lastStatus || "").trim();
+        const rest = status.replace(/^[^:]*:\s*/, "");
+        const result = lastResult || "";
+        if (!status) return { st: "fresh", badge: "Not run yet", detail: "" };
+        if (status === "running") return { st: "running", badge: "Running", detail: "" };
+        if (status === "still running") {
+            return { st: "running", badge: "Still running", detail: "taking longer than usual" };
+        }
+        if (status === "quiet") return { st: "quiet", badge: "Quiet", detail: result || "Nothing new" };
+        if (status === "needs approval") return { st: "approval", badge: "Needs your OK", detail: result };
+        // fork: how a request for the user's OK ended (the run carries on in a new run)
+        if (status === "approved") return { st: "done", badge: "Allowed", detail: result };
+        if (status === "denied") return { st: "quiet", badge: "Declined", detail: result };
+        if (status === "expired") {
+            return { st: "skipped", badge: "Expired", detail: result || "Nobody answered in time" };
+        }
+        if (status === "cancelled") return { st: "quiet", badge: "Stopped", detail: result };
+        if (status.startsWith("error")) {
+            return { st: "error", badge: "Failed", detail: status.includes(":") ? rest : (result || "") };
+        }
+        if (status.startsWith("skipped")) {
+            return { st: "skipped", badge: "Skipped", detail: status.includes(":") ? rest : "" };
+        }
+        if (status === "done") return { st: "done", badge: "Done", detail: result };
+        // a module's own words (a calendar handler's "nothing new"...)
+        return { st: "done", badge: "Done", detail: result || status };
+    },
+
+    // fork: jobs that run, then paused ones under their own heading
+    activeJobs() {
+        return this.jobs.filter(job => !job.paused);
+    },
+
+    pausedJobs() {
+        return this.jobs.filter(job => job.paused);
+    },
+
+    recent() {
+        return this.showAllRecent ? this.runs : this.runs.slice(0, CHECKIN_RECENT_ROWS);
+    },
+
+    moreRecent() {
+        return Math.max(0, this.runs.length - CHECKIN_RECENT_ROWS);
+    },
+
+    // fork: a Recent row opens its run's chat; one whose chat was deleted can't
+    canOpenRun(run) {
+        return !!(run && run.chat_id && run.chat_exists);
+    },
+
+    async openRun(run) {
+        if (!this.canOpenRun(run)) return;
+        await this.openChat({ chat_id: run.chat_id });
+    },
+
+    // fork: a card whose job has no chat yet (it hasn't run): clicking edits it, or for a
+    // module's job (a calendar reminder) does nothing; the card says "No results yet"
+    async openCard(job) {
+        if (!job) return;
+        if (job.chat_id) {
+            await this.openChat(job);
+            return;
+        }
+        if (job.editable) this.openEdit(job);
     },
 
     // fork: the day in the user's browser, for the date field
@@ -154,20 +301,198 @@ const SCHEDULER_PANEL = {
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     },
 
-    // fork: a day choice the menu doesn't have (eg. "mon,thu" set by the AI)
-    customDays() {
-        const days = this.form.days || "";
-        return this.dayOptions.some(([value]) => value === days) ? "" : days;
+    // fork: a new job's time: the next whole hour. The date stays empty, so the server
+    // picks the next time the clock shows it (a time already past today means tomorrow)
+    nextHour() {
+        const d = new Date();
+        d.setHours(d.getHours() + 1, 0, 0, 0);
+        return `${String(d.getHours()).padStart(2, "0")}:00`;
+    },
+
+    // fork: the starter chips and the Repeats switch's availability, once a page
+    async loadStarters() {
+        if (this._startersLoaded) return;
+        this._startersLoaded = true;
+        try {
+            const answer = await simpleApiFetch("/api/ext/scheduler/starters");
+            this.starters = Array.isArray(answer && answer.starters) ? answer.starters : [];
+            this.recurringAllowed = !(answer && answer.recurring_allowed === false);
+        } catch (e) {
+            this._startersLoaded = false;
+        }
+    },
+
+    // fork: day chips. A repeating job runs on the days picked (all seven: every day)
+    dayOn(index) {
+        return (this.form.daySet || []).includes(index);
+    },
+
+    toggleDay(index) {
+        const set = new Set(this.form.daySet || []);
+        if (set.has(index)) set.delete(index); else set.add(index);
+        this.form.daySet = [...set].sort((a, b) => a - b);
+    },
+
+    daysSummary() {
+        const days = this.form.daySet || [];
+        if (!days.length) return "Pick at least one day.";
+        const text = checkinDaysText(days);
+        if (!text) return "Every day";
+        if (text === "weekdays") return "Weekdays";
+        if (text === "weekends") return "Weekends";
+        return days.map(index => CHECKIN_DAY_LABELS[index]).join(", ");
+    },
+
+    // the form can be saved: something to do, and for a repeating clock job, a day
+    canSave() {
+        if (this.saving || !(this.form.text || "").trim()) return false;
+        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) return false;
+        return true;
+    },
+
+    setRecurring(on) {
+        if (on && !this.form.recurring && !this.recurringAllowed) return;
+        this.form.recurring = !!on;
+    },
+
+    _blankForm() {
+        return {
+            kind: "reminder", title: "", text: "", recurring: false,
+            mode: "clock", duration: "1h", time: this.nextHour(), date: "",
+            daySet: checkinDaySet(""),
+        };
     },
 
     openCreate() {
         this.editing = { id: null, editable: true };
-        this.form = {
-            kind: "reminder", title: "", text: "", recurring: false,
-            mode: "clock", duration: "1h", time: "09:00", date: this.today(), days: "",
-        };
+        this.form = this._blankForm();
+        this.preview = null;
         this.error = "";
+        this.loadStarters();
         Alpine.store("ui").openModal("scheduler_job");
+    },
+
+    // fork: a starter chip opens the form filled in; nothing is saved until Save
+    openStarter(starter) {
+        this.openCreate();
+        if (!starter) return;
+        Object.assign(this.form, {
+            kind: starter.kind === "task" ? "task" : "reminder",
+            title: starter.title || "",
+            text: starter.text || "",
+            recurring: !!starter.recurring && this.recurringAllowed,
+            mode: starter.mode || "clock",
+            duration: starter.duration || this.form.duration,
+            time: starter.time || this.form.time,
+            date: starter.date || "",
+            daySet: checkinDaySet(starter.days || ""),
+        });
+    },
+
+    // fork: the header popover is teleported so the scrolling panel cannot clip it
+    openPanelMenu() {
+        const btn = this.$refs?.panelMenuBtn;
+        if (btn && typeof btn.getBoundingClientRect === "function") {
+            const r = btn.getBoundingClientRect();
+            const width = 244;
+            this.headerMenuPos = {
+                top: r.bottom + 6,
+                left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
+            };
+        }
+        this.headerMenuOpen = true;
+    },
+
+    togglePanelMenu() {
+        if (this.headerMenuOpen) this.closePanelMenu();
+        else this.openPanelMenu();
+    },
+
+    closePanelMenu() {
+        this.headerMenuOpen = false;
+    },
+
+    notificationsState() {
+        return Alpine.store("notifications")?.state?.() || "off";
+    },
+
+    notificationsLabel() {
+        const state = this.notificationsState();
+        if (state === "on") return "Notifications are on";
+        if (state === "blocked") return "Notifications are blocked";
+        if (state === "unsupported") return "Notifications are not available here";
+        return "Notifications are off";
+    },
+
+    notificationsChip() {
+        const state = this.notificationsState();
+        if (state === "blocked") return "Notifications blocked";
+        if (state === "unsupported") return "No notifications";
+        return "Notifications off";
+    },
+
+    notificationsNeedAttention() {
+        return this.notificationsState() !== "on";
+    },
+
+    notificationsHint() {
+        const state = this.notificationsState();
+        if (state === "on") {
+            return Alpine.store("webpush")?.subscribed ? "Also when OpenLumara is closed." : "";
+        }
+        if (state === "blocked") return "Allow this site in your browser settings, then reload.";
+        if (state === "unsupported") {
+            const notes = Alpine.store("notifications");
+            return (notes?.isIOS?.() && !notes?.standalone?.())
+                ? "On iPhone and iPad, add OpenLumara to the Home Screen first."
+                : "This browser cannot show notifications.";
+        }
+        return "Alerts show a check-in's name and status, never what it found.";
+    },
+
+    async toggleNotifications() {
+        const notes = Alpine.store("notifications");
+        this.closePanelMenu();
+        if (!notes) return;
+        if (this.notificationsState() === "on") notes.setEnabled(false);
+        else await notes.turnOn();
+    },
+
+    async changePausedAll(event) {
+        const target = event.target;
+        const ok = await this.setPausedAll(target.checked);
+        if (!ok) target.checked = this.pausedAll;
+    },
+
+    async changeWelcome(event) {
+        const target = event.target;
+        const schedule = Alpine.store("schedule");
+        const ok = await schedule.setWelcome(target.checked);
+        if (!ok) target.checked = schedule.welcome.enabled;
+    },
+
+    // fork: the switch shows while there's something to pause, or it's on
+    showPauseAll() {
+        return this.pausedAll || this.jobs.some(job => job.repeats && job.editable !== false);
+    },
+
+    // fork: pauses every repeating job (one-off reminders still run); off resumes only the
+    // ones it paused
+    async setPausedAll(on) {
+        if (this.pausingAll) return false;
+        this.pausingAll = true;
+        this.error = "";
+        try {
+            const answer = await simpleApiPost("/api/ext/scheduler/pause_all", { paused: !!on });
+            this.pausedAll = !!(answer && answer.paused_all);
+            await this.load();
+            return true;
+        } catch (e) {
+            this.error = this.errorText(e);
+            return false;
+        } finally {
+            this.pausingAll = false;
+        }
     },
 
     openEdit(job) {
@@ -183,16 +508,63 @@ const SCHEDULER_PANEL = {
             duration: f.duration || "1h",
             time: f.time || "09:00",
             date: f.date || "",
-            days: f.days || "",
+            daySet: checkinDaySet(f.days || ""),
         };
+        this.preview = null;
         this.error = "";
+        this.loadStarters();
         Alpine.store("ui").openModal("scheduler_job");
     },
 
     closeModal() {
         this.editing = null;
         this.error = "";
+        this.preview = null;
+        clearTimeout(checkinPreview.timer);
+        checkinPreview.seq++;
         Alpine.store("ui").closeModal();
+    },
+
+    // fork: the next run and timezone for the form as it stands (a GET: nothing is
+    // saved). The modal's x-effect reads previewKey() and calls queuePreview() whenever a
+    // schedule field changes; the latest request wins. The counter and timer live outside
+    // the store, so the effect doesn't depend on what it writes
+    previewKey() {
+        const f = this.form || {};
+        return JSON.stringify([this.editing && this.editing.id, f.mode, !!f.recurring, f.duration, f.time,
+            f.date, f.daySet]);
+    },
+
+    queuePreview() {
+        if (!this.editing) return;
+        const seq = ++checkinPreview.seq;
+        clearTimeout(checkinPreview.timer);
+        checkinPreview.timer = setTimeout(() => this.loadPreview(seq), 250);
+    },
+
+    async loadPreview(seq = ++checkinPreview.seq) {
+        if (!this.editing) return;
+        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) {
+            this.preview = null;
+            return;
+        }
+        const p = this.payload();
+        const query = new URLSearchParams({
+            mode: p.mode, recurring: p.recurring ? "true" : "false",
+            duration: p.duration, time: p.time, date: p.date, days: p.days,
+        });
+        if (this.editing.id) query.set("id", this.editing.id);
+        try {
+            const answer = await simpleApiFetch(`/api/ext/scheduler/preview?${query}`);
+            if (seq !== checkinPreview.seq) return;
+            this.preview = {
+                text: `Next: ${answer.next_run_text} (${answer.timezone})`,
+                schedule: answer.schedule || "", error: "",
+            };
+        } catch (e) {
+            if (seq !== checkinPreview.seq) return;
+            this.preview = { text: "", schedule: "", error: this.errorText(e) };
+        }
     },
 
     payload() {
@@ -206,15 +578,21 @@ const SCHEDULER_PANEL = {
             duration: this.form.mode === "relative" ? this.form.duration : "",
             time: clock ? this.form.time : "",
             date: clock && !this.form.recurring ? this.form.date : "",
-            days: clock && this.form.recurring ? this.form.days : "",
+            days: clock && this.form.recurring ? checkinDaysText(this.form.daySet) : "",
         };
     },
 
-    async save() {
+    // fork: runNow (tasks: "Save & run now") also starts a run once it's saved, keeping
+    // the schedule as it is
+    async save({ runNow = false } = {}) {
         if (this.saving) return;
 
         if (!(this.form.text || "").trim()) {
             this.error = this.form.kind === "task" ? "say what the assistant should do" : "say what to remind you of";
+            return;
+        }
+        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) {
+            this.error = "pick at least one day";
             return;
         }
 
@@ -222,11 +600,16 @@ const SCHEDULER_PANEL = {
         this.error = "";
 
         try {
+            let saved;
             if (this.editing && this.editing.id) {
-                await simpleApiPost("/api/ext/scheduler/update", Object.assign({ id: this.editing.id }, this.payload()));
+                saved = await simpleApiPost("/api/ext/scheduler/update", Object.assign({ id: this.editing.id }, this.payload()));
             } else {
-                await simpleApiPost("/api/ext/scheduler/create", this.payload());
+                saved = await simpleApiPost("/api/ext/scheduler/create", this.payload());
             }
+            const id = (saved && saved.id) || (this.editing && this.editing.id);
+            // saved: trying again (a run that couldn't start) must not make a second job
+            if (id && this.editing && !this.editing.id) this.editing = { ...this.editing, id };
+            if (runNow && id) await simpleApiPost("/api/ext/scheduler/run", { id });
 
             await this.load();
             this.closeModal();
@@ -252,6 +635,18 @@ const SCHEDULER_PANEL = {
 
     async runNow(job) {
         await this._act(job, "/api/ext/scheduler/run", { id: job.id });
+    },
+
+    // fork: takes back an "always allow" given when answering one of the job's requests
+    async revokeStanding(job, label) {
+        await this._act(job, "/api/ext/scheduler/revoke_standing", { id: job.id, label });
+    },
+
+    // fork: the job's request waiting for the user's OK (the core schedule store has them)
+    pendingApproval(job) {
+        const schedule = Alpine.store("schedule");
+        return job && schedule && typeof schedule.pendingForJob === "function"
+            ? schedule.pendingForJob(job.id) : null;
     },
 
     async _act(job, url, body) {
@@ -303,12 +698,20 @@ document.addEventListener("alpine:init", () => {
 const CHECKIN_PANEL_PAGE = 50;
 const CHECKIN_PANEL_MAX_PAGES = 20;
 
+// fork: the category's name comes from the server (core.scheduler.CHECKINS_CATEGORY,
+// on <html data-checkins-category>)
+function _checkinPanelCategory() {
+    return document.documentElement.getAttribute("data-checkins-category") || "";
+}
+
 async function _checkinPanelChats() {
     const chats = [];
     const seen = new Set();
+    const category = _checkinPanelCategory();
+    if (!category) return chats;
     for (let page = 0; page < CHECKIN_PANEL_MAX_PAGES; page++) {
         const listed = await simpleApiFetch(
-            `/api/chats?offset=${chats.length}&limit=${CHECKIN_PANEL_PAGE}&category=Check-ins`);
+            `/api/chats?offset=${chats.length}&limit=${CHECKIN_PANEL_PAGE}&category=${encodeURIComponent(category)}`);
         const rows = Array.isArray(listed) ? listed : ((listed && listed.messages) || []);
         // a chat that moved up a page between requests is listed once
         for (const chat of rows) {

@@ -62,7 +62,8 @@
                 title="Chats"
                 @click="setTab('')">
                 {% include 'svg/chat.svg' %}
-                <span class="tab-dot" x-show="$store.chat.panelUnread('chats')" x-cloak></span>
+                <span class="tab-dot" x-cloak :class="{ 'important': $store.ui.approvalDot('') }"
+                      x-show="$store.ui.approvalDot('') || $store.chat.panelUnread('chats')"></span>
             </button>
 
             {% for panel in extension_sidebars() %}
@@ -72,8 +73,9 @@
                 @click="setTab('{{ panel.module }}/{{ panel.name }}')">
                 {{ panel.icon }}
                 {# the Check-ins and Meetings panels list reserved chats: carry their unread dots #}
-                <span class="tab-dot" x-cloak
-                      x-show="$store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}') && $store.chat.panelUnread($store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}'))"></span>
+                {# fork: amber while a scheduled run waits for the user's OK #}
+                <span class="tab-dot" x-cloak :class="{ 'important': $store.ui.approvalDot('{{ panel.module }}/{{ panel.name }}') }"
+                      x-show="$store.ui.approvalDot('{{ panel.module }}/{{ panel.name }}') || ($store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}') && $store.chat.panelUnread($store.ui.chatPanelForTab('{{ panel.module }}/{{ panel.name }}')))"></span>
             </button>
             {% endfor %}
         </div>

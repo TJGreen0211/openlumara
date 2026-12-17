@@ -4,13 +4,23 @@
 {# fork: the user's own reminders and tasks (core/scheduler.py). Each card names its kind,
    with pause / run now / open chat (from Settings > Schedule, which this replaces); calendar
    reminders can't be edited here. Earlier holds the welcome chat and old Check-ins chats.
-   The Check-ins welcome switch is at the bottom. #}
+    The Check-ins options are in the header menu; the footer stays for errors. #}
 {# fork: refreshed each time the tab is shown: chats may have been read, moved or
    deleted from the Chats tab meanwhile #}
 <div class="sched-panel" x-data="schedulerPanelComponent()" x-intersect.enter="refresh(true)">
 
     <div class="sched-header">
         <span class="sched-title">Check-ins</span>
+        <div class="sched-header-state">
+            <button type="button" class="sched-state-chip" x-show="pausedAll" x-cloak
+                    title="Repeating check-ins are paused"
+                    aria-label="Repeating check-ins are paused. Open Check-ins options"
+                    @click="openPanelMenu()">Paused</button>
+            <button type="button" class="sched-state-chip" x-show="notificationsNeedAttention()" x-cloak
+                    :title="notificationsLabel()"
+                    :aria-label="`${notificationsLabel()}. Open Check-ins options`"
+                    @click="openPanelMenu()" x-text="notificationsChip()"></button>
+        </div>
         <div class="sched-header-actions">
             <button type="button" class="sched-icon-btn" title="Add job" @click="openCreate()">
                 {% include 'svg/add.svg' %}
@@ -18,8 +28,60 @@
             <button type="button" class="sched-icon-btn" title="Refresh" @click="refresh(true)">
                 {% include 'svg/reload.svg' %}
             </button>
+            <button type="button" class="sched-icon-btn" x-ref="panelMenuBtn"
+                    :class="{ active: headerMenuOpen }" :aria-expanded="headerMenuOpen"
+                    aria-haspopup="true" aria-controls="sched-panel-menu"
+                    title="Check-ins options" aria-label="Check-ins options"
+                    @click="togglePanelMenu()">
+                {% include 'svg/kebab.svg' %}
+            </button>
         </div>
     </div>
+
+    {# fork: notifications, pause-all and the welcome chat live here instead of in the
+       list footer. The menu is teleported so the scrolling panel cannot clip it. #}
+    <template x-teleport="body">
+        <div class="chat-item-menu-backdrop" x-show="headerMenuOpen" x-cloak @click="closePanelMenu()"></div>
+    </template>
+    <template x-teleport="body">
+        <div id="sched-panel-menu" class="chat-item-menu sched-panel-menu" x-show="headerMenuOpen" x-cloak
+             :style="{ top: headerMenuPos.top + 'px', left: headerMenuPos.left + 'px' }"
+             role="group" aria-label="Check-ins options"
+             @click.stop @keydown.escape.window="closePanelMenu()">
+            <div class="sched-menu-section">
+                <span class="sched-menu-label">Notifications</span>
+                <p class="sched-menu-status" x-text="notificationsLabel()"></p>
+                <p class="sched-menu-hint" x-show="notificationsHint()" x-text="notificationsHint()"></p>
+                <button type="button" class="sched-menu-action"
+                        x-text="notificationsState() === 'on' ? 'Turn off notifications' : 'Turn on notifications'"
+                        :aria-label="notificationsState() === 'on' ? 'Turn off notifications' : 'Turn on notifications'"
+                        @click="await toggleNotifications()"></button>
+            </div>
+            <div class="sched-menu-section" x-show="showPauseAll()" x-cloak>
+                <span class="sched-menu-label">Repeating check-ins</span>
+                <label class="sched-menu-toggle">
+                    <input type="checkbox" role="switch" :checked="pausedAll" :disabled="pausingAll"
+                           @change="await changePausedAll($event)">
+                    <span class="sched-switch" aria-hidden="true"></span>
+                    <span>Pause repeating check-ins</span>
+                </label>
+                <p class="sched-menu-hint" x-show="pausedAll">
+                    One-off reminders still run. Turning this off resumes only the ones it paused.
+                </p>
+            </div>
+            <div class="sched-menu-section" x-show="$store.schedule.welcome.available" x-cloak>
+                <span class="sched-menu-label">Welcome chat</span>
+                <label class="sched-menu-toggle">
+                    <input type="checkbox" role="switch" :checked="$store.schedule.welcome.enabled"
+                           :disabled="$store.schedule.welcomeSaving" @change="await changeWelcome($event)">
+                    <span class="sched-switch" aria-hidden="true"></span>
+                    <span>Show welcome chat in Check-ins</span>
+                </label>
+                <button type="button" class="sched-menu-action" x-show="$store.schedule.welcome.chat_id"
+                        @click="closePanelMenu(); $store.schedule.openWelcome()">Open welcome chat</button>
+            </div>
+        </div>
+    </template>
 
     <div class="sched-list">
         <template x-if="loading">
@@ -30,35 +92,53 @@
             <div class="sched-empty">
                 no scheduled jobs
                 <span class="sched-hint">add one with +, or ask in any chat: "remind me to call Sam at 3pm"</span>
+                {# fork: the welcome chat's examples for this server's modules; each opens the
+                   form filled in, and nothing is saved until Save #}
+                <div class="sched-starters" x-show="starters.length">
+                    <span class="sched-hint">or start from one of these:</span>
+                    <div class="sched-starter-chips">
+                        <template x-for="starter in starters" :key="starter.label">
+                            <button type="button" class="sched-starter-chip" @click="openStarter(starter)"
+                                    :title="starter.text">
+                                <span class="sched-kind" x-text="starter.kind === 'task' ? 'Task' : 'Reminder'"></span>
+                                <span x-text="starter.label"></span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
             </div>
         </template>
 
-        {# fork: job cards keep the Chats card shape: title, date, unread dot and item menu #}
-        <template x-for="job in jobs" :key="job.id">
+        {# fork: job cards keep the Chats card shape: title, date, unread dot and item menu.
+           Paused jobs come last, under their own heading #}
+        <template x-for="job in [...activeJobs(), ...pausedJobs()]" :key="job.id">
+            <div class="sched-job-slot">
+            <template x-if="job.paused && pausedJobs()[0] === job">
+                <div class="sched-section-title">Paused</div>
+            </template>
             <article class="sched-card sidebar-list-card chat-card"
                      :class="{ paused: job.paused, 'is-active': job.chat_id && job.chat_id === $store.chat.selectedChat }"
                      x-data="checkinJobView(job)"
                      @click.outside="closeMenu()"
                      @keydown.escape.window="if (menuOpen) closeMenu()"
-                     @click="
-                         if (job.chat_id) {
-                             await $store.schedulerPanel.openChat(job);
-                             if ($store.ui.isMobile) { $store.ui.closeSidebar(); }
-                         }
-                     ">
+                     @click="await $store.schedulerPanel.openCard(job)">
                 <div>
                     <div class="title-row">
-                        <span class="unread-dot" x-show="unread(job)" title="New result" aria-label="New result"></span>
+                        {# fork: amber while a run waits for the user's OK; a new result keeps the accent dot #}
+                        <span class="unread-dot important" x-show="$store.schedulerPanel.pendingApproval(job)"
+                              title="Needs your OK" aria-label="Needs your OK"></span>
+                        <span class="unread-dot" x-show="!$store.schedulerPanel.pendingApproval(job) && unread(job)"
+                              title="New result" aria-label="New result"></span>
                         <span class="title" x-text="job.title || job.text || 'Scheduled job'"></span>
                         <span class="sched-kind" x-text="kindLabel(job)"></span>
                         <div class="item-actions" @click.stop>
                             <template x-if="job.chat_id && $store.runs.isBusy(job.chat_id)">
-                                <span class="run-badge" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding:1px 5px;border-radius:999px;background:rgba(99,102,241,.18);color:#a5b4fc;font-size:10px;line-height:1.4"
+                                <span class="run-badge"
                                       :title="$store.runs.activeRunIds(job.chat_id).length ? 'Generating in this chat' : 'Queued in this chat'">
                                     <span x-text="$store.runs.activeRunIds(job.chat_id).length ? 'Running' : 'Queued'"></span>
                                     <button type="button" @click.stop="await $store.chat.stopGenerationOnChat(job.chat_id)"
                                             title="Stop this chat's run" aria-label="Stop this chat's run"
-                                            style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:#a5b4fc;color:#1e1b4b;cursor:pointer">
+                                            class="run-badge-stop">
                                         <svg viewBox="0 0 10 10" width="7" height="7" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>
                                     </button>
                                 </span>
@@ -72,9 +152,29 @@
                     </div>
 
                     <span class="date" x-text="jobDate(job)"></span>
-                    <p class="sched-detail" x-show="job.text && job.text !== job.title" x-text="job.text"></p>
                     <div class="sched-next" x-show="job.schedule" x-text="job.schedule"></div>
-                    <div class="sched-error" x-show="lastError(job)" x-text="lastError(job)"></div>
+                    {# fork: the last run: a status pill, then its detail (the result's start,
+                       or why it failed). A job that hasn't run has no chat yet: Run now from here #}
+                    <p class="sched-result" x-data="{ get rs() { return $store.schedulerPanel.runStatus(job) } }"
+                       :class="rs.st">
+                        <span class="sched-status" :class="rs.st" x-text="rs.badge"></span>
+                        <span x-text="rs.detail"></span>
+                        <template x-if="!job.chat_id && rs.st === 'fresh'">
+                            <button type="button" class="sched-link" @click.stop="await $store.schedulerPanel.runNow(job)">Run now</button>
+                        </template>
+                    </p>
+                    {# fork: what the user said this job may always do; x takes it back #}
+                    <div class="sched-standing" x-show="(job.standing || []).length" @click.stop>
+                        <span class="sched-hint">Always allowed:</span>
+                        <template x-for="label in job.standing || []" :key="label">
+                            <span class="sched-standing-chip">
+                                <span x-text="label"></span>
+                                <button type="button" :title="`Stop always allowing ${label}`"
+                                        :aria-label="`Stop always allowing ${label}`"
+                                        @click.stop="await $store.schedulerPanel.revokeStanding(job, label)">&times;</button>
+                            </span>
+                        </template>
+                    </div>
                 </div>
 
                 <template x-teleport="body">
@@ -109,6 +209,39 @@
                     </div>
                 </template>
             </article>
+            </div>
+        </template>
+
+        {# fork: what ran lately, newest first, one-offs included (their job is gone).
+           A row opens its run's chat; one whose chat was deleted can't be opened #}
+        <template x-if="runs.length">
+            <div class="sched-recent">
+                <div class="sched-section-title">Recent</div>
+                <template x-for="run in recent()" :key="run.id">
+                    <div class="sched-recent-row sidebar-list-card chat-card"
+                         :class="{ 'is-active': run.chat_id && run.chat_id === $store.chat.selectedChat,
+                                   'no-chat': !canOpenRun(run) }"
+                         :tabindex="canOpenRun(run) ? 0 : -1"
+                         :role="canOpenRun(run) ? 'button' : null"
+                         :title="canOpenRun(run) ? 'Open its chat' : (run.chat_id ? 'Its chat was deleted' : '')"
+                         @click="await openRun(run)"
+                         @keydown.enter="await openRun(run)">
+                        <div>
+                            <div class="title-row">
+                                <span class="title" x-text="run.title || 'Scheduled job'"></span>
+                                <span class="when" x-text="run.time_text"></span>
+                            </div>
+                            <p class="sched-result" x-data="{ get rs() { return $store.schedulerPanel.runRowStatus(run) } }">
+                                <span class="sched-status" :class="rs.st" x-text="rs.badge"></span>
+                                <span x-text="rs.detail"></span>
+                            </p>
+                        </div>
+                    </div>
+                </template>
+                <button type="button" class="sched-link sched-more" x-show="moreRecent() > 0"
+                        @click="showAllRecent = !showAllRecent"
+                        x-text="showAllRecent ? 'show fewer' : `show ${moreRecent()} more`"></button>
+            </div>
         </template>
 
         {# fork: welcome and leftover Check-ins chats use the same card, date group and
@@ -130,12 +263,14 @@
                         <span class="sidebar-list-group-title" x-text="group.label"></span>
                         <span class="sidebar-list-group-count" x-text="group.chats.length" aria-hidden="true"></span>
                     </button>
+                    {# fork: a folded group still shows the open chat and unread chats, as in Chats #}
                     <div class="sidebar-list-group-chats" :id="`sidebar-group-${group.id}`"
-                         x-show="!isGroupCollapsed(group.key)">
+                         x-show="groupShowsChats(group)">
                     <template x-for="chat in group.chats" :key="chat.id">
                         <div class="sched-earlier-row sidebar-list-card chat-card"
                              :class="{ 'is-active': chat.id === $store.chat.selectedChat, 'renaming': renaming }"
                              x-data="checkinChatView(chat)"
+                             x-show="chatShownInGroup(group, chat)"
                              :id="`checkin-chat-${chat.id}`"
                              @click.outside="closeMenu()"
                              @keydown.escape.window="if (menuOpen) closeMenu()"
@@ -160,12 +295,12 @@
                                         <span class="title" x-text="chat.title || 'Check-in'"></span>
                                         <div class="item-actions" @click.stop>
                                             <template x-if="$store.runs.isBusy(chat.id)">
-                                                <span class="run-badge" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding:1px 5px;border-radius:999px;background:rgba(99,102,241,.18);color:#a5b4fc;font-size:10px;line-height:1.4"
+                                                <span class="run-badge"
                                                       :title="$store.runs.activeRunIds(chat.id).length ? 'Generating in this chat' : 'Queued in this chat'">
                                                     <span x-text="$store.runs.activeRunIds(chat.id).length ? 'Running' : 'Queued'"></span>
                                                     <button type="button" @click.stop="await $store.chat.stopGenerationOnChat(chat.id)"
                                                             title="Stop this chat's run" aria-label="Stop this chat's run"
-                                                            style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;padding:0;border:0;border-radius:50%;background:#a5b4fc;color:#1e1b4b;cursor:pointer">
+                                                            class="run-badge-stop">
                                                         <svg viewBox="0 0 10 10" width="7" height="7" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>
                                                     </button>
                                                 </span>
@@ -270,16 +405,6 @@
 
     <div class="sched-footer" x-show="error" x-text="error"></div>
 
-    {# fork: the Check-ins welcome chat (core: $store.schedule) #}
-    <div class="sched-welcome" x-show="$store.schedule.welcome.available">
-        <label class="sched-check-row">
-            <input type="checkbox" :checked="$store.schedule.welcome.enabled" :disabled="$store.schedule.welcomeSaving"
-                   @change="await $store.schedule.setWelcome($event.target.checked); $event.target.checked = $store.schedule.welcome.enabled">
-            <span>welcome chat in Check-ins</span>
-        </label>
-        <button type="button" class="sched-link" x-show="$store.schedule.welcome.chat_id"
-                @click="$store.schedule.openWelcome()">open</button>
-    </div>
-    <div class="sched-footer" x-show="$store.schedule.welcome.available && $store.schedule.error"
-         x-text="$store.schedule.error"></div>
+    <div class="sched-footer" x-show="error || ($store.schedule.welcome.available && $store.schedule.error)"
+         x-text="error || $store.schedule.error"></div>
 </div>

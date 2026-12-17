@@ -108,7 +108,7 @@ class Lists(core.module.Module):
 #
 #         return self.result("list deleted!")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete a list")
     async def delete(self, category: str, list_name: str):
         """Deletes a list. ONLY use if user explicitly asks."""
         if not self._verify_target(category, list_name):
@@ -225,7 +225,7 @@ class Lists(core.module.Module):
 
         return self.result("list item edited!")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete an item from a list")
     async def delete_item(self, category: str, list_name: str, item_starts_with: str):
         if not self._verify_target(category, list_name):
             return self.result("that list doesn't exist")

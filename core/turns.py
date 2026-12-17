@@ -99,15 +99,22 @@ class TurnCollector:
                 continue
             
             response_map = {}
+            # fork: a scheduled run's call that waits for the user's OK (the request's id)
+            approval_map = {}
             for msg in turn["messages"]:
                 if msg.get("role") == 'tool' and msg.get("tool_call_id"):
                     response_map[msg["tool_call_id"]] = msg.get("content")
+                    approval = (msg.get("_metadata") or {}).get("approval")
+                    if approval:
+                        approval_map[msg["tool_call_id"]] = approval
 
             for msg in turn["messages"]:
                 if msg.get("tool_calls"):
                     for tool in msg["tool_calls"]:
                         if tool.get("id") in response_map:
                             tool["response"] = response_map[tool["id"]]
+                        if tool.get("id") in approval_map:
+                            tool["approval"] = approval_map[tool["id"]]
                             
         return turns
 

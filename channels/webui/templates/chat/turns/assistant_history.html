@@ -9,7 +9,13 @@
         <div>
             <template x-if="$store.chat.editingMessageIndex !== turn.last_message_index">
                 <div>
-                    <div class="content" x-html="message._metadata?.is_cmd ? escapeHtml(message.content) : renderMarkdown(message.content)" :class="{'command': message._metadata?.is_cmd}"></div>
+                    {# fork: a scheduled run with nothing new (core.scheduler QUIET_REPLY) is a note #}
+                    <template x-if="message._metadata?.quiet">
+                        <div class="run-note quiet">Nothing new this time, so no dot and no notification.</div>
+                    </template>
+                    <template x-if="!message._metadata?.quiet">
+                        <div class="content" x-html="message._metadata?.is_cmd ? escapeHtml(message.content) : renderMarkdown(message.content)" :class="{'command': message._metadata?.is_cmd}"></div>
+                    </template>
                 </div>
             </template>
             <template x-if="$store.chat.editingMessageIndex === turn.last_message_index">

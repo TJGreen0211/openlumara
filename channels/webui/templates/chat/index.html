@@ -210,5 +210,7 @@
 <!-- short non-blocking notices ($store.ui.notify), e.g. an action that couldn't reach the server -->
 <div id="ui-notice" role="status" aria-live="polite" x-cloak x-show="$store.ui.notice" x-transition.opacity>
     <span x-text="$store.ui.notice"></span>
+    <button type="button" class="notice-action" x-show="$store.ui.noticeAction" x-text="$store.ui.noticeAction?.label"
+            @click="$store.ui.runNoticeAction()"></button>
     <button type="button" @click="$store.ui.dismissNotice()" aria-label="Dismiss">Dismiss</button>
 </div>

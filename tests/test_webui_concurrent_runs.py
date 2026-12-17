@@ -361,6 +361,31 @@ class WebuiConcurrentRunsTest(unittest.IsolatedAsyncioTestCase):
             gate.set()
             self.uctx.chat.get_messages = original
 
+    async def test_stopping_a_follow_up_stops_the_call_the_user_allowed(self):
+        # a scheduled follow-up runs the allowed call first: Stop (or deleting the chat,
+        # which stops its runs and waits) must stop it, and the reply must never start
+        entered, stopped = asyncio.Event(), []
+
+        async def allowed_call(channel):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.append(True)
+                raise
+        done = []
+        await self.manager.start_stream(self.channel, self.chat_a, "FOLLOW", ws_username="u", run_id="run-f",
+                                        sid="sid-1", client_id="tab-1", before=allowed_call, on_done=done.append)
+        self.assertTrue(await self._wait(lambda: entered.is_set()))
+        await self.manager.cancel_chat_runs("u", self.chat_a)
+        # stop() waited for the call to stop: nothing of the run is left to write
+        self.assertEqual(stopped, [True])
+        self.assertTrue(await self._wait(lambda: done))
+        self.assertEqual(done[0]["final_status"], "cancelled")
+        self.assertEqual(len(self._events("run_cancelled")), 1)
+        self.assertEqual(self.channel.seen_tools, [], "the reply never started")
+        self.assertEqual(self.manager.runs, {})
+
     async def test_same_chat_sends_queue_and_queued_cancel_returns_text(self):
         await self._start(self.chat_a, "run-1", "first")
         await self._start(self.chat_a, "run-2", "second")
@@ -584,6 +609,231 @@ class CheckinsWelcomeTest(unittest.IsolatedAsyncioTestCase):
         self.module.config["checkins_welcome"] = True
         self.webui.manager.modules = {}
         self.assertFalse(await self._ensure())
+
+
+class FakeScheduler:
+    """records finish_run() as core.scheduler.Scheduler would get it"""
+
+    def __init__(self):
+        self.finished = []
+        self.parked = {}
+        self.announced = []
+
+    def finish_run(self, owner, run_id, status, result=None, job_id=None, chat_id=None):
+        self.finished.append((owner, run_id, status, result))
+        return True
+
+    def parked_for_run(self, owner, run_id):
+        return self.parked.get(run_id)
+
+    def announce(self, owner, result):
+        self.announced.append((owner, result))
+
+
+class ScheduledWebui(FakeChannel):
+    """the real Webui.scheduled_task on a fake channel: the task's message goes in, the
+    reply comes once `gate` opens"""
+    scheduled_task = webui_mod.Webui.scheduled_task
+    _scheduled_task_done = webui_mod.Webui._scheduled_task_done
+    _scheduled_reply = staticmethod(webui_mod.Webui._scheduled_reply)
+    _scheduled_result = webui_mod.Webui._scheduled_result
+
+    def __init__(self):
+        super().__init__()
+        self.manager.scheduler = FakeScheduler()
+        self.gate = asyncio.Event()
+        self.unread = []
+        self.chat_id = None
+        self.reply_text = "Two urgent:   the Acme invoice\nand Sam's call."
+
+    async def _scheduled_chat(self, job):
+        return self.user_contexts["u"], self.chat_id
+
+    async def _scheduled_unread(self, owner, uctx, chat_id):
+        self.unread.append((owner, chat_id))
+
+    async def send_stream(self, message, files=None, commands_authorized=False, cancel_token=None):
+        history = _core.context.get_execution(channel=self).messages
+        await history.add({"role": "user", "content": message})
+        index = len(await history.get()) - 1
+        yield {"type": "token", "content": {"type": "user_message", "content": message, "index": index}}
+        if message == "FAIL":
+            yield {"type": "token", "content": {"type": "error", "content": "the model server didn't answer"}}
+            return
+        await self.gate.wait()
+        await history.add({"role": "assistant", "content": self.reply_text})
+        yield {"type": "token", "content": {"type": "content", "content": "Two urgent"}}
+
+
+class ScheduledTaskResultTest(unittest.IsolatedAsyncioTestCase):
+    """Webui.scheduled_task: the run's end records status, excerpt and unread, also when it
+    ends after the scheduler stopped waiting (plan phase 1, item 2)"""
+
+    async def asyncSetUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_webui_sched_")
+        self._saved = dict(vars(_core.scheduler))
+        real = _load("ol_wcon_scheduler", "core/scheduler.py")
+        for name in ("STILL_RUNNING", "QUIET", "is_quiet", "excerpt", "NEEDS_APPROVAL", "approval_summary"):
+            setattr(_core.scheduler, name, getattr(real, name))
+        _core.scheduler.RUN_WAIT_SECONDS = 0.2
+        self.webui = ScheduledWebui()
+        uctx = await self.webui._get_user_context("u")
+        self.webui.context = uctx
+        self.webui.chat_id = await uctx.chat.new(title="Inbox check")
+        self.manager = webui_mod.WebSocketManager(self.webui)
+        self.webui.websocket_manager = self.manager
+
+        self.broadcasts = []
+
+        async def record(message, username=None, admins_only=False):
+            self.broadcasts.append((username, message))
+
+        self.manager.broadcast = record
+        self.job = {"id": "job1", "owner": "u", "title": "Inbox check"}
+
+    def _results(self):
+        return [(user, m) for user, m in self.broadcasts if m.get("type") == "scheduled_result"]
+
+    async def asyncTearDown(self):
+        await self.manager.cancel_all_runs()
+        vars(_core.scheduler).clear()
+        vars(_core.scheduler).update(self._saved)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    async def _until(self, predicate, timeout=2):
+        for _ in range(int(timeout / 0.01)):
+            if predicate():
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async def test_a_run_that_ends_in_time_reports_its_reply(self):
+        self.webui.gate.set()
+        outcome = await self.webui.scheduled_task(self.job, "TASK", [], run_id="r1")
+        self.assertEqual(outcome["status"], "done")
+        self.assertTrue(outcome["result"].startswith("Two urgent"))
+        self.assertEqual(self.webui.unread, [("u", self.webui.chat_id)])
+        self.assertEqual([f[:3] for f in self.webui.manager.scheduler.finished], [("u", "r1", "done")])
+
+    async def test_a_long_run_still_lands_its_result_after_the_wait(self):
+        outcome = await self.webui.scheduled_task(self.job, "TASK", [], run_id="r2")
+        self.assertEqual(outcome, "still running")
+        self.assertEqual(self.webui.unread, [])
+        self.webui.gate.set()
+        self.assertTrue(await self._until(lambda: self.webui.manager.scheduler.finished))
+        (owner, run_id, status, result), = self.webui.manager.scheduler.finished
+        self.assertEqual((owner, run_id, status), ("u", "r2", "done"))
+        self.assertIn("Acme invoice", result)
+        self.assertEqual(self.webui.unread, [("u", self.webui.chat_id)])
+
+    async def test_a_quiet_run_stays_in_the_chat_without_a_dot(self):
+        self.webui.reply_text = "NOTHING_NEW"
+        self.webui.gate.set()
+        outcome = await self.webui.scheduled_task(self.job, "TASK", [], run_id="r4")
+        self.assertEqual(outcome, {"status": "quiet", "result": None})
+        self.assertEqual(self.webui.unread, [])
+        self.assertEqual([f[2] for f in self.webui.manager.scheduler.finished], ["quiet"])
+        history = await self.webui.user_contexts["u"].chat.get_messages(self.webui.chat_id)
+        reply = (await history.get())[-1]
+        self.assertEqual((reply["content"], reply["_metadata"].get("quiet")), ("NOTHING_NEW", True))
+
+    async def test_a_failed_run_is_never_quiet(self):
+        outcome = await self.webui.scheduled_task(self.job, "FAIL", [], run_id="r5")
+        self.assertTrue(outcome["status"].startswith("error"))
+        self.assertEqual(self.webui.unread, [("u", self.webui.chat_id)])
+
+    async def test_a_result_tells_the_owners_tabs(self):
+        # phase 3: the toast and the browser notification. Only the owner's sockets get it,
+        # its tag is the run id, and the excerpt is there for the in-app toast
+        self.webui.gate.set()
+        await self.webui.scheduled_task(self.job, "TASK", [], run_id="r6")
+        (user, message), = self._results()
+        self.assertEqual(user, "u")
+        self.assertEqual((message["run_id"], message["job_id"], message["title"], message["status"],
+                          message["chat_id"]), ("r6", "job1", "Inbox check", "done", self.webui.chat_id))
+        self.assertEqual(message["excerpt"], "Two urgent: the Acme invoice and Sam's call.")
+        # phase 6: modules (Web Push) hear of it too, without what the run found
+        (owner, announced), = self.webui.manager.scheduler.announced
+        self.assertEqual(owner, "u")
+        self.assertEqual(announced, {k: message[k] for k in ("run_id", "job_id", "title", "status", "chat_id",
+                                                             "approval_id")})
+        self.assertNotIn("excerpt", announced)
+
+    async def test_a_run_that_waits_for_the_users_ok_says_so(self):
+        # phase 5: the run stopped at a call that waits; the card, unread dot and
+        # notification say it needs the user's OK, with the request's id for Review
+        self.webui.manager.scheduler.parked["r10"] = {
+            "id": "appr-1", "tool": "http_get", "reason": "send a web request", "args": {"url": "https://x.example"}}
+        self.webui.gate.set()
+        outcome = await self.webui.scheduled_task(self.job, "TASK", [], run_id="r10")
+        self.assertEqual(outcome, {"status": "needs approval",
+                                   "result": "Wants to send a web request: http_get https://x.example"})
+        (owner, run_id, status, result), = self.webui.manager.scheduler.finished
+        self.assertEqual((run_id, status), ("r10", "needs approval"))
+        (_, message), = self._results()
+        self.assertEqual((message["status"], message["approval_id"]), ("needs approval", "appr-1"))
+        self.assertEqual(len(self.webui.unread), 1)
+
+    async def test_a_quiet_run_tells_nobody(self):
+        self.webui.reply_text = "NOTHING_NEW"
+        self.webui.gate.set()
+        await self.webui.scheduled_task(self.job, "TASK", [], run_id="r7")
+        self.assertEqual(self._results(), [])
+
+    async def test_a_failure_is_announced_as_failed(self):
+        await self.webui.scheduled_task(self.job, "FAIL", [], run_id="r8")
+        (_, message), = self._results()
+        self.assertEqual(message["status"], "error")
+
+    async def test_a_late_result_is_announced_when_it_lands(self):
+        self.assertEqual(await self.webui.scheduled_task(self.job, "TASK", [], run_id="r9"), "still running")
+        self.assertEqual(self._results(), [])
+        self.webui.gate.set()
+        self.assertTrue(await self._until(lambda: self._results()))
+        self.assertEqual(self._results()[0][1]["run_id"], "r9")
+
+    async def test_a_reminder_is_announced_with_its_run(self):
+        pushed = []
+
+        async def push(message, username=None, chat_id=None):
+            pushed.append((username, chat_id, message))
+        self.webui.push = push
+        self.webui.scheduled_message = types.MethodType(webui_mod.Webui.scheduled_message, self.webui)
+        self.webui._scheduled_result = types.MethodType(webui_mod.Webui._scheduled_result, self.webui)
+        reminder = {**self.job, "kind": "reminder", "text": "take the pills"}
+        await self.webui.scheduled_message(reminder, "Reminder: take the pills", run_id="r10")
+        (_, message), = self._results()
+        self.assertEqual((message["run_id"], message["status"], message["excerpt"]), ("r10", "done", "take the pills"))
+        # a calendar note comes without a run: it still gets an id for the tag
+        await self.webui.scheduled_message(self.job, "Calendar: dentist", run_id=None)
+        self.assertTrue(self._results()[1][1]["run_id"])
+
+    async def test_an_expired_request_is_announced_as_expired_on_its_run(self):
+        pushed = []
+
+        async def push(message, username=None, chat_id=None):
+            pushed.append(message)
+        self.webui.push = push
+        self.webui.scheduled_message = types.MethodType(webui_mod.Webui.scheduled_message, self.webui)
+        self.webui._scheduled_result = types.MethodType(webui_mod.Webui._scheduled_result, self.webui)
+        await self.webui.scheduled_message(self.job, "The request expired.", run_id="r12", status="expired")
+        (_, message), = self._results()
+        # the run that asked: its notification replaces the "Needs your OK" one
+        self.assertEqual((message["run_id"], message["status"]), ("r12", "expired"))
+        self.assertEqual(self.webui.manager.scheduler.announced[0][1]["status"], "expired")
+
+    def test_only_someone_who_can_log_in_can_be_asked(self):
+        can_ask = webui_mod.Webui.can_ask_approval
+        login_on = types.SimpleNamespace(config={"require_login": True})
+        self.assertTrue(can_ask(login_on, "alice"))
+        # a job with no user, with login on: nobody can answer it
+        self.assertFalse(can_ask(login_on, None))
+        self.assertTrue(can_ask(types.SimpleNamespace(config={"require_login": False}), None))
+
+    async def test_a_failed_run_reports_the_error(self):
+        outcome = await self.webui.scheduled_task(self.job, "FAIL", [], run_id="r3")
+        self.assertEqual(outcome["status"], "error: the model server didn't answer")
+        self.assertEqual(outcome["result"], "the model server didn't answer")
 
 
 class BuiltInCategoryTest(unittest.TestCase):

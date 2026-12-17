@@ -103,6 +103,11 @@
         animation: textShimmer 3s linear infinite;
     }
 
+    /* fork: a scheduled run's call waits for the user's OK */
+    &.needs-approval .steps-label {
+        color: var(--important);
+    }
+
     /* expanded: the steps hang off a thin timeline under the header */
     .steps-body {
         display: flex;

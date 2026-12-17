@@ -80,6 +80,28 @@ def move_setting_keys(config_dict):
             new[new_key] = value
 
 
+def migrate_blocked_modules(config_dict):
+    """fork: the scheduler's blocked_modules list became approval_policy (module -> allow,
+    ask or block). Run before the schema sync prunes the old key. A list that is still the
+    old default becomes the new default policy (those modules ask); a list the admin
+    changed keeps each listed module blocked, and the rest of the default still asks"""
+    scheduler = _setting_section(config_dict, ("modules", "settings", "scheduler")) \
+        if isinstance(config_dict, dict) else None
+    if not isinstance(scheduler, dict) or "blocked_modules" not in scheduler:
+        return
+    blocked = scheduler.pop("blocked_modules")
+    if "approval_policy" in scheduler:
+        return
+    if not isinstance(blocked, list):
+        return
+    names = [str(name).strip().lower() for name in blocked if str(name).strip()]
+    if sorted(names) == sorted(core.scheduler.DEFAULT_BLOCKED_MODULES):
+        return  # the schema sync fills in the default policy
+    policy = dict(core.scheduler.DEFAULT_APPROVAL_POLICY)
+    policy.update({name: "block" for name in names})
+    scheduler["approval_policy"] = policy
+
+
 # module setting values whose default was renamed: (section, module, key, old, new).
 # sync_config only adds missing keys, so the old value would otherwise stay in config.yml
 RENAMED_SETTING_VALUES = [
@@ -172,6 +194,9 @@ def rename_module_names(config_dict):
         scheduler = settings.get("scheduler")
         if isinstance(scheduler, dict) and "blocked_modules" in scheduler:
             scheduler["blocked_modules"] = _rename_module_values(scheduler["blocked_modules"])
+        if isinstance(scheduler, dict) and isinstance(scheduler.get("approval_policy"), dict):
+            scheduler["approval_policy"] = {RENAMED_MODULE_NAME_MAP.get(name, name): rule
+                                            for name, rule in scheduler["approval_policy"].items()}
 
     model = config_dict.get("model")
     if isinstance(model, dict) and "preloaded_modules" in model:
@@ -1131,6 +1156,7 @@ def load(file_path=None):
         # otherwise an injected default looks like a newer explicit value
         source_config = copy.deepcopy(raw_config)
         move_setting_keys(source_config)
+        migrate_blocked_modules(source_config)
         target = sync_config(source_config, schema)
         strip_retired_keys(target)
         rename_setting_values(target)

@@ -1353,7 +1353,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
             f"Added \"{title}\" to the user's {name} calendar \"{account.get('calendar_name')}\" {when}. "
             f"Event id {event['id']}.")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="add an event to your calendar")
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
         # the reminder comes back to the chat the event was made in
         _, chat_id = core.scheduler.asked_from(self.channel) if should_notify else (None, None)
@@ -1382,7 +1382,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
         self.events.save()
         return event
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="change an event in your calendar")
     async def edit_event(self, id: str, title: str = None, year: int = None, month: int = None, day: int = None, hour: int = None, minute: int = None, should_notify: bool = None, notify_channel: str = None):
         # a new reminder goes to the chat the AI was asked in
         _, asked_in = core.scheduler.asked_from(self.channel)
@@ -1458,7 +1458,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
         return self.result(f"event {event['id']} edited")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete an event from your calendar")
     async def delete_event(self, id: str):
         index = await self._get_event_by_id(id)
         if index < 0:

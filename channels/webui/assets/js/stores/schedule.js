@@ -15,6 +15,15 @@ const SCHEDULE_STORE = {
     // the Check-ins welcome chat (the switch in the Check-ins panel)
     welcome: { available: false, enabled: true, chat_id: null },
     welcomeSaving: false,
+    // fork: scheduled runs' requests for the user's OK (core/scheduler.py approval_view):
+    // the waiting ones, then the last answered ones
+    approvals: [],
+    // request id -> true while its answer is being sent
+    deciding: {},
+    // request id -> the "always allow for this job" box (starts unticked)
+    always: {},
+    // request id -> why its answer didn't go through
+    decisionErrors: {},
 
     // page load: the jobs, and the user's Check-ins welcome chat if they should have one
     async init() {
@@ -33,6 +42,7 @@ const SCHEDULE_STORE = {
 
     _apply(data) {
         this.jobs = data.jobs || [];
+        if (data.approvals) this.approvals = data.approvals;
         if (data.welcome) this.welcome = data.welcome;
     },
 
@@ -120,9 +130,12 @@ const SCHEDULE_STORE = {
         try {
             this._apply(await this._send(method, url, body));
         } catch (e) {
-            this.error = e.message;
-            // the job may have changed underneath us (ran, or was removed by the AI)
+            const message = e.message;
+            this.error = message;
+            // the job may have changed underneath us (ran, or was removed by the AI).
+            // a successful reload clears the error: put the action's back
             await this.load();
+            this.error = message;
         } finally {
             const { [job.id]: _, ...rest } = this.busy;
             this.busy = rest;
@@ -145,6 +158,75 @@ const SCHEDULE_STORE = {
         }
         this.confirmDelete = null;
         await this._act(job, 'DELETE', `/api/schedule/${encodeURIComponent(job.id)}`);
+    },
+
+    approvalById(id) {
+        return id ? this.approvals.find(approval => approval.id === id) || null : null;
+    },
+
+    hasPendingApprovals() {
+        return this.approvals.some(approval => approval.status === 'pending');
+    },
+
+    pendingForJob(jobId) {
+        return this.approvals.find(approval => approval.status === 'pending' && approval.job_id === jobId) || null;
+    },
+
+    isWaiting(id) {
+        return this.approvalById(id)?.status === 'pending';
+    },
+
+    // Allow / Deny. the call runs in a new run in the same chat, never here
+    async decide(approval, decision) {
+        if (!approval?.id || this.deciding[approval.id]) return;
+        const id = approval.id;
+        this.deciding = { ...this.deciding, [id]: true };
+        const { [id]: _, ...errors } = this.decisionErrors;
+        this.decisionErrors = errors;
+        try {
+            const always = decision === 'allow' && !!this.always[id];
+            this._apply(await this._send('POST', `/api/schedule/approvals/${encodeURIComponent(id)}`,
+                { decision, always }));
+            window.dispatchEvent(new CustomEvent('schedule-updated'));
+        } catch (e) {
+            const message = e.message;
+            // it may have expired or been answered on another tab meanwhile
+            await this.load();
+            this.decisionErrors = { ...this.decisionErrors, [id]: message };
+        } finally {
+            const { [id]: __, ...rest } = this.deciding;
+            this.deciding = rest;
+        }
+    },
+
+    // the pill on a call that asked: "needs your OK", or how it ended
+    approvalStatusText(approval) {
+        if (!approval) return 'asked for your OK';
+        return {
+            pending: 'needs your OK',
+            approved: 'allowed',
+            denied: 'declined',
+            expired: 'expired',
+            cancelled: 'cancelled',
+        }[approval.status] || approval.status;
+    },
+
+    approvalOutcomeText(approval) {
+        if (!approval) return '';
+        switch (approval.status) {
+            case 'approved':
+                return approval.standing
+                    ? `You allowed it, and always allow ${approval.standing} for this job.`
+                    : 'You allowed it. It ran when the task carried on.';
+            case 'denied':
+                return "You declined it. It didn't run.";
+            case 'expired':
+                return "Nobody answered in time, so it didn't run.";
+            case 'cancelled':
+                return "The job was paused or deleted, so it didn't run.";
+            default:
+                return '';
+        }
     },
 
     // the repeating job whose own chat this is (one-offs answer in a normal chat)

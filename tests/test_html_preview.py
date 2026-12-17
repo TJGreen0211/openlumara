@@ -77,7 +77,7 @@ _channel_mod = types.ModuleType("core.channel")
 _channel_mod.Channel = type("Channel", (), {})
 _core_mod.channel = _channel_mod
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
     def decorator(f):
         f._is_tool = True

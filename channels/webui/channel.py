@@ -19,6 +19,7 @@ import asyncio
 import collections
 import hashlib
 import urllib.parse
+import ulid
 
 # webui stuff
 import fastapi, fastapi.templating
@@ -603,7 +604,32 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             {"type": "chat_metadata_updated", "id": chat_id, "created": True}, username=owner)
         return True
 
-    async def scheduled_message(self, job: dict, text: str):
+    async def _scheduled_result(self, owner, job, chat_id, run_id, status, result=None, approval_id=None):
+        """tells the owner's tabs a scheduled result landed, for the in-app toast and the
+        browser notification. The notification shows the title and status only; the
+        excerpt is for the toast. run_id is its tag, so tabs replace each other's"""
+        shown = {
+            "run_id": run_id or str(ulid.ULID()),
+            "job_id": (job or {}).get("id"),
+            "title": (job or {}).get("title") or "Check-in",
+            "status": status,
+            "chat_id": chat_id,
+            "approval_id": approval_id,
+        }
+        await self.websocket_manager.broadcast({
+            "type": "scheduled_result", **shown,
+            "excerpt": core.scheduler.excerpt(result) if result else "",
+        }, username=owner)
+        # fork: and to modules that reach the user elsewhere (Web Push), without the excerpt
+        self.manager.scheduler.announce(owner, shown)
+
+    def can_ask_approval(self, owner) -> bool:
+        # fork: a job with no user belongs to no one who can log in, once login is on
+        return bool(owner) or not self.config.get("require_login", False)
+
+    async def scheduled_message(self, job: dict, text: str, run_id: str = None, status: str = "done"):
+        """a reminder or a note in the job's chat, with its dot and notification. status is
+        what the notification says: done, or expired for a request nobody answered"""
         owner = job.get("owner") or None
         uctx, chat_id = await self._scheduled_chat(job)
         await self.push({
@@ -612,32 +638,90 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "_metadata": {"scheduled": {"job_id": job.get("id"), "title": job.get("title")}},
         }, username=owner, chat_id=chat_id)
         await self._scheduled_unread(owner, uctx, chat_id)
+        # a reminder's toast shows its own text, without the chat's "Reminder:" label
+        shown = job.get("text") if job.get("kind") == "reminder" and job.get("text") else text
+        await self._scheduled_result(owner, job, chat_id, run_id, status or "done", shown)
 
-    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list) -> str:
+    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list, run_id: str = None,
+                             approvals=None, before=None):
         """queues the task like a message typed into the job's chat (so it streams to open
-        tabs and gets the chat's running badge), then waits for it to finish"""
+        tabs and gets the chat's running badge), then waits for it to finish.
+
+        the end of the run records its status, result excerpt and unread dot
+        (_scheduled_task_done), however long it takes: past RUN_WAIT_SECONDS the scheduler
+        moves on with "still running", and the result still lands when the run ends"""
         owner = job.get("owner") or None
         uctx, chat_id = await self._scheduled_chat(job)
-        finished = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        finished = loop.create_future()
 
         def on_done(entry):
-            if finished.done():
-                return
-            if entry.get("error"):
-                finished.set_result(f"error: {entry['error']}")
-            else:
-                finished.set_result(entry.get("final_status") or entry.get("status") or "done")
+            task = loop.create_task(self._scheduled_task_done(owner, uctx, chat_id, run_id, entry, job=job))
 
-        run_id = await self.websocket_manager.start_stream(
-            self, chat_id, message, ws_username=owner, blocked_modules=blocked_modules, on_done=on_done)
-        if run_id is None:
+            def resolve(done):
+                failed = done.cancelled() or done.exception() is not None
+                if failed and not done.cancelled():
+                    self.log("scheduler", f"recording a scheduled run failed: {core.detail_error(done.exception())}")
+                if finished.done():
+                    return
+                finished.set_result(_run_status(entry) if failed else done.result())
+            task.add_done_callback(resolve)
+
+        started = await self.websocket_manager.start_stream(
+            self, chat_id, message, ws_username=owner, blocked_modules=blocked_modules, on_done=on_done,
+            approvals=approvals, before=before)
+        if started is None:
             return "error: couldn't start the run"
         try:
-            status = await asyncio.wait_for(asyncio.shield(finished), timeout=core.scheduler.RUN_WAIT_SECONDS)
+            return await asyncio.wait_for(asyncio.shield(finished), timeout=core.scheduler.RUN_WAIT_SECONDS)
         except asyncio.TimeoutError:
-            return "still running"
-        await self._scheduled_unread(owner, uctx, chat_id)
-        return "done" if status == "done" else str(status)
+            return core.scheduler.STILL_RUNNING
+
+    async def _scheduled_task_done(self, owner, uctx, chat_id, run_id, entry, job=None) -> dict:
+        """a scheduled run ended: its status, the start of its reply, the unread dot and
+        the notification"""
+        status = _run_status(entry)
+        result = None
+        # fork: the run stopped at a call that waits for the user's OK
+        parked = self.manager.scheduler.parked_for_run(owner, run_id) if run_id else None
+        if parked and status == "done":
+            status, result = core.scheduler.NEEDS_APPROVAL, core.scheduler.approval_summary(parked)
+        elif status.startswith("error"):
+            result = status.split(":", 1)[-1].strip()
+        else:
+            history, reply = await self._scheduled_reply(uctx, chat_id, entry.get("index"))
+            result = reply.get("content") if reply else None
+            # nothing worth the user's attention: kept in the chat and the run log, no dot
+            # (errors are never quiet). The chat shows it as a note, not the bare word
+            if status == "done" and core.scheduler.is_quiet(result):
+                status, result = core.scheduler.QUIET, None
+                reply["_metadata"] = {**(reply.get("_metadata") or {}), "quiet": True}
+                history._changed()
+                await history.save()
+        # the user stopped it, so they've seen it
+        if status not in ("cancelled", core.scheduler.QUIET):
+            await self._scheduled_unread(owner, uctx, chat_id)
+        if run_id:
+            self.manager.scheduler.finish_run(owner, run_id, status, result=result, chat_id=chat_id)
+        if status not in ("cancelled", core.scheduler.QUIET):
+            await self._scheduled_result(owner, job, chat_id, run_id,
+                                         "error" if status.startswith("error") else status, result,
+                                         approval_id=parked["id"] if parked else None)
+        return {"status": status, "result": result}
+
+    @staticmethod
+    async def _scheduled_reply(uctx, chat_id, index):
+        """(history, the last assistant text message after the run's message)"""
+        try:
+            history = await uctx.chat.get_messages(chat_id)
+            messages = list(await history.get()) if history is not None else []
+        except Exception:
+            return None, None
+        start = index + 1 if isinstance(index, int) else 0
+        for message in reversed(messages[start:]):
+            if message.get("role") == "assistant" and message.get("content") and not message.get("tool_calls"):
+                return history, message
+        return history, None
 
     def on_log(self, category, message):
         if not hasattr(self, 'websocket_manager'):
@@ -699,6 +783,13 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         except (AttributeError, asyncio.TimeoutError):
             # fallback: just give it a moment to release the socket
             await asyncio.sleep(0.5)
+
+
+def _run_status(entry) -> str:
+    """a finished chat run's status, as a scheduled job reports it"""
+    if entry.get("error"):
+        return f"error: {entry['error']}"
+    return str(entry.get("final_status") or entry.get("status") or "done")
 
 
 # -------------------

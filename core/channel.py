@@ -263,7 +263,13 @@ class Channel:
     # -- scheduled jobs (core.scheduler) --
     # channels with chats of their own (the WebUI) override these to put results in
     # the right chat; the defaults push to the channel's current conversation
-    async def scheduled_message(self, job: dict, text: str):
+    def can_ask_approval(self, owner) -> bool:
+        """fork: whether someone can answer a scheduled run's request for their OK here.
+        Only the WebUI has Allow / Deny; elsewhere a module set to `ask` is turned off for
+        scheduled runs, as blocked_modules was (core.scheduler.RunPolicy)"""
+        return False
+
+    async def scheduled_message(self, job: dict, text: str, run_id: str = None, status: str = "done"):
         """delivers a scheduled reminder or note to the job's owner"""
         await self.push({
             "role": "assistant",
@@ -271,9 +277,14 @@ class Channel:
             "_metadata": {"scheduled": {"job_id": job.get("id"), "title": job.get("title")}},
         }, username=job.get("owner"))
 
-    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list) -> str:
+    async def scheduled_task(self, job: dict, message: dict, blocked_modules: list, run_id: str = None,
+                             approvals=None, before=None):
         """runs a scheduled AI task in the current conversation, without the tools of
-        blocked_modules, and pushes the reply. returns a short status"""
+        blocked_modules, and pushes the reply. returns {"status", "result"}: a short
+        status and the reply (core.scheduler cuts it to an excerpt).
+        fork: approvals is the run's core.scheduler.RunPolicy (a call may wait for the
+        user's OK, which parks the run); before(channel) is a follow-up run's first step,
+        run inside its execution before the message"""
         chat = self.context.chat
         if chat.current is None:
             await chat.new()
@@ -281,22 +292,32 @@ class Channel:
         # out of it without touching what the user's own messages can use
         execution = core.context.ExecutionContext(
             chat=chat, channel=self, username=job.get("owner"), chat_id=chat.get("id"),
-            messages=chat.messages, blocked_modules=blocked_modules,
+            messages=chat.messages, blocked_modules=blocked_modules, approvals=approvals,
         )
         token = core.current_execution.set(execution)
         try:
             self.tool_loader.reset_for_new_chat()
+            if before is not None:
+                await before(self)
             reply = await self.send(message)
         finally:
             execution.active = False
             core.current_execution.reset(token)
+        parked = self.manager.scheduler.parked_for_run(job.get("owner"), run_id) if run_id else None
+        if parked:
+            return {"status": core.scheduler.NEEDS_APPROVAL, "result": core.scheduler.approval_summary(parked)}
         failed = isinstance(reply, dict) and reply.pop("_error", False)
-        if reply:
+        content = reply.get("content") if isinstance(reply, dict) else reply
+        # nothing worth the user's attention: it stays in the conversation, unpushed
+        quiet = not failed and core.scheduler.is_quiet(content)
+        if reply and not quiet:
             # already in the conversation (send() added it): only deliver it
             await self.push_queue.put((reply, job.get("owner")))
         if failed:
-            return f"error: {reply.get('content') or 'the AI run failed'}"
-        return "done"
+            return f"error: {content or 'the AI run failed'}"
+        if quiet:
+            return {"status": core.scheduler.QUIET, "result": None}
+        return {"status": "done", "result": content}
 
     async def announce(self, message: str, type: str = "info"):
         """

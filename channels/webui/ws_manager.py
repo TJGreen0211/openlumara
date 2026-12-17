@@ -686,6 +686,7 @@ class WebSocketManager:
                 chat=uctx.chat, channel=channel, username=username, sid=entry["sid"],
                 run_id=entry["run_id"], chat_id=entry["chat_id"], messages=history,
                 cancel_token=entry["cancel"], blocked_modules=entry.get("blocked_modules"),
+                approvals=entry.get("approvals"),
             )
             # tool-loader properties are execution-backed: install the token
             # before resetting so this run gets its own tool set
@@ -699,6 +700,31 @@ class WebSocketManager:
             await self.broadcast({
                 "type": "run_started", "run_id": entry["run_id"], "chat_id": entry["chat_id"]
             }, username=username)
+
+            # fork: a scheduled follow-up run's first step (the call the user allowed),
+            # inside this run's execution, before its message. The message lands after it
+            before = entry.get("before")
+            if before is not None:
+                # its own task, so stop() cancels it and waits for it (as for _stream_task):
+                # a stopped run or a deleted chat mustn't have it carry on writing
+                entry["task"] = asyncio.create_task(before(channel))
+                try:
+                    await entry["task"]
+                except asyncio.CancelledError:
+                    if not entry["cancel"].is_set():
+                        raise
+                entry["task"] = None
+                if entry["status"] == "cancelled" or entry["cancel"].is_set():
+                    entry["final_status"] = "cancelled"
+                    entry["status"] = "cancelled"
+                    await self.broadcast({
+                        "type": "run_cancelled",
+                        "run_id": entry["run_id"],
+                        "chat_id": entry["chat_id"],
+                        "reason": entry.get("cancel_reason", "stopped"),
+                    }, username=username)
+                    return
+                entry["index"] = len(await history.get())
 
             entry["task"] = asyncio.create_task(self._stream_task(
                 entry, channel, entry["message"], entry["index"], files=entry["files"]
@@ -789,10 +815,12 @@ class WebSocketManager:
 
     async def start_stream(self, channel, chat_id: str, message: str, files: list = None,
                            ws_username=None, run_id=None, sid=None, client_id=None,
-                           blocked_modules=None, on_done=None):
+                           blocked_modules=None, on_done=None, approvals=None, before=None):
         """Enqueue a chat run and return immediately.
 
         blocked_modules: modules this run can't use (scheduled runs nobody watches).
+        approvals: a scheduled run's core.scheduler.RunPolicy (calls that wait for the OK).
+        before(channel): a follow-up run's first step, inside its execution.
         on_done(entry): called when the run ends, however it ends."""
         run_id = run_id or uuid.uuid4().hex
         key = (ws_username, run_id)
@@ -831,6 +859,8 @@ class WebSocketManager:
             "index": None,
             "task": None,
             "blocked_modules": blocked_modules,
+            "approvals": approvals,
+            "before": before,
             "on_done": on_done,
         }
         self.runs[key] = entry

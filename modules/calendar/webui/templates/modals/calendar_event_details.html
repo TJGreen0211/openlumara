@@ -1,0 +1,39 @@
+{# fork: read-only event details, like the Email panel's message modal. Opened with
+   $store.ui.openModal('calendar_event_details'). The list already holds every field, so
+   there is no fetch. All event text is rendered with x-text. #}
+<template x-if="$store.ui.currentModal === 'calendar_event_details' && $store.calendarPanel && $store.calendarPanel.viewer.open && $store.calendarPanel.viewer.event" x-cloak>
+    <div class="modal cal-detail-modal" @keydown.escape.window="$store.calendarPanel.closeDetails()">
+        <div class="header">
+            <h2 class="cal-detail-title" x-text="$store.calendarPanel.viewer.event.title || '(no title)'"></h2>
+            <button class="close" @click="$store.calendarPanel.closeDetails()" aria-label="Close event">&times;</button>
+        </div>
+
+        <div class="cal-detail-content">
+            <div class="cal-detail-row">
+                <span class="cal-detail-label">when</span>
+                <span class="cal-detail-value" x-text="$store.calendarPanel.detailWhen($store.calendarPanel.viewer.event)"></span>
+            </div>
+            <div class="cal-detail-row" x-show="!!$store.calendarPanel.detailUntil($store.calendarPanel.viewer.event)">
+                <span class="cal-detail-label">ends</span>
+                <span class="cal-detail-value" x-text="$store.calendarPanel.detailUntil($store.calendarPanel.viewer.event)"></span>
+            </div>
+            <div class="cal-detail-row" x-show="!!$store.calendarPanel.viewer.event.location">
+                <span class="cal-detail-label">where</span>
+                <span class="cal-detail-value" x-text="$store.calendarPanel.viewer.event.location"></span>
+            </div>
+            <div class="cal-detail-row" x-show="!!$store.calendarPanel.detailCalendar($store.calendarPanel.viewer.event)">
+                <span class="cal-detail-label">calendar</span>
+                <span class="cal-detail-value" x-text="$store.calendarPanel.detailCalendar($store.calendarPanel.viewer.event)"></span>
+            </div>
+            <div class="cal-detail-row">
+                <span class="cal-detail-label">reminder</span>
+                <span class="cal-detail-value" x-text="$store.calendarPanel.detailReminder($store.calendarPanel.viewer.event)"></span>
+            </div>
+
+            {# a description isn't read from the connected calendar yet, but show one if a
+               future reader supplies it #}
+            <div class="cal-detail-description" x-show="!!$store.calendarPanel.viewer.event.description"
+                 x-text="$store.calendarPanel.viewer.event.description"></div>
+        </div>
+    </div>
+</template>

@@ -89,6 +89,9 @@ function makeSockets(stores) {
         ui: {},
         runs: { beginReconcile() {} },
         chat: { async reloadChat() {} },
+        // a reconnect reloads the user's scheduled jobs and approvals; failing to doesn't
+        // stop the reload after a restart
+        schedule: { loads: 0, async load() { this.loads++; throw new Error('offline'); } },
     };
     const { context, sockets, reloads } = makeSockets(stores);
 
@@ -96,12 +99,14 @@ function makeSockets(stores) {
     sockets[0].readyState = 1;
     await sockets[0].onopen();
     assert.equal(reloads.length, 0, 'the first open is page load, not a restart');
+    assert.equal(stores.schedule.loads, 0);
 
     // a plain reconnect (network blip, or a restart from elsewhere): no reload
     context.connectWebSocket();
     sockets[1].readyState = 1;
     await sockets[1].onopen();
     assert.equal(reloads.length, 0);
+    assert.equal(stores.schedule.loads, 1);
 
     stores.system.restarting = true;
     context.connectWebSocket();

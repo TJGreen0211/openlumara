@@ -98,7 +98,7 @@ def _command(name, help=None, send_to_ai=True):
     return decorator
 
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
     def decorator(f):
         f._is_tool = True
@@ -926,6 +926,14 @@ class OutsideContentHelperTests(unittest.TestCase):
         messages.append({"role": "user", "content": "/memory", "_metadata": {"is_cmd": True}})
         messages.append({"role": "user", "content": "summary", "_metadata": {"summary": True}})
         self.assertEqual(mem_mod.outside_content_since_user(messages), ["mail"])
+
+    def test_a_scheduled_runs_follow_up_is_not_the_users_message(self):
+        # fork: the user allowed a parked call; the follow-up run's message comes after
+        # what the call read, and the run carries on: what it read still counts
+        messages = tool_turn("[Scheduled task: Feed] check the feed", ("http_get", INJECTED))
+        messages.append({"role": "user", "content": "[Scheduled task: Feed. The user allowed http_get]",
+                         "_metadata": {"scheduled": {"job_id": "j"}, "approval_followup": True}})
+        self.assertEqual(mem_mod.outside_content_since_user(messages), ["http"])
 
     def test_every_outside_module_and_no_false_prefix_match(self):
         for module in mem_mod.OUTSIDE_CONTENT_MODULES:

@@ -344,7 +344,7 @@ class Pdf(core.module.Module):
             "form_fields": fields,
         }
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="write a PDF file")
     async def create(self, sandbox: str, path: str, content: str, title: str = None, overwrite: bool = False):
         """Writes a new PDF from Markdown-style text: # headings, paragraphs (separated by a blank line),
         - bullet and 1. numbered lists (indent 2 spaces per level), **bold**, *italic*, > quotes, ---
@@ -359,7 +359,7 @@ class Pdf(core.module.Module):
             return self.result(str(e), success=False)
         return self.result(f"Wrote {path}")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="write a PDF file")
     async def assemble(self, sandbox: str, output_path: str, parts: list, overwrite: bool = False):
         """Builds a new PDF from pages of existing ones. parts is a list of
         {"path": "a.pdf", "pages": "1-3,5,8-", "rotate": 90}: pages (1-based, in the order you want them;
@@ -401,7 +401,7 @@ class Pdf(core.module.Module):
         self._write(full, buffer.getvalue())
         return len(writer.pages)
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="write a filled-in PDF file")
     async def fill_form(self, sandbox: str, path: str, output_path: str, fields: dict, overwrite: bool = False):
         """Fills in a PDF form and saves it to output_path. fields maps field names (see pdf_info) to values;
         for a checkbox or radio button use one of the values pdf_info lists for it (e.g. "/Yes", or "/Off"

@@ -55,7 +55,7 @@ _core_mod.detail_error = lambda e: str(e)
 _core_mod.current_user = types.SimpleNamespace(get=lambda: None)
 sys.modules["core"] = _core_mod
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
     def decorator(f):
         f._is_tool = True

@@ -144,8 +144,14 @@ def strip_earlier_loop_reasoning(messages):
     set, so every request stripped messages[:-1], the loop in progress included: after
     each tool result the model lost the thinking behind its calls. the marker also
     counted the whole history, not this list (cut at the last summary, ghosts removed).
-    found from the list itself, as chat templates do ("after the last user query")"""
-    loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), 0)
+    found from the list itself, as chat templates do ("after the last user query").
+
+    fork: a scheduled run's follow-up message (_metadata.approval_followup: the user
+    answered a request for their OK) carries on the loop that asked, so it isn't a new
+    boundary: the parked loop keeps its reasoning and the request's start stays the same
+    as the parked run's (a prompt-caching server reuses it)"""
+    loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"
+                       and not (messages[i].get("_metadata") or {}).get("approval_followup")), 0)
     return [
         {k: v for k, v in m.items() if k != "reasoning_content"}
         if i < loop_start and "tool_calls" in m else m
@@ -196,11 +202,14 @@ class ExecutionContext:
     """Per-run state that temporarily overrides the channel's view state."""
 
     def __init__(self, chat=None, channel=None, username=None, sid=None, run_id=None,
-                 chat_id=None, messages=None, cancel_token=None, blocked_modules=None):
+                 chat_id=None, messages=None, cancel_token=None, blocked_modules=None, approvals=None):
         self.run_id = run_id
-        # modules whose tools this run can't load or call (eg. shells in a scheduled
-        # run nobody is watching)
+        # modules whose tools this run can't load or call (the admin's `block` in a
+        # scheduled run's approval policy)
         self.blocked_modules = {str(m).lower() for m in (blocked_modules or [])}
+        # fork: a scheduled run's approval policy (core.scheduler.RunPolicy): which calls
+        # wait for the user's OK. None everywhere else, so normal chats never ask
+        self.approvals = approvals
         self.username = username
         self.sid = sid
         self.chat = chat

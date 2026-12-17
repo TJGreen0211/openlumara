@@ -72,8 +72,12 @@ async def create_fastapi(channel):
         if not channel.config.get("require_login", False):
             return await call_next(request)
 
-        # Skip auth for login page and assets
-        if request.url.path in ["/login", "/logout"] or str(request.url.path).startswith("/assets/"):
+        # Skip auth for login page and assets. The browser fetches the manifest
+        # (and installs the app from it) without cookies, and notifications load
+        # their icon from it: upstream's sw_paths.
+        sw_paths = ("sw.js", "manifest.json", "icon-192.png", "icon-512.png", "favicon.ico")
+        if request.url.path in ["/login", "/logout"] or request.url.path.lstrip('/') in sw_paths \
+                or str(request.url.path).startswith("/assets/"):
             return await call_next(request)
 
         # previewed site files authenticate with a signed token in their url

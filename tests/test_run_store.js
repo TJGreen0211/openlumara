@@ -481,5 +481,21 @@ function makeEnv() {
     assert.deepEqual(fetched, [], 'its own change needs no reload');
 }
 
+// a scheduled reminder's push never notifies with its text: its scheduled_result does,
+// with the title and status (other pushes still notify as before)
+{
+    const { handle, recordings, stores } = makeEnv();
+    const results = [];
+    stores.notifications.scheduledResult = data => { results.push(data); };
+    await handle('push', { chat_id: 'chat-b', content: {
+        role: 'assistant', content: 'Reminder: take the pills', _metadata: { scheduled: { job_id: 'j1' } } } });
+    assert.ok(!recordings.some(r => r[0] === 'notify'), 'a scheduled push sends no notification of its own');
+    await handle('push', { chat_id: 'chat-b', content: { role: 'assistant', content: 'module note' } });
+    assert.ok(recordings.some(r => r[0] === 'notify' && r[1] === 'module note'), 'other pushes still notify');
+    await handle('scheduled_result', { run_id: 'r1', chat_id: 'chat-b', title: 'Pills', status: 'done' });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].run_id, 'r1');
+}
+
 console.log('run store: ok');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -194,6 +194,28 @@ class RetiredKeysTest(unittest.TestCase):
         for broken in ({}, {"channels": None}, {"channels": {"settings": None}}, None):
             core.config.move_setting_keys(broken)
 
+    def test_blocked_modules_become_the_approval_policy(self):
+        # fork: the old default list: the schema sync fills in the new default (they ask)
+        cfg = {"modules": {"settings": {"scheduler": {
+            "blocked_modules": ["host_shell", "shell", "file_manager", "http", "scheduler"]}}}}
+        core.config.migrate_blocked_modules(cfg)
+        self.assertEqual(cfg["modules"]["settings"]["scheduler"], {})
+        # a list the admin changed: those modules stay blocked, the rest of the default asks
+        cfg = {"modules": {"settings": {"scheduler": {"blocked_modules": ["HTTP", "mail"]}}}}
+        core.config.migrate_blocked_modules(cfg)
+        self.assertEqual(cfg["modules"]["settings"]["scheduler"]["approval_policy"], {
+            "host_shell": "ask", "shell": "ask", "file_manager": "ask", "http": "block", "scheduler": "ask",
+            "mail": "block"})
+        self.assertNotIn("blocked_modules", cfg["modules"]["settings"]["scheduler"])
+        # a policy already there wins; the old key still goes
+        cfg = {"modules": {"settings": {"scheduler": {"blocked_modules": ["mail"],
+                                                      "approval_policy": {"http": "allow"}}}}}
+        core.config.migrate_blocked_modules(cfg)
+        self.assertEqual(cfg["modules"]["settings"]["scheduler"], {"approval_policy": {"http": "allow"}})
+        for broken in ({}, None, {"modules": {"settings": {"scheduler": None}}},
+                       {"modules": {"settings": {"scheduler": {"blocked_modules": "http"}}}}):
+            core.config.migrate_blocked_modules(broken)
+
     def test_moved_setting_is_never_lost(self):
         # an empty `meetings:` section loads as None: the value moves into it
         cfg = {

@@ -533,7 +533,10 @@ def _is_user_turn(message: dict) -> bool:
     if message.get("role") != "user":
         return False
     metadata = message.get("_metadata") or {}
-    return not any(metadata.get(key) for key in ("is_cmd", "signal", "ghost", "hide", "summary"))
+    # fork: approval_followup is a scheduled run carrying on after the user's Allow or
+    # Deny: not the user speaking, so outside content read by the allowed call still counts
+    return not any(metadata.get(key) for key in ("is_cmd", "signal", "ghost", "hide", "summary",
+                                                 "approval_followup"))
 
 
 def outside_content_since_user(messages: list) -> list:

@@ -61,6 +61,18 @@ def tools_hint(module_name):
 
 _INVALID = object()
 
+# fork: what tools_call answers for a call that waits for the user's OK in a scheduled run
+# (decide_call() said "ask"). ToolCalls.process() parks the run on it; nothing ran
+APPROVAL_REQUEST = "_approval_request"
+
+
+def approval_request(response):
+    """the {"tool", "module", "args", "reason"} of a tools_call answer that asks for the
+    user's OK, else None"""
+    if isinstance(response, dict) and isinstance(response.get(APPROVAL_REQUEST), dict):
+        return response[APPROVAL_REQUEST]
+    return None
+
 
 def _decode_params(text):
     """tools_call's params string -> its value, or _INVALID. fork: exact JSON first,
@@ -414,6 +426,9 @@ class ToolLoader:
                 "module": module.name,
                 "method": func_name,
                 "description": tool_dict["function"].get("description", ""),
+                # fork: @core.module.tool(approval=True, reason=...): a scheduled run asks first
+                "approval": bool(getattr(func_obj, "_needs_approval", False)),
+                "reason": str(getattr(func_obj, "_approval_reason", "") or ""),
             }
             registered.append(func_name)
         self._warn_missed_tools(module, registered)
@@ -642,7 +657,7 @@ class ToolLoader:
 
     def _blocked_message(self, module_name):
         return (
-            f"The {module_name} module isn't available in scheduled runs, because nobody is "
+            f"The {module_name} module is turned off for scheduled runs, because nobody is "
             "watching them. Do what you can without it, and tell the user what you couldn't do."
         )
 
@@ -852,6 +867,27 @@ class ToolLoader:
             return f"Tool '{name}' is disabled (module or tool setting)."
         return None
 
+    def decide_call(self, name, args=None, entry=None):
+        """fork: ("allow" | "ask" | "block", why) for one call. A call the AI can't make
+        (call_rejection()) is "block". Only a scheduled run asks (its ExecutionContext's
+        approval policy); everywhere else, normal chats included, every call it can make is
+        allowed. The gate is a check before the call, never a wrapper around it, so a tool
+        keeps its own timeout"""
+        rejection = self.call_rejection(name)
+        if rejection:
+            return "block", rejection
+        execution = core.context.get_execution(channel=self.channel)
+        policy = getattr(execution, "approvals", None) if execution is not None else None
+        if policy is None:
+            return "allow", ""
+        entry = entry if entry is not None else self.entry(name)
+        try:
+            return policy.decide(name, entry, args if isinstance(args, dict) else {})
+        except Exception as e:
+            # an error must not let the call through
+            self.channel.log("toolcall", f"approval check for '{name}' failed: {core.detail_error(e)}")
+            return "ask", "it couldn't check whether this needs your OK"
+
     def bridge_target(self, arguments):
         """the method a tools_call call runs, or None (fork: toolcalls reads its timeout setting)"""
         name, _ = bridged_call(BRIDGE_TOOL, arguments)
@@ -899,6 +935,14 @@ class ToolLoader:
         if preflight_error:
             self.channel.log("toolcall", f"bridge rejected '{name}': {preflight_error}")
             return {"status": "error", "content": preflight_error}
+
+        # fork: the approval gate, on the tool tools_call runs (never on tools_call itself)
+        decision, why = self.decide_call(name, params, entry)
+        if decision == "block":
+            return {"status": "error", "content": why}
+        if decision == "ask":
+            return {"status": "needs_approval", "content": why, APPROVAL_REQUEST: {
+                "tool": name, "module": entry["module"], "args": params, "reason": why}}
 
         result = func(**params)
         if inspect.isawaitable(result):

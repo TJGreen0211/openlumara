@@ -3,13 +3,16 @@
      when expandReasoning is on and collapses the moment the answer starts;
      finished groups (including all history) start collapsed -->
 <div class="steps-group"
-     :class="{'collapsed': collapsed, 'is-live': live}"
+     :class="{'collapsed': collapsed, 'is-live': live, 'needs-approval': waiting}"
      x-data="{
         collapsed: true,
         get live() { return seg.live },
-        get summary() { return stepsSummary(seg.items) }
+        get summary() { return stepsSummary(seg.items) },
+        get waiting() { return stepsWaiting(seg.items, (id) => $store.schedule.isWaiting(id)) }
      }"
-     x-init="collapsed = !(live && $store.ui.expandReasoning); $watch('live', (now) => { if (!now) collapsed = true })">
+     x-init="collapsed = !(waiting || (live && $store.ui.expandReasoning));
+             $watch('live', (now) => { if (!now && !waiting) collapsed = true });
+             $watch('waiting', (now) => { if (now) collapsed = false })">
     <button type="button" class="steps-header" @click="collapsed = !collapsed" :aria-expanded="!collapsed">
         <span class="steps-icon" aria-hidden="true">
             <template x-if="live">
@@ -19,7 +22,7 @@
                 {% include 'svg/checkmark.svg' %}
             </template>
         </span>
-        <span class="steps-label" x-text="live ? stepsActivity(seg.items, $store.runs.activeForChat($store.chat.selectedChat)?.state) + '…' : summary.label"></span>
+        <span class="steps-label" x-text="waiting ? 'Needs your OK' : live ? stepsActivity(seg.items, $store.runs.activeForChat($store.chat.selectedChat)?.state) + '…' : summary.label"></span>
         <span class="steps-tools" x-show="summary.tools" x-text="summary.tools"></span>
         <svg class="steps-toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"></polyline>

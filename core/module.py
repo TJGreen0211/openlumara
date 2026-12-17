@@ -221,6 +221,15 @@ class Module:
         """This method will run right before a chat's context is compressed (automatically or with /compress), so a module can act on what the AI is about to see only as a summary. messages is the chat's full history and metadata its chat metadata (eg. the active character); treat both as read-only. Compression waits for this hook, so stop when cancel_token (the run's, may be None) is set, and pass it to any AI request (API.send(..., cancel_token=cancel_token))."""
         pass
 
+    async def on_scheduled_result(self, owner, result: dict):
+        """This method will run when one of a user's scheduled jobs has something for them (fork):
+        a result, a failure, a skipped run or a request for their OK (eg. to send it to their
+        phone). owner is the job's owner (None for the global data root). result has run_id,
+        job_id, title, status ("done", "error", "skipped" or "needs approval"), chat_id and
+        approval_id, and never the result's text: send only what may show on a lock screen.
+        Runs as a background task"""
+        pass
+
     async def on_before_user_delete(self, username: str):
         """This method will run right before a user account and its data folder are deleted. Close any per-user files you hold open here (eg. database connections): on Windows an open file stops the folder from being deleted."""
         pass
@@ -256,11 +265,18 @@ class Module:
 
 # --------------
 # tool decorator (@core.module.tool)
-def tool(func=None, bypass_timeout=False):
-    """Decorator that marks a method as a tool callable by the AI."""
+def tool(func=None, bypass_timeout=False, approval=False, reason=""):
+    """Decorator that marks a method as a tool callable by the AI.
+
+    fork: approval=True marks a tool that changes something the user cares about (an
+    event, a draft, a deleted list): a scheduled run, which nobody is watching, asks the
+    user before it runs one (core.scheduler.RunPolicy). reason says what it does, for that
+    request, as a verb that follows "Wants to" ("add an event to your calendar"). Normal chats never ask"""
     def decorator(func):
         func._is_tool = True
         func._bypass_timeout = bypass_timeout
+        func._needs_approval = bool(approval)
+        func._approval_reason = str(reason or "")
         return func
 
     if func is not None:

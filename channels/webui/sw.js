@@ -142,3 +142,52 @@ self.addEventListener('fetch', (event) => {
       })
   );
 });
+
+// fork: Web Push (the webpush module sends them; any module may). The payload is JSON:
+// {title, body, tag, chat_id}. A focused tab shows its own toast instead, except on Apple's
+// browsers, which take a push that shows nothing as a reason to end the subscription
+function appleBrowser() {
+  const agent = self.navigator.userAgent || '';
+  return /iPhone|iPad|Macintosh/.test(agent) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS/.test(agent);
+}
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (err) {
+    data = {};
+  }
+  event.waitUntil((async () => {
+    if (!appleBrowser()) {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (windows.some((client) => client.focused && client.visibilityState === 'visible')) return;
+    }
+    const chatId = typeof data.chat_id === 'string' ? data.chat_id : '';
+    await self.registration.showNotification(String(data.title || 'OpenLumara'), {
+      body: String(data.body || ''),
+      tag: data.tag ? String(data.tag) : undefined,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      data: { chat_id: chatId },
+    });
+  })());
+});
+
+// opens the notification's chat: in an open tab of this app, or in a new one
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const chatId = event.notification.data?.chat_id || '';
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const tab = windows.find((client) => new URL(client.url).origin === self.location.origin);
+    if (tab) {
+      await tab.focus();
+      tab.postMessage({ type: 'notification-click', chat_id: chatId });
+      return;
+    }
+    const url = new URL('/', self.location.origin);
+    if (chatId) url.searchParams.set('open_chat', chatId);
+    await self.clients.openWindow(url.href);
+  })());
+});

@@ -115,7 +115,7 @@ def _command(name, **kwargs):
     return lambda fn: fn
 
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     """stand-in for core.module.tool (@core.module.tool marks AI tools)"""
     def decorator(f):
         f._is_tool = True
@@ -230,15 +230,24 @@ class FakeChannel:
         self.messages = []   # (owner, title, text)
         self.tasks = []      # (owner, message, blocked)
         self.gate = None     # an asyncio.Event a task waits on, to hold it running
+        self.run_ids = []
+        self.policies = []   # each task's core.scheduler.RunPolicy
+        self.outcome = "done"  # what a task returns (a status, or {"status", "result"})
+        self.delivered = []  # (run_id, status) of each scheduled_message
 
-    async def scheduled_message(self, job, text):
+    async def scheduled_message(self, job, text, run_id=None, status="done"):
         self.messages.append((job.get("owner"), job.get("title"), text))
+        self.delivered.append((run_id, status))
 
-    async def scheduled_task(self, job, message, blocked):
+    async def scheduled_task(self, job, message, blocked, run_id=None, approvals=None, before=None):
         self.tasks.append((job.get("owner"), message, blocked))
+        self.run_ids.append(run_id)
+        self.policies.append(approvals)
+        if before is not None:
+            await before(self)
         if self.gate is not None:
             await self.gate.wait()
-        return "done"
+        return self.outcome
 
 
 class Clock:
@@ -314,6 +323,36 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(stored["next_run"], at("2026-12-05T07:30:00").isoformat())
         run(go())
 
+    def test_a_skipped_run_is_announced_to_the_modules(self):
+        async def go():
+            heard = []
+
+            class Push:
+                name = "webpush"
+
+                async def on_scheduled_result(self, owner, result):
+                    heard.append((owner, result))
+
+            class Broken:
+                name = "broken"
+
+                async def on_scheduled_result(self, owner, result):
+                    raise RuntimeError("down")
+
+            self.manager.modules = {"broken": Broken(), "webpush": Push(), "plain": object()}
+            when = {"type": "daily", "time": "07:30", "days": sched.EVERY_DAY}
+            job = self.engine.add("alice", "task", "Check my inbox", when, title="Inbox")
+            self.clock.now = at("2026-12-04T11:00:00")
+            await self._tick()
+            (owner, result), = heard
+            self.assertEqual(owner, "alice")
+            self.assertEqual((result["job_id"], result["title"], result["status"]), (job["id"], "Inbox", "skipped"))
+            self.assertEqual(result["run_id"], self.engine.runs("alice")[0]["id"])
+            self.assertEqual(set(result), {"run_id", "job_id", "title", "status", "chat_id", "approval_id"})
+            # one module failing doesn't stop the others, and is logged
+            self.assertTrue(any("on_scheduled_result failed" in msg for _, msg in LOGS))
+        run(go())
+
     def test_a_repeating_job_within_the_grace_period_still_runs(self):
         async def go():
             when = {"type": "daily", "time": "07:30", "days": sched.EVERY_DAY}
@@ -348,7 +387,8 @@ class EngineTests(unittest.TestCase):
 
     def test_a_task_runs_as_a_marked_message_without_blocked_tools(self):
         async def go():
-            CONFIG["modules"]["settings"]["scheduler"] = {"blocked_modules": ["host_shell", "http"]}
+            CONFIG["modules"]["settings"]["scheduler"] = {
+                "approval_policy": {"host_shell": "block", "http": "block", "shell": "ask"}}
             job = self._once("alice", kind="task", text="Check my inbox", title="Inbox check")
             self.clock.advance(minutes=10)
             await self._tick()
@@ -358,13 +398,16 @@ class EngineTests(unittest.TestCase):
             self.assertIn("Check my inbox", message["content"])
             self.assertIn("isn't watching", message["content"])
             self.assertEqual(message["_metadata"]["scheduled"], {"job_id": job["id"], "title": "Inbox check"})
+            # the admin's block leaves the module out; ask doesn't
             self.assertEqual(blocked, ["host_shell", "http"])
+            policy, = self.webui.policies
+            self.assertEqual((policy.owner, policy.job["id"], policy.run_id),
+                             ("alice", job["id"], self.webui.run_ids[0]))
         run(go())
 
-    def test_default_blocked_modules(self):
-        self.assertIn("host_shell", self.engine.blocked_modules())
-        self.assertIn("shell", self.engine.blocked_modules())
-        self.assertIn("file_manager", self.engine.blocked_modules())
+    def test_the_default_policy_asks_for_the_risky_modules(self):
+        self.assertEqual(sched.approval_policy(), {name: "ask" for name in (
+            "host_shell", "shell", "file_manager", "http", "scheduler")})
 
     def test_module_handlers(self):
         async def go():
@@ -491,6 +534,156 @@ class EngineTests(unittest.TestCase):
         CONFIG["modules"]["settings"]["time"]["timezone"] = "Asia/Tokyo"
         self.assertEqual(str(sched.user_timezone("alice")), "Asia/Tokyo")
 
+    def test_a_job_shows_running_while_it_runs(self):
+        async def go():
+            self.webui.gate = asyncio.Event()
+            job = self._once("alice", kind="task", text="Slow research")
+            self.clock.advance(minutes=10)
+            self.engine.check_due()
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertEqual(self.engine.get("alice", job["id"])["last_status"], "running")
+            self.webui.gate.set()
+            while self.engine._tasks:
+                await asyncio.gather(*list(self.engine._tasks))
+        run(go())
+
+    def test_a_result_and_its_excerpt_are_kept(self):
+        async def go():
+            when = {"type": "daily", "time": "15:00", "days": sched.EVERY_DAY}
+            job = self.engine.add("alice", "task", "Check my inbox", when)
+            self.webui.outcome = {"status": "done", "result": "Two urgent:\n  the Acme invoice " + "x" * 300}
+            self.engine.run_now("alice", job["id"])
+            while self.engine._tasks:
+                await asyncio.gather(*list(self.engine._tasks))
+            stored = self.engine.get("alice", job["id"])
+            self.assertEqual(stored["last_status"], "done")
+            self.assertTrue(stored["last_result"].startswith("Two urgent: the Acme invoice"))
+            self.assertLessEqual(len(stored["last_result"]), sched.EXCERPT_CHARS)
+            self.assertTrue(stored["last_result"].endswith("…"))
+            self.assertEqual(sched.job_view(stored, LONDON)["last_result"], stored["last_result"])
+        run(go())
+
+    def test_a_long_task_lands_its_result_after_the_scheduler_stops_waiting(self):
+        async def go():
+            when = {"type": "daily", "time": "15:00", "days": sched.EVERY_DAY}
+            job = self.engine.add("alice", "task", "Deep research", when)
+            self.webui.outcome = sched.STILL_RUNNING
+            self.clock.advance(hours=1)
+            await self._tick()
+            stored = self.engine.get("alice", job["id"])
+            self.assertEqual((stored["last_status"], stored["runs"]), ("still running", 1))
+            run_id = self.webui.run_ids[-1]
+            self.assertEqual(stored["last_run_id"], run_id)
+            # the run ends later: the channel reports it
+            self.assertTrue(self.engine.finish_run("alice", run_id, "done", result="Found three papers."))
+            stored = self.engine.get("alice", job["id"])
+            self.assertEqual((stored["last_status"], stored["last_result"]), ("done", "Found three papers."))
+            # the first final status wins
+            self.assertFalse(self.engine.finish_run("alice", run_id, "error: late"))
+            self.assertEqual(self.engine.get("alice", job["id"])["last_status"], "done")
+            # an unknown run changes nothing
+            self.assertFalse(self.engine.finish_run("alice", "nope", "done"))
+        run(go())
+
+    def test_a_result_that_lands_before_the_wait_ends_is_not_overwritten(self):
+        async def go():
+            when = {"type": "daily", "time": "15:00", "days": sched.EVERY_DAY}
+            job = self.engine.add("alice", "task", "Research", when)
+
+            async def finishes_then_times_out(job_, message, blocked, run_id=None, **kwargs):
+                self.engine.finish_run("alice", run_id, "done", result="All done.")
+                return sched.STILL_RUNNING
+
+            self.webui.scheduled_task = finishes_then_times_out
+            self.engine.run_now("alice", job["id"])
+            while self.engine._tasks:
+                await asyncio.gather(*list(self.engine._tasks))
+            stored = self.engine.get("alice", job["id"])
+            self.assertEqual((stored["last_status"], stored["last_result"]), ("done", "All done."))
+        run(go())
+
+    def test_runs_are_logged_per_user_and_one_offs_stay_after_their_job_goes(self):
+        async def go():
+            job = self._once("alice", text="Call Sam", title="Dentist")
+            self.engine.set_chat("alice", job["id"], "chat-a")
+            self.clock.advance(minutes=10)
+            await self._tick()
+            self.assertIsNone(self.engine.get("alice", job["id"]))
+            (entry,) = self.engine.runs("alice")
+            self.assertEqual((entry["job_id"], entry["title"], entry["status"], entry["result"], entry["chat_id"]),
+                             (job["id"], "Dentist", "done", "Call Sam", "chat-a"))
+            self.assertFalse(entry["repeats"])
+            self.assertEqual(len(entry["id"]), 26)  # a ULID of its own
+            self.assertTrue(os.path.exists(os.path.join(DATA_DIR["path"], "alice", "scheduled_runs.json")))
+            self.assertEqual(self.engine.runs("bob"), [])
+            # a restart reads it back
+            engine = sched.Scheduler(self.manager, clock=self.clock)
+            self.assertEqual(engine.runs("alice")[0]["id"], entry["id"])
+        run(go())
+
+    def test_the_run_log_keeps_the_last_30_newest_first(self):
+        async def go():
+            start = (self.clock.now + datetime.timedelta(hours=1)).isoformat()
+            job = self.engine.add("alice", "reminder", "Stretch", {"type": "every", "seconds": 3600, "start": start})
+            for _ in range(sched.MAX_RUNS + 5):
+                self.engine.run_now("alice", job["id"])
+                while self.engine._tasks:
+                    await asyncio.gather(*list(self.engine._tasks))
+                self.clock.advance(minutes=1)
+            runs = self.engine.runs("alice")
+            self.assertEqual(len(runs), sched.MAX_RUNS)
+            self.assertGreater(runs[0]["time"], runs[-1]["time"])
+        run(go())
+
+    def test_a_skipped_run_is_logged(self):
+        async def go():
+            when = {"type": "daily", "time": "07:30", "days": sched.EVERY_DAY}
+            self.engine.add("alice", "task", "Check my inbox", when, title="Inbox")
+            self.clock.now = at("2026-12-04T11:00:00")
+            await self._tick()
+            (entry,) = self.engine.runs("alice")
+            self.assertTrue(entry["status"].startswith("skipped: missed at"))
+            self.assertEqual(entry["title"], "Inbox")
+        run(go())
+
+    def test_a_late_result_updates_the_run_log_after_a_one_off_is_gone(self):
+        async def go():
+            job = self._once("alice", kind="task", text="Research once")
+            self.webui.outcome = sched.STILL_RUNNING
+            self.clock.advance(minutes=10)
+            await self._tick()
+            self.assertIsNone(self.engine.get("alice", job["id"]))
+            (entry,) = self.engine.runs("alice")
+            self.assertEqual(entry["status"], "still running")
+            self.assertTrue(self.engine.finish_run("alice", entry["id"], "done", result="Three papers.",
+                                                   chat_id="chat-r"))
+            (entry,) = self.engine.runs("alice")
+            self.assertEqual((entry["status"], entry["result"], entry["chat_id"]), ("done", "Three papers.", "chat-r"))
+            self.assertIsNotNone(entry["finished"])
+        run(go())
+
+    def test_quiet_replies_and_the_instruction_that_asks_for_them(self):
+        for reply in ("NOTHING_NEW", " nothing_new. ", "**NOTHING_NEW**", "`NOTHING_NEW`"):
+            self.assertTrue(sched.is_quiet(reply), reply)
+        for reply in ("NOTHING_NEW, but the backup was slow", "Nothing new", None, ["NOTHING_NEW"]):
+            self.assertFalse(sched.is_quiet(reply), reply)
+
+        async def go():
+            self._once("alice", kind="task", text="Check the backup log")
+            self.clock.advance(minutes=10)
+            await self._tick()
+            (owner, message, blocked), = self.webui.tasks
+            self.assertIn("reply with exactly NOTHING_NEW", message["content"])
+        run(go())
+
+    def test_run_view_times_are_the_owners(self):
+        entry = {"id": "r", "time": "2026-12-03T13:00:00+00:00", "status": "quiet", "title": "Backup"}
+        now = at("2026-12-03T14:00:00")
+        self.assertEqual(sched.run_view(entry, NEW_YORK, now)["time_text"], "08:00")
+        self.assertEqual(sched.run_view(entry, LONDON, now + datetime.timedelta(days=2))["time_text"], "Thu 13:00")
+        self.assertEqual(sched.run_view(entry, LONDON, now + datetime.timedelta(days=10))["time_text"], "03 Dec")
+
     def test_job_view_uses_the_owners_clock(self):
         when = {"type": "daily", "time": "07:30", "days": sched.WEEKDAYS}
         job = self.engine.add("alice", "task", "Check my inbox", when, title="Inbox")
@@ -501,6 +694,497 @@ class EngineTests(unittest.TestCase):
 
 
 # ---- the AI's tools -----------------------------------------------------------
+# ---- approvals (scheduled runs only) -----------------------------------------
+class ParkingChannel(FakeChannel):
+    """a task that makes one tool call, decided by the run's policy like core/toolcalls.py
+    does: an `ask` parks the call and ends the run (the real channels check
+    parked_for_run the same way). A follow-up run (approval_followup) makes no new call"""
+
+    def __init__(self, name, engine_ref):
+        super().__init__(name)
+        self.engine_ref = engine_ref
+        self.call = ("http_get", "http", {"url": "https://example.com/feed"}, {})
+        self.decisions = []
+        self.ran = []          # calls run_approved ran (inside the follow-up)
+        self.followups = []    # follow-up messages
+        self.started = []      # whether the request was marked started while its call ran
+        self.closed = []       # (tool_call_id, text) of calls a restart cut off
+        self.tc_manager = types.SimpleNamespace(run_approved=self._run_approved,
+                                                close_interrupted_call=self._close_interrupted_call)
+
+    async def _run_approved(self, record):
+        self.started.append(self.engine_ref().approval(record["owner"], record["id"]).get("call_started"))
+        self.ran.append((record["tool"], json.loads(record["call"]["function"]["arguments"])))
+
+    async def _close_interrupted_call(self, tool_call_id, text):
+        self.closed.append((tool_call_id, text))
+
+    async def scheduled_task(self, job, message, blocked, run_id=None, approvals=None, before=None):
+        self.tasks.append((job.get("owner"), message, blocked))
+        self.run_ids.append(run_id)
+        self.policies.append(approvals)
+        if before is not None:
+            await before(self)
+        if message["_metadata"].get("approval_followup"):
+            self.followups.append(message)
+            return self.outcome
+        if self.call:
+            tool, module, args, entry = self.call
+            decision, why = approvals.decide(tool, {"module": module, **entry}, args)
+            self.decisions.append(decision)
+            if decision == "ask":
+                approvals.park({"id": "call_1", "function": {"name": tool, "arguments": json.dumps(args)}},
+                               tool, module, args, why, "chat-1")
+        parked = self.engine_ref().parked_for_run(job.get("owner"), run_id)
+        if parked:
+            return {"status": sched.NEEDS_APPROVAL, "result": sched.approval_summary(parked)}
+        return self.outcome
+
+
+class ApprovalTests(unittest.TestCase):
+    def setUp(self):
+        DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_sched_approval_test_")
+        CONFIG.clear()
+        CONFIG["modules"] = {"settings": {"time": {"timezone": "Europe/London"}}}
+        LOGS.clear()
+        self.clock = Clock(at("2026-12-03T14:00:00"))
+        self.webui = ParkingChannel("webui", lambda: self.engine)
+        self.manager = types.SimpleNamespace(channels={"webui": self.webui})
+        self.engine = sched.Scheduler(self.manager, clock=self.clock)
+
+    def tearDown(self):
+        core.current_user.set(None)
+        shutil.rmtree(DATA_DIR["path"], ignore_errors=True)
+
+    async def _settle(self):
+        while self.engine._tasks:
+            await asyncio.gather(*list(self.engine._tasks))
+
+    async def _tick(self):
+        self.engine.check_due()
+        await self._settle()
+
+    def _daily(self, owner="alice", text="Check the feed"):
+        return self.engine.add(owner, "task", text, {"type": "daily", "time": "15:00", "days": sched.EVERY_DAY})
+
+    def _once(self, owner="alice", minutes=10, text="Check the feed"):
+        when = {"type": "once", "at": (self.clock.now + datetime.timedelta(minutes=minutes)).isoformat()}
+        return self.engine.add(owner, "task", text, when)
+
+    async def _parked(self, job, owner="alice"):
+        """runs the job until its call waits; returns the request"""
+        before = {r["id"] for r in self.engine.pending_approvals(owner)}
+        self.engine.run_now(owner, job["id"])
+        await self._settle()
+        new = [r for r in self.engine.pending_approvals(owner) if r["id"] not in before]
+        self.assertEqual(len(new), 1)
+        return new[0]
+
+    # -- the policy
+    def test_the_policy_defaults_and_odd_values(self):
+        self.assertEqual(sched.approval_policy()["http"], "ask")
+        CONFIG["modules"]["settings"]["scheduler"] = {"approval_policy": {
+            "HTTP": "allow", "shell": "Block", "notes": "yes", "mail": None, "calendar": "block"}}
+        # only exact values count; anything else asks
+        self.assertEqual(sched.approval_policy(),
+                         {"http": "allow", "shell": "ask", "notes": "ask", "mail": "ask", "calendar": "block"})
+        # a setting that isn't a map makes every module ask
+        CONFIG["modules"]["settings"]["scheduler"] = {"approval_policy": ["http"]}
+        self.assertIsNone(sched.approval_policy())
+        policy = sched.RunPolicy(self.engine, "alice", {"id": "j"}, "r")
+        self.assertEqual(policy.decide("notes_add", {"module": "notes"}, {})[0], "ask")
+        self.assertEqual(policy.blocked_modules, [])
+
+    def test_allow_ask_block_and_flagged_tools(self):
+        CONFIG["modules"]["settings"]["scheduler"] = {"approval_policy": {
+            "http": "ask", "host_shell": "block", "notes": "allow"}}
+        policy = sched.RunPolicy(self.engine, "alice", {"id": "j"}, "r")
+        self.assertEqual(policy.blocked_modules, ["host_shell"])
+        self.assertEqual(policy.decide("host_shell_run", {"module": "host_shell"}, {})[0], "block")
+        decision, reason = policy.decide("http_get", {"module": "http"}, {"url": "https://a.example"})
+        self.assertEqual((decision, reason), ("ask", "send a web request"))
+        # a module that isn't listed: its flagged tools ask, the rest run
+        self.assertEqual(policy.decide("lists_delete", {"module": "lists", "approval": True,
+                                                        "reason": "delete a list"}, {}),
+                         ("ask", "delete a list"))
+        self.assertEqual(policy.decide("lists_read", {"module": "lists"}, {}), ("allow", ""))
+        # the admin's allow covers a module's flagged tools too
+        self.assertEqual(policy.decide("notes_delete", {"module": "notes", "approval": True}, {}), ("allow", ""))
+
+    # -- parking
+    def test_a_parked_run_waits_without_counting_and_releases_the_lock(self):
+        async def go():
+            job = self._once()
+            self.clock.advance(minutes=10)
+            await self._tick()
+            request, = self.engine.pending_approvals("alice")
+            self.assertEqual((request["tool"], request["module"], request["job_id"]), ("http_get", "http", job["id"]))
+            self.assertEqual(request["args"], {"url": "https://example.com/feed"})
+            self.assertEqual(request["run_id"], self.webui.run_ids[0])
+            # the one-off stays (not counted) while it waits
+            stored = self.engine.get("alice", job["id"])
+            self.assertEqual((stored["runs"], stored["last_status"]), (0, sched.NEEDS_APPROVAL))
+            self.assertIn("Wants to send a web request: http_get https://example.com/feed", stored["last_result"])
+            self.assertEqual(self.engine.runs("alice")[0]["status"], sched.NEEDS_APPROVAL)
+            # the owner's lock is free: another job runs meanwhile
+            self.assertFalse(self.engine._locks["alice"].locked())
+            other = self._once(minutes=1, text="Other")
+            self.webui.call = None
+            self.clock.advance(minutes=1)
+            await self._tick()
+            self.assertIsNone(self.engine.get("alice", other["id"]))
+            self.assertEqual(len(self.engine.pending_approvals("alice")), 1)
+        run(go())
+
+    def test_allow_runs_the_call_in_a_follow_up_then_the_one_off_goes(self):
+        async def go():
+            job = self._once()
+            self.clock.advance(minutes=10)
+            await self._tick()
+            request, = self.engine.pending_approvals("alice")
+            decided = self.engine.decide_approval("alice", request["id"], True)
+            self.assertEqual(decided["status"], sched.APPROVED)
+            # nothing runs inside the decision itself
+            self.assertEqual(self.webui.ran, [])
+            await self._settle()
+            self.assertEqual(self.webui.ran, [("http_get", {"url": "https://example.com/feed"})])
+            followup, = self.webui.followups
+            self.assertTrue(followup["_metadata"]["approval_followup"])
+            self.assertIn("The user allowed http_get", followup["content"])
+            # the follow-up ran under the same job, in the chat the request was made in
+            self.assertEqual(self.webui.run_ids[-1], decided["followup_run_id"])
+            stored = self.engine.approval("alice", request["id"])
+            self.assertTrue(stored["done"] and stored["call_done"])
+            self.assertIsNone(self.engine.get("alice", job["id"]))
+            statuses = {entry["id"]: entry["status"] for entry in self.engine.runs("alice")}
+            self.assertEqual(statuses[request["run_id"]], sched.APPROVED)
+            self.assertEqual(statuses[decided["followup_run_id"]], "done")
+            # single use
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.decide_approval("alice", request["id"], True)
+        run(go())
+
+    def test_deny_carries_on_without_the_call(self):
+        async def go():
+            request = await self._parked(self._daily())
+            self.engine.decide_approval("alice", request["id"], False)
+            await self._settle()
+            self.assertEqual(self.webui.ran, [])
+            followup, = self.webui.followups
+            self.assertIn("The user declined http_get", followup["content"])
+            self.assertEqual(self.engine.approval("alice", request["id"])["status"], sched.DENIED)
+            statuses = {entry["id"]: entry["status"] for entry in self.engine.runs("alice")}
+            self.assertEqual(statuses[request["run_id"]], sched.DENIED)
+        run(go())
+
+    def test_another_user_cannot_answer(self):
+        async def go():
+            request = await self._parked(self._daily())
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.decide_approval("bob", request["id"], True)
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.decide_approval(None, request["id"], True)
+            self.assertEqual(self.engine.approval("alice", request["id"])["status"], sched.PENDING)
+            self.assertTrue(os.path.exists(os.path.join(DATA_DIR["path"], "alice", "scheduled_approvals.json")))
+            self.assertEqual(self.engine.approvals("bob"), [])
+        run(go())
+
+    def test_a_request_expires_at_the_next_run_or_after_a_day(self):
+        async def go():
+            # a repeating job: its next run (15:00) comes before a day is up
+            job = self._daily()
+            request = await self._parked(job)
+            self.assertEqual(sched._parse_time(request["expires"]),
+                             sched._parse_time(self.engine.get("alice", job["id"])["next_run"]))
+            # a one-off: a day
+            once = self._once(minutes=5, text="Once")
+            self.clock.advance(minutes=5)
+            await self._tick()
+            one_off = next(r for r in self.engine.pending_approvals("alice") if r["job_id"] == once["id"])
+            self.assertEqual(sched._parse_time(one_off["expires"]) - self.clock.now, datetime.timedelta(hours=24))
+        run(go())
+
+    def test_expiry_posts_a_message_and_finishes_a_one_off(self):
+        async def go():
+            job = self._once()
+            self.clock.advance(minutes=10)
+            await self._tick()
+            request, = self.engine.pending_approvals("alice")
+            self.clock.advance(hours=24, minutes=1)
+            await self._tick()
+            self.assertEqual(self.engine.approval("alice", request["id"])["status"], sched.EXPIRED)
+            (owner, title, text), = self.webui.messages
+            self.assertIn("expired without an answer", text)
+            self.assertIsNone(self.engine.get("alice", job["id"]))
+            self.assertEqual(self.engine.runs("alice")[0]["status"], sched.EXPIRED)
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.decide_approval("alice", request["id"], True)
+            self.assertEqual(self.webui.ran, [])
+        run(go())
+
+    def test_pausing_or_deleting_the_job_cancels_its_request(self):
+        async def go():
+            job = self._daily()
+            request = await self._parked(job)
+            self.engine.pause("alice", job["id"], True)
+            self.assertEqual(self.engine.approval("alice", request["id"])["status"], sched.CANCELLED)
+            self.assertEqual(self.engine.runs("alice")[0]["status"], sched.CANCELLED)
+            self.engine.pause("alice", job["id"], False)
+            request = await self._parked(job)
+            self.engine.remove("alice", job["id"])
+            self.assertEqual(self.engine.approval("alice", request["id"])["status"], sched.CANCELLED)
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.decide_approval("alice", request["id"], True)
+        run(go())
+
+    # -- standing approvals
+    def test_always_allow_covers_this_job_and_this_scope_only(self):
+        async def go():
+            job = self._daily()
+            other = self._daily(text="Another feed")
+            request = await self._parked(job)
+            self.assertTrue(self.engine.standing_allowed("alice", request))
+            self.engine.decide_approval("alice", request["id"], True, always=True)
+            await self._settle()
+            self.assertEqual(self.engine.get("alice", job["id"])["standing"][0]["label"], "http_get (GET example.com)")
+            self.assertEqual(sched.job_view(self.engine.get("alice", job["id"]), LONDON)["standing"],
+                             ["http_get (GET example.com)"])
+            # the same call in this job runs without asking, and the run log says why
+            self.engine.run_now("alice", job["id"])
+            await self._settle()
+            self.assertEqual(self.webui.decisions[-1], "allow")
+            self.assertEqual(self.engine.runs("alice")[0]["standing"], ["http_get (GET example.com)"])
+            # the same call in another job asks
+            await self._parked(other)
+            self.assertEqual(self.webui.decisions[-1], "ask")
+            # and another host in this job
+            self.webui.call = ("http_get", "http", {"url": "https://other.example/x"}, {})
+            await self._parked(job)
+            self.assertEqual(self.webui.decisions[-1], "ask")
+        run(go())
+
+    def test_no_standing_approval_for_shells_files_or_one_offs(self):
+        async def go():
+            self.webui.call = ("shell_run", "shell", {"command": "ls"}, {})
+            request = await self._parked(self._daily())
+            self.assertFalse(self.engine.standing_allowed("alice", request))
+            self.engine.decide_approval("alice", request["id"], True, always=True)
+            await self._settle()
+            self.assertNotIn("standing", self.engine.get("alice", request["job_id"]))
+            self.webui.call = ("http_get", "http", {"url": "https://example.com"}, {})
+            once = self._once(minutes=5)
+            self.clock.advance(minutes=5)
+            await self._tick()
+            one_off = next(r for r in self.engine.pending_approvals("alice") if r["job_id"] == once["id"])
+            self.assertFalse(self.engine.standing_allowed("alice", one_off))
+        run(go())
+
+    def test_revoking_and_changing_the_instruction_remove_standing_approvals(self):
+        async def go():
+            job = self._daily()
+            request = await self._parked(job)
+            self.engine.decide_approval("alice", request["id"], True, always=True)
+            await self._settle()
+            label = "http_get (GET example.com)"
+            # the title and schedule don't touch it
+            self.engine.update("alice", job["id"], title="Feed")
+            self.engine.update("alice", job["id"], when={"type": "daily", "time": "16:00", "days": sched.EVERY_DAY})
+            self.assertEqual(len(self.engine.get("alice", job["id"])["standing"]), 1)
+            self.engine.revoke_standing("alice", job["id"], label)
+            self.assertNotIn("standing", self.engine.get("alice", job["id"]))
+            with self.assertRaises(sched.ScheduleError):
+                self.engine.revoke_standing("alice", job["id"], label)
+            # given again, then the instruction changes
+            request = await self._parked(job)
+            self.engine.decide_approval("alice", request["id"], True, always=True)
+            await self._settle()
+            self.engine.update("alice", job["id"], text="Check a different feed")
+            self.assertNotIn("standing", self.engine.get("alice", job["id"]))
+        run(go())
+
+    # -- restarts
+    def test_after_a_restart_a_waiting_request_still_waits_and_an_answered_one_resumes_once(self):
+        async def go():
+            job = self._daily()
+            waiting = await self._parked(job)
+            answered = await self._parked(self._daily(text="Second"))
+            store = self.engine._approval_store("alice")
+            # answered, but the server stopped before its follow-up ran
+            store[answered["id"]].update(status=sched.APPROVED, attempt=1, followup_run_id="old")
+            store.save()
+            engine = sched.Scheduler(self.manager, clock=self.clock)
+            self.engine = engine
+            engine._recover_approvals()
+            while engine._tasks:
+                await asyncio.gather(*list(engine._tasks))
+            self.assertEqual(engine.approval("alice", waiting["id"])["status"], sched.PENDING)
+            resumed = engine.approval("alice", answered["id"])
+            self.assertEqual((resumed["attempt"], resumed["done"]), (2, True))
+            self.assertEqual(self.webui.ran, [("http_get", {"url": "https://example.com/feed"})])
+            # a request whose second try also died gives up instead of looping
+            store = engine._approval_store("alice")
+            store[waiting["id"]].update(status=sched.APPROVED, attempt=2, followup_run_id="old")
+            store.save()
+            engine._recover_approvals()
+            gave_up = engine.approval("alice", waiting["id"])
+            self.assertTrue(gave_up["done"])
+            self.assertEqual(len(self.webui.ran), 1)
+        run(go())
+
+    def test_a_call_that_already_ran_is_not_run_again(self):
+        async def go():
+            request = await self._parked(self._daily())
+            store = self.engine._approval_store("alice")
+            store[request["id"]].update(status=sched.APPROVED, attempt=1, followup_run_id="old", call_done=True)
+            store.save()
+            self.engine._recover_approvals()
+            await self._settle()
+            self.assertEqual(self.webui.ran, [])
+            self.assertEqual(len(self.webui.followups), 1)
+        run(go())
+
+    def test_a_call_cut_off_by_a_restart_never_runs_again(self):
+        async def go():
+            request = await self._parked(self._daily())
+            self.assertTrue(request["approved_call_id"].startswith("call_"))
+            store = self.engine._approval_store("alice")
+            # the server died while the allowed call ran: it may have run
+            store[request["id"]].update(status=sched.APPROVED, attempt=1, followup_run_id="old", call_started=True)
+            store.save()
+            self.engine._recover_approvals()
+            await self._settle()
+            self.assertEqual(self.webui.ran, [])
+            # its tool call gets a result, and the AI is told not to run it again
+            (call_id, text), = self.webui.closed
+            self.assertEqual(call_id, request["approved_call_id"])
+            self.assertIn("may or may not have run", text)
+            followup, = self.webui.followups
+            self.assertIn("Don't run it again", followup["content"])
+            self.assertTrue(self.engine.approval("alice", request["id"])["done"])
+        run(go())
+
+    def test_a_call_is_marked_started_before_it_runs(self):
+        async def go():
+            request = await self._parked(self._daily())
+            self.engine.decide_approval("alice", request["id"], True)
+            await self._settle()
+            self.assertEqual(self.webui.started, [True])
+            stored = self.engine.approval("alice", request["id"])
+            self.assertTrue(stored["call_started"] and stored["call_done"])
+        run(go())
+
+    def test_an_allowed_call_does_not_run_after_its_time_ran_out(self):
+        async def go():
+            request = await self._parked(self._daily())
+            store = self.engine._approval_store("alice")
+            store[request["id"]].update(status=sched.APPROVED, attempt=1, followup_run_id="old")
+            store.save()
+            # the server was down until after the request's time ran out
+            self.clock.now = sched._parse_time(request["expires"]) + datetime.timedelta(hours=2)
+            self.engine._recover_approvals()
+            await self._settle()
+            self.assertEqual(self.webui.ran, [])
+            followup, = self.webui.followups
+            self.assertIn("didn't run", followup["content"])
+        run(go())
+
+    def test_where_nobody_can_answer_the_old_rules_apply(self):
+        async def go():
+            # a Telegram job, or one with no user while login is on: no Allow / Deny anywhere
+            self.webui.can_ask_approval = lambda owner: False
+            job = self._daily()
+            self.engine.run_now("alice", job["id"])
+            await self._settle()
+            policy = self.webui.policies[-1]
+            self.assertFalse(policy.can_ask)
+            # a module set to ask is turned off, as blocked_modules did ...
+            self.assertIn("http", policy.blocked_modules)
+            self.assertEqual(self.webui.decisions, ["block"])
+            self.assertEqual(self.engine.pending_approvals("alice"), [])
+            # ... and flagged tools run, as they always did
+            self.assertEqual(policy.decide("lists_delete", {"module": "lists", "approval": True,
+                                                            "reason": "delete a list"}, {}), ("allow", ""))
+            # an admin's block stays a block
+            CONFIG["modules"]["settings"]["scheduler"] = {"approval_policy": {"notes": "block"}}
+            policy = sched.RunPolicy(self.engine, "alice", {"id": "j"}, "r", can_ask=False)
+            self.assertEqual(policy.decide("notes_add", {"module": "notes"}, {})[0], "block")
+            # a broken policy turns everything off rather than letting it through
+            CONFIG["modules"]["settings"]["scheduler"] = {"approval_policy": ["http"]}
+            policy = sched.RunPolicy(self.engine, "alice", {"id": "j"}, "r", can_ask=False)
+            self.assertEqual(policy.decide("notes_add", {"module": "notes"}, {})[0], "block")
+        run(go())
+
+    def test_a_long_run_that_asks_later_is_counted_once(self):
+        async def go():
+            for kind in ("daily", "once"):
+                job = self._daily() if kind == "daily" else self._once(minutes=5)
+                # the scheduler stops waiting first: the run counts (a one-off goes) ...
+                self.webui.call, self.webui.outcome = None, sched.STILL_RUNNING
+                if kind == "daily":
+                    self.engine.run_now("alice", job["id"])
+                else:
+                    self.clock.advance(minutes=5)
+                    self.engine.check_due()
+                await self._settle()
+                run_id = self.webui.run_ids[-1]
+                # ... then it asks, and ends waiting
+                request = self.webui.policies[-1].park(
+                    {"id": "c", "function": {"name": "http_get", "arguments": "{}"}},
+                    "http_get", "http", {}, "send a web request", "chat-1")
+                self.assertTrue(request["counted"])
+                self.engine.finish_run("alice", run_id, sched.NEEDS_APPROVAL)
+                self.webui.outcome = "done"
+                self.engine.decide_approval("alice", request["id"], True)
+                await self._settle()
+                stored = self.engine.get("alice", job["id"])
+                if kind == "daily":
+                    self.assertEqual(stored["runs"], 1)
+                else:
+                    self.assertIsNone(stored)
+                # the follow-up ran, and the request is done
+                self.assertTrue(self.engine.approval("alice", request["id"])["done"])
+        run(go())
+
+    def test_an_expired_request_is_not_announced_as_a_result(self):
+        async def go():
+            request = await self._parked(self._daily())
+            self.clock.advance(hours=25)
+            self.engine._expire_approvals("alice", self.clock.now)
+            await self._settle()
+            # on the run that asked, so its notification replaces the "Needs your OK" one
+            self.assertEqual(self.webui.delivered, [(request["run_id"], sched.EXPIRED)])
+            # and it counts once
+            self.assertEqual(self.engine.get("alice", request["job_id"])["runs"], 1)
+        run(go())
+
+    def test_a_run_updates_the_tabs_once_when_it_starts_and_once_when_it_ends(self):
+        async def go():
+            job = self._daily()
+            self.webui.call = None
+            changes = []
+            self.engine.listeners.append(changes.append)
+            self.engine.run_now("alice", job["id"])
+            await self._settle()
+            self.assertEqual(changes, ["alice", "alice"])
+        run(go())
+
+    def test_the_view_has_the_whole_call(self):
+        async def go():
+            long_text = "x" * 5000
+            self.webui.call = ("mail_create_draft", "mail", {"to": "sam@example.com", "body": long_text},
+                               {"approval": True, "reason": "write an email draft"})
+            request = await self._parked(self._daily())
+            view = self.engine.approval_view("alice", self.engine.approval("alice", request["id"]), LONDON)
+            self.assertEqual(view["args"]["body"], long_text)
+            self.assertEqual((view["status"], view["reason"]), ("pending", "write an email draft"))
+            # the card's line names what the call touches, like the run log
+            self.assertEqual(view["summary"], "Wants to write an email draft: mail_create_draft sam@example.com")
+            self.assertTrue(view["standing_allowed"])
+            self.assertEqual(view["standing_label"], "mail_create_draft")
+            self.assertTrue(view["expires_text"])
+        run(go())
+
+
 class ModuleTests(unittest.TestCase):
     def setUp(self):
         DATA_DIR["path"] = tempfile.mkdtemp(prefix="ol_sched_test_")
@@ -558,6 +1242,75 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(run(self.module.list_jobs())["content"], "No scheduled jobs.")
         self.assertIsNone(run(self.module.on_system_prompt()))
 
+    def test_the_ai_can_change_a_job(self):
+        run(self.module.add_job("Check my inbox", title="Inbox", at_time="07:30", days="weekdays", repeat=True))
+        (job,) = self.manager.scheduler.jobs("alice")
+        # a new time keeps a weekday job on weekdays, and its own chat
+        result = run(self.module.update_job(job["id"], at_time="08:00"))
+        self.assertEqual(result["content"]["updated"]["schedule"], "weekdays at 08:00")
+        stored = self.manager.scheduler.get("alice", job["id"])
+        self.assertIsNone(stored["chat_id"])
+        # only the days, or only the text and title
+        run(self.module.update_job(job["id"], days="mon,wed"))
+        stored = self.manager.scheduler.get("alice", job["id"])
+        self.assertEqual((stored["when"]["time"], stored["when"]["days"]), ("08:00", [0, 2]))
+        run(self.module.update_job(job["id"], action="Check my inbox and calendar", title="Morning"))
+        stored = self.manager.scheduler.get("alice", job["id"])
+        self.assertEqual((stored["text"], stored["title"], stored["when"]["time"]),
+                         ("Check my inbox and calendar", "Morning", "08:00"))
+        # nothing to change, or no such job
+        self.assertEqual(run(self.module.update_job(job["id"]))["status"], "error")
+        self.assertEqual(run(self.module.update_job("nope", title="x"))["status"], "error")
+        # another user's job is no such job
+        core.current_user.set("bob")
+        self.assertEqual(run(self.module.update_job(job["id"], title="mine"))["status"], "error")
+        core.current_user.set("alice")
+        self.assertEqual(self.manager.scheduler.get("alice", job["id"])["title"], "Morning")
+
+    def test_the_ai_can_make_a_one_off_repeat_unless_the_server_says_no(self):
+        run(self.module.add_job("Stretch", kind="reminder", in_duration="20m"))
+        (job,) = self.manager.scheduler.jobs("alice")
+        self.assertEqual(job["chat_id"], "c1")
+        self.module._settings["allow_recurring_jobs"] = False
+        self.assertIn("turned off", run(self.module.update_job(job["id"], repeat=True, at_time="09:00"))["content"])
+        self.module._settings["allow_recurring_jobs"] = True
+        result = run(self.module.update_job(job["id"], repeat=True, at_time="09:00", days="weekdays"))
+        self.assertEqual(result["content"]["updated"]["schedule"], "weekdays at 09:00")
+        # it leaves the chat it was asked in for one of its own
+        self.assertIsNone(self.manager.scheduler.get("alice", job["id"])["chat_id"])
+        # and an interval job keeps its interval when only repeat changes
+        run(self.module.add_job("Water", kind="reminder", in_duration="2h", repeat=True))
+        water = next(j for j in self.manager.scheduler.jobs("alice") if j["text"] == "Water")
+        run(self.module.update_job(water["id"], repeat=False))
+        stored = self.manager.scheduler.get("alice", water["id"])
+        self.assertEqual(stored["when"]["type"], "once")
+
+    def test_a_modules_own_job_is_changed_in_its_module(self):
+        job = self.manager.scheduler.add("alice", "handler", "", {"type": "once", "at": "2099-01-01T09:00:00+00:00"},
+                                         handler="calendar")
+        self.assertIn("calendar", run(self.module.update_job(job["id"], at_time="10:00"))["content"])
+
+    def test_pause_all_pauses_repeating_jobs_and_resumes_only_those(self):
+        engine = self.manager.scheduler
+        daily = engine.add("alice", "task", "Inbox", {"type": "daily", "time": "07:30", "days": sched.EVERY_DAY})
+        mine = engine.add("alice", "task", "News", {"type": "daily", "time": "09:00", "days": sched.EVERY_DAY})
+        engine.pause("alice", mine["id"], True)
+        once = engine.add("alice", "reminder", "Dentist", {"type": "once", "at": "2099-01-01T09:00:00+00:00"})
+        theirs = engine.add("bob", "task", "Bob's", {"type": "daily", "time": "07:30", "days": sched.EVERY_DAY})
+        self.assertEqual(run(self.module._route_paused_all()), {"paused_all": False})
+        self.assertEqual(run(self.module._route_pause_all(body={"paused": True})), {"paused_all": True})
+        self.assertTrue(engine.get("alice", daily["id"])["paused"])
+        # one-off reminders still run; another user's jobs are theirs
+        self.assertFalse(engine.get("alice", once["id"])["paused"])
+        self.assertFalse(engine.get("bob", theirs["id"])["paused"])
+        self.assertFalse(engine.paused_all("bob"))
+        self.assertEqual(run(self.module._route_paused_all()), {"paused_all": True})
+        # off: what it paused resumes; what the user had paused stays paused
+        self.assertEqual(run(self.module._route_pause_all(body={"paused": False})), {"paused_all": False})
+        self.assertFalse(engine.get("alice", daily["id"])["paused"])
+        self.assertTrue(engine.get("alice", mine["id"])["paused"])
+        self.assertFalse(engine.paused_all("alice"))
+
     def test_users_only_see_their_own_jobs(self):
         run(self.module.add_job("Call Sam", kind="reminder", in_duration="20m"))
         core.current_user.set("bob")
@@ -575,7 +1328,8 @@ class ModuleTests(unittest.TestCase):
         CONFIG["modules"]["settings"]["calendar"] = {"notification_window": 15}
         self.manager.modules.update({"mail": object(), "calendar": object()})
         text = self.module._welcome_text()
-        self.assertIn("Every weekday at 7:30, check my email", text)
+        self.assertIn("Every morning at 7:30, go through my email and today's calendar", text)
+        self.assertIn("Every 3 hours, check my email for anything new", text)
         self.assertIn("remind you 15 minutes before", text)
         self.assertIn("Connect your iCloud or Outlook calendar in the sidebar's Calendar tab", text)
 
@@ -589,7 +1343,7 @@ class ModuleTests(unittest.TestCase):
         # with repeating jobs off, it only offers one-offs
         self.module._settings["allow_recurring_jobs"] = False
         text = self.module._welcome_text()
-        self.assertIn("Tomorrow at 7:30, check my email", text)
+        self.assertIn("Tomorrow at 7:30, go through my email", text)
         self.assertNotIn("Every", text)
 
     def test_welcome_text_points_to_one_check_ins_panel(self):
@@ -640,6 +1394,24 @@ class SchedulerPanelTests(unittest.TestCase):
         body.update(changes)
         return run(self.module._route_update(body=body))
 
+    def test_an_always_allow_is_shown_and_can_be_taken_back(self):
+        job = self._create(kind="task", text="Check the feed", mode="clock", time="09:00", recurring=True,
+                           days="")
+        store = self.engine._store("alice")
+        store[job["id"]]["standing"] = [{"tool": "http_get", "scope": "GET example.com",
+                                         "label": "http_get (GET example.com)"}]
+        store.save()
+        listed, = run(self.module._route_list())
+        self.assertEqual(listed["standing"], ["http_get (GET example.com)"])
+        revoked = run(self.module._route_revoke_standing(body={"id": job["id"], "label": "http_get (GET example.com)"}))
+        self.assertEqual(revoked["standing"], [])
+        again = run(self.module._route_revoke_standing(body={"id": job["id"], "label": "http_get (GET example.com)"}))
+        self.assertEqual(again["status"], "error")
+        # another user's job: not found
+        core.current_user.set("bob")
+        other = run(self.module._route_revoke_standing(body={"id": job["id"], "label": "x"}))
+        self.assertEqual(other["status"], "error")
+
     def test_one_off_at_a_date_and_time_gets_its_own_check_ins_chat(self):
         view = self._create(kind="reminder", text=" Call the dentist ", mode="clock", date="2026-12-04",
                             time="09:30")
@@ -657,6 +1429,130 @@ class SchedulerPanelTests(unittest.TestCase):
         view = self._create(kind="reminder", text="Stretch", mode="clock", time="09:00")
         self.assertEqual(view["next_run"], at("2026-12-04T09:00:00").isoformat())
         self.assertEqual(view["form"]["date"], "2026-12-04")
+
+    def test_a_job_can_be_made_at_any_time_of_day(self):
+        """it's 14:00: the panel's new-job form (the next whole hour, no date) and an
+        earlier clock time both work; a date with a time already past is explained"""
+        for time_text, expected in (("15:00", "2026-12-03T15:00:00"), ("09:00", "2026-12-04T09:00:00")):
+            view = self._create(kind="reminder", text="Stretch", mode="clock", time=time_text, date="")
+            self.assertNotEqual(view.get("status"), "error", view)
+            self.assertEqual(view["next_run"], at(expected).isoformat())
+        refused = self._create(kind="reminder", text="Stretch", mode="clock", time="09:00", date="2026-12-03")
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("already passed", refused["content"])
+
+    def _preview(self, **query):
+        return run(self.module._route_preview(query={k: str(v) for k, v in query.items()}))
+
+    def test_preview_shows_the_next_run_and_timezone_without_saving(self):
+        # Thursday 14:00 in London: Mon+Wed+Fri at 07:30 next runs on Friday
+        view = self._preview(mode="clock", recurring="true", time="07:30", days="mon,wed,fri")
+        self.assertEqual(view, {"schedule": "Mon, Wed, Fri at 07:30", "next_run_text": "Fri 04 Dec, 07:30",
+                                "timezone": "Europe/London"})
+        self.assertEqual(self._preview(mode="relative", duration="2h")["next_run_text"], "Thu 03 Dec, 16:00")
+        self.assertEqual(self._preview(mode="clock", time="15:00")["next_run_text"], "Thu 03 Dec, 15:00")
+        self.assertEqual(self.engine.jobs("alice"), [], "a preview saves nothing")
+
+    def test_preview_explains_a_schedule_it_cant_use(self):
+        refused = self._preview(mode="clock", time="09:00", date="2026-12-03")
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("already passed", refused["content"])
+        self.assertEqual(self._preview(mode="clock", time="9.30")["status"], "error")
+        self.assertEqual(self._preview(mode="clock", recurring="true", time="09:00", days="funday")["status"],
+                         "error")
+        self.module._settings["allow_recurring_jobs"] = False
+        self.assertIn("turned off", self._preview(mode="clock", recurring="true", time="09:00")["content"])
+
+    def test_preview_of_an_unchanged_schedule_shows_the_jobs_own_timing(self):
+        # an hourly job made at 14:00, previewed at 14:40: it keeps its 15:00 run
+        job = self._create(kind="reminder", text="Stretch", mode="relative", duration="1h", recurring=True)
+        self.clock.now = at("2026-12-03T14:40:00")
+        same = self._preview(id=job["id"], mode="relative", duration="1h", recurring="true")
+        self.assertEqual(same["next_run_text"], "Thu 03 Dec, 15:00")
+        changed = self._preview(id=job["id"], mode="relative", duration="2h", recurring="true")
+        self.assertEqual(changed["next_run_text"], "Thu 03 Dec, 16:40")
+
+    def test_starters_follow_the_modules_that_are_on(self):
+        self.manager.modules = {"scheduler": self.module}
+        answer = run(self.module._route_starters())
+        self.assertTrue(answer["recurring_allowed"])
+        labels = [s["label"] for s in answer["starters"]]
+        self.assertEqual(labels, ["Call the dentist", "Stand-up", "Plan next week"])
+        plan = answer["starters"][-1]
+        self.assertEqual((plan["kind"], plan["recurring"], plan["time"], plan["days"], plan["text"]),
+                         ("task", True, "17:00", "fri", "Help me plan next week."))
+
+        self.manager.modules.update({"mail": object(), "calendar": object(), "web_search": object()})
+        labels = [s["label"] for s in run(self.module._route_starters())["starters"]]
+        self.assertEqual(labels, ["Call the dentist", "Stand-up", "Morning brief", "Inbox watch", "Weekly news"])
+        by_label = {s["label"]: s for s in run(self.module._route_starters())["starters"]}
+        brief, watch = by_label["Morning brief"], by_label["Inbox watch"]
+        self.assertEqual((brief["time"], brief["days"], brief["recurring"]), ("07:30", "", True))
+        self.assertEqual(brief["text"], "Go through my email and today's calendar, and tell me what needs me today.")
+        # every 3 hours, quiet unless something needs the user
+        self.assertEqual((watch["mode"], watch["duration"], watch["recurring"]), ("relative", "3h", True))
+        self.assertIn("only tell me if something does", watch["text"])
+        # a brief from what this server can read
+        self.manager.modules.pop("mail")
+        by_label = {s["label"]: s for s in run(self.module._route_starters())["starters"]}
+        self.assertEqual(by_label["Morning brief"]["text"], "Tell me what my day looks like and what needs me today.")
+        self.assertNotIn("Inbox watch", by_label)
+        self.manager.modules["mail"] = object()
+        # every starter is a form the create route takes
+        for starter in run(self.module._route_starters())["starters"]:
+            view = self._create(**starter)
+            self.assertNotEqual(view.get("status"), "error", (starter, view))
+
+    def test_one_off_starters_get_the_day_their_words_mean(self):
+        # repeating jobs off: "Tomorrow at 7:30", "On Monday at 9" (it's Thursday 3 Dec)
+        self.manager.modules = {"scheduler": self.module, "mail": object(), "web_search": object()}
+        self.module._settings["allow_recurring_jobs"] = False
+        answer = run(self.module._route_starters())
+        self.assertFalse(answer["recurring_allowed"])
+        by_label = {s["label"]: s for s in answer["starters"]}
+        self.assertNotIn("Stand-up", by_label)
+        self.assertFalse(any(s["recurring"] for s in answer["starters"]))
+        self.assertEqual(by_label["Morning brief"]["date"], "2026-12-04")
+        # an inbox watch only makes sense repeating
+        self.assertNotIn("Inbox watch", by_label)
+        self.assertEqual(by_label["Weekly news"]["date"], "2026-12-07")
+        self.assertEqual(by_label["Call the dentist"]["date"], "")
+
+    def test_recent_lists_the_users_runs_and_which_chats_are_gone(self):
+        class Chats:
+            def _find_index(self, chat_id):
+                return 0 if chat_id == "chat-kept" else None
+
+        async def user_context(owner):
+            self.assertEqual(owner, "alice")
+            return types.SimpleNamespace(chat=Chats())
+
+        self.webui._get_user_context = user_context
+
+        async def run_each():
+            for chat_id in ("chat-kept", "chat-gone", None):
+                job = self.engine.add("alice", "reminder", f"For {chat_id}",
+                                      {"type": "once", "at": at("2026-12-03T15:00:00").isoformat()}, chat_id=chat_id)
+                self.engine.run_now("alice", job["id"])
+                await self._drain()
+        run(run_each())
+        runs = run(self.module._route_runs())
+        self.assertEqual([(r["title"], r["chat_exists"]) for r in runs],
+                         [("For None", False), ("For chat-gone", False), ("For chat-kept", True)])
+        self.assertEqual(runs[0]["time_text"], "14:00")
+        # bob sees none of them
+        core.current_user.set("bob")
+        self.assertEqual(run(self.module._route_runs()), [])
+
+    async def _drain(self):
+        while self.engine._tasks:
+            await asyncio.gather(*list(self.engine._tasks))
+
+    def test_a_new_job_has_no_chat_until_it_runs(self):
+        view = self._create(kind="task", text="Check my inbox", mode="clock", time="15:00", recurring=True)
+        self.assertIsNone(view["chat_id"])
+        self.assertIsNone(view["last_status"])
+        self.assertEqual(self.webui.tasks, [])
 
     def test_one_off_in_a_while(self):
         view = self._create(kind="task", text="Summarise the news", mode="relative", duration="1h 30m")

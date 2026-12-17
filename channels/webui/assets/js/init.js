@@ -108,6 +108,19 @@ document.addEventListener('alpine:init', async () => {
         // network on every update check, so a stale cached service worker can
         // never keep serving stale precached CSS/JS after a deploy
         navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+        // fork: a notification the service worker showed (Web Push) was clicked while
+        // this tab was open: it focused this tab, and the chat opens here
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            if (event.data?.type === 'notification-click') {
+                Alpine.store('notifications').openChatFromNotification(event.data.chat_id);
+            }
+        });
+    }
+    // fork: or it opened this page for one of the user's chats (/?open_chat=<id>)
+    const openChat = new URLSearchParams(window.location.search).get('open_chat');
+    if (openChat) {
+        history.replaceState(null, '', window.location.pathname);
+        await Alpine.store('notifications').openChatFromNotification(openChat);
     }
 
     // do the initial scroll to bottom

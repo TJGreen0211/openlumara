@@ -91,6 +91,14 @@ async function connectWebSocket() {
             Alpine.store('runs').beginReconcile();
             requestStreamResync();
             await Alpine.store("chat").reloadChat();
+            // fork: a scheduled run may have asked for (or lost) the user's OK meanwhile.
+            // never let it stop the rest of the reconnect (the reload after a restart)
+            try {
+                await Alpine.store('schedule')?.load();
+            } catch (err) {
+                console.warn('schedule reload after reconnect failed', err);
+            }
+            window.dispatchEvent(new CustomEvent('schedule-updated'));
         }
         wsHasOpened = true;
     };
@@ -523,11 +531,20 @@ async function handleWebSocketMessage(data) {
             await chat.reloadChat(target);
             console.log(data.content);
             await AudioManager.play('response_start');
-            await Alpine.store('notifications').send(data.content?.content || String(data.content || ''));
+            // fork: a scheduled reminder's notification comes with its scheduled_result
+            // (title and status, never the text)
+            if (!data.content?._metadata?.scheduled) {
+                await Alpine.store('notifications').send(data.content?.content || String(data.content || ''));
+            }
             // nobody here asked for it: follow it only if already at the bottom
             if (target === chat.selectedChat) { await ui.scrollToBottom(); }
             break;
         }
+
+        case "scheduled_result":
+            // fork: a scheduled job's result or approval request: toast and notification
+            await Alpine.store('notifications').scheduledResult(data);
+            break;
 
         case "schedule_updated":
             await Alpine.store('schedule').load();

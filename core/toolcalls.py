@@ -3,6 +3,8 @@ import json
 import json_repair
 import asyncio
 import copy
+import inspect
+import uuid
 
 
 def split_tool_images(func_response):
@@ -93,6 +95,125 @@ class ToolcallManager:
         else:
             return token
 
+    async def _park(self, ask, tool_call_dict, later_calls):
+        """fork: a scheduled run's call waits for the user's OK. The call's result says so,
+        every call after it in the same message says it didn't run (so the history stays
+        valid), the approval is saved, and the run ends here: no request goes back to the
+        model. The user's answer starts a follow-up run (core.scheduler)"""
+        execution = core.context.get_execution(channel=self.channel)
+        policy = getattr(execution, "approvals", None) if execution is not None else None
+        record = None
+        if policy is not None:
+            try:
+                record = policy.park(call=tool_call_dict, tool=ask["tool"], module=ask["module"],
+                                     args=ask.get("args") or {}, reason=ask.get("reason") or "",
+                                     chat_id=execution.chat_id)
+            except Exception as e:
+                self.channel.log_error("Couldn't save the approval request", e)
+        if record is None:
+            text = json.dumps({"status": "error", "content": (
+                "This needs the user's OK, and the request for it couldn't be saved. It didn't run. "
+                "Do what you can without it, and tell the user what you couldn't do.")})
+            message = {"role": "tool", "tool_call_id": tool_call_dict['id'], "content": text}
+        else:
+            text = json.dumps({"status": "needs_approval", "content": (
+                f"Waiting for the user's OK to {ask.get('reason') or 'run this tool'}. "
+                "It hasn't run. This run stops here; once the user answers, you'll be told what "
+                "they decided and can carry on.")})
+            message = {"role": "tool", "tool_call_id": tool_call_dict['id'], "content": text,
+                       "_metadata": {"approval": record["id"]}}
+        await self.channel.context.chat.messages.add(message)
+        yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": text}
+        for later in later_calls:
+            skipped = json.dumps({"status": "error", "content": (
+                "Not run: an earlier call in this message is waiting for the user's OK.")})
+            await self.channel.context.chat.messages.add(
+                {"role": "tool", "tool_call_id": later['id'], "content": skipped})
+            yield {"type": "tool", "tool_call_id": later['id'], "content": skipped}
+
+    async def run_approved(self, record):
+        """fork: the first step of a follow-up run after the user allowed a parked call. It
+        runs here, inside the follow-up run's own execution (its user, chat and policy),
+        never in the request that allowed it. The call and its result go into the chat as
+        an assistant tool call and a tool result, so what it read stays outside content.
+        Returns the tool's result text"""
+        tool_loader = self.channel.tool_loader
+        name = record.get("tool")
+        call = record.get("call") or {}
+        function = call.get("function") or {}
+        tool_call_id = record.get("approved_call_id") or "call_" + uuid.uuid4().hex[:24]
+        await self.channel.context.chat.messages.add({
+            "role": "assistant", "content": "",
+            "tool_calls": [{"id": tool_call_id, "type": "function", "function": {
+                "name": function.get("name") or name, "arguments": function.get("arguments") or "{}"}}],
+        })
+
+        entry = tool_loader.entry(name)
+        rejection = tool_loader.call_rejection(name)
+        func_response = None
+        if rejection or entry is None:
+            func_response = {"status": "error", "content": f"It couldn't run after all: {rejection or 'no such tool'}"}
+        else:
+            module_instance = self.channel.manager.modules.get(entry["module"])
+            func = tool_loader.entry_callable(entry)
+            args, problem = tool_loader._preflight_args(func, name, dict(record.get("args") or {}))
+            if problem:
+                func_response = {"status": "error", "content": problem}
+            else:
+                self.channel.log("toolcall", f"{name} (approved by the user)")
+                timeout_val = float(core.config.get("core", "tool_timeout", default=10.0))
+
+                async def _run_tool():
+                    result = func(**args)
+                    return await result if inspect.isawaitable(result) else result
+
+                task = asyncio.create_task(_run_tool())
+                try:
+                    if getattr(func, "_bypass_timeout", False):
+                        func_response = await task
+                    else:
+                        func_response = await asyncio.wait_for(task, timeout=timeout_val)
+                except asyncio.TimeoutError:
+                    func_response = module_instance.result(f"Tool timed out after {timeout_val}s", success=False)
+                except asyncio.CancelledError:
+                    # the user stopped the run (or deleted the chat, which waits for this) while
+                    # the call ran: the call still gets a result, so the history stays valid
+                    await self.channel.context.chat.messages.add({
+                        "role": "tool", "tool_call_id": tool_call_id,
+                        "content": json.dumps({"status": "error",
+                                               "content": "Stopped before it finished: it may have partly run."}),
+                    })
+                    raise
+                except Exception as e:
+                    err_msg = core.detail_error(e) if core.debug else str(e)
+                    func_response = module_instance.result(f"Error while executing tool: {err_msg}", success=False)
+        if func_response is None:
+            func_response = {"status": "success", "content": "It ran, and returned nothing."}
+        func_response, images = split_tool_images(func_response)
+        text = func_response if isinstance(func_response, str) else json.dumps(func_response)
+        tool_message = {"role": "tool", "tool_call_id": tool_call_id, "content": text}
+        if images:
+            tool_message["_metadata"] = {"images": images}
+        await self.channel.context.chat.messages.add(tool_message)
+        return text
+
+    async def close_interrupted_call(self, tool_call_id, text):
+        """fork: a follow-up after a restart that came while the allowed call ran. Its tool
+        call may be in the history without a result, which no API accepts: it gets one.
+        Nothing is added if the call never reached the history, or already has a result"""
+        if not tool_call_id:
+            return
+        messages = list(await self.channel.context.chat.messages.get())
+        called = any(any((call or {}).get("id") == tool_call_id for call in message.get("tool_calls") or [])
+                     for message in messages if message.get("role") == "assistant")
+        answered = any(message.get("role") == "tool" and message.get("tool_call_id") == tool_call_id
+                       for message in messages)
+        if called and not answered:
+            await self.channel.context.chat.messages.add({
+                "role": "tool", "tool_call_id": tool_call_id,
+                "content": json.dumps({"status": "error", "content": text}),
+            })
+
     async def _build_recursive_request(self, token, final_content="", final_reasoning=""):
         repaired_token = await self._repair_toolcall_token(token)
 
@@ -137,9 +258,11 @@ class ToolcallManager:
         tool_loader = self.channel.tool_loader
 
         # execute each tool and add their responses
-        for tool_call_dict in repaired_tool_calls:
+        for position, tool_call_dict in enumerate(repaired_tool_calls):
             tool_name = tool_call_dict['function']['name']
             tool_args = json_repair.loads(tool_call_dict['function']['arguments'])
+            # fork: set when a scheduled run's call waits for the user's OK (the run parks)
+            approval_ask = None
 
             # check for meta tools (like tools_load) if dynamic tool loading is enabled
             dynamic_loading = core.config.get("model", "dynamic_tool_loading", default=True)
@@ -226,6 +349,27 @@ class ToolcallManager:
                 func_callable = tool_loader.entry_callable(entry)
                 bypass_timeout = getattr(func_callable, "_bypass_timeout", False)
 
+                # fork: the approval gate (only a scheduled run ever asks or blocks here)
+                decision, why = tool_loader.decide_call(
+                    tool_name, tool_args if isinstance(tool_args, dict) else {}, entry)
+                if decision == "block":
+                    rejected_msg = json.dumps({"content": why, "status": "error"})
+                    await self.channel.context.chat.messages.add({
+                        "role": "tool",
+                        "tool_call_id": tool_call_dict['id'],
+                        "content": rejected_msg
+                    })
+                    yield {"type": "tool", "tool_call_id": tool_call_dict['id'], "content": rejected_msg}
+                    continue
+                if decision == "ask":
+                    approval_ask = {"tool": tool_name, "module": entry["module"],
+                                    "args": tool_args if isinstance(tool_args, dict) else {}, "reason": why}
+
+            if approval_ask is not None:
+                async for token in self._park(approval_ask, tool_call_dict, repaired_tool_calls[position + 1:]):
+                    yield token
+                return
+
             # execute the tool function/method
             tool_call_str = self.display_call(tool_call_dict)
             self.channel.log("toolcall", tool_call_str)
@@ -271,6 +415,13 @@ class ToolcallManager:
             if func_response is None:
                 # the tool explicitly returned nothing: abort the whole chain
                 # instead of recording a bogus "null" tool response
+                return
+
+            # fork: tools_call's gate asked for the user's OK: nothing ran, the run parks
+            asked = core.tool_loader.approval_request(func_response)
+            if asked is not None:
+                async for token in self._park(asked, tool_call_dict, repaired_tool_calls[position + 1:]):
+                    yield token
                 return
 
             # fork: images a tool returned (Module.result(images=...)) go on the tool

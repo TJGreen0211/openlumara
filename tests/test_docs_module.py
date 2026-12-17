@@ -60,7 +60,7 @@ class _FakeModule:
         self.logged.append(message)
 
 
-def _tool(func=None, bypass_timeout=False):
+def _tool(func=None, bypass_timeout=False, approval=False, reason=""):
     def decorator(f):
         f._is_tool = True
         f._bypass_timeout = bypass_timeout

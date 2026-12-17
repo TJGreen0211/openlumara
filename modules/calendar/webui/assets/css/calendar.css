@@ -92,6 +92,12 @@
     flex-direction: row;
     align-items: center;
     gap: 8px;
+    cursor: pointer;
+}
+
+.cal-panel .cal-card:focus-visible {
+    outline: 2px solid var(--accent, #00d4ff);
+    outline-offset: 2px;
 }
 
 .cal-panel .cal-card:hover .cal-actions {
@@ -230,6 +236,70 @@
 }
 
 /* ---- event modal (rendered in the core modal area, outside .cal-panel) ---- */
+
+/* fork: the read-only details modal, styled like the Email panel's message modal */
+.cal-detail-modal {
+    max-width: 640px;
+}
+
+.cal-detail-modal .cal-detail-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+}
+
+.cal-detail-modal .cal-detail-content {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    overflow-y: auto;
+    max-height: calc(90vh - 48px);
+    box-sizing: border-box;
+}
+
+.cal-detail-modal .cal-detail-row {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+
+.cal-detail-modal .cal-detail-label {
+    color: var(--text-secondary, #999);
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    padding-top: 2px;
+}
+
+.cal-detail-modal .cal-detail-value {
+    color: var(--text-primary, #eee);
+    overflow-wrap: anywhere;
+}
+
+.cal-detail-modal .cal-detail-description {
+    margin: 4px 0 0 0;
+    padding: 12px;
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    background: var(--bg-primary, rgba(0, 0, 0, 0.2));
+    color: var(--text-primary, #eee);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+    .cal-detail-modal .cal-detail-row {
+        grid-template-columns: 64px minmax(0, 1fr);
+    }
+}
 
 .cal-event-modal .cal-event-body {
     padding: 16px;

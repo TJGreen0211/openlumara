@@ -1,24 +1,84 @@
 <div class="flex fullwidth">
     <template x-for="tool in message.tool_calls">
         <div>
-            <div class="tool-calls-container" x-data="{ collapsed: false }">
-                <div class="tool-call-card">
+            <!-- fork: a scheduled run's call that asks for the user's OK carries the request's id
+                 (tool.approval, core/turns.py); the request itself is in $store.schedule -->
+            <!-- the request reaches $store.schedule after the card first renders: a waiting
+                 one opens the card whenever it shows up -->
+            <div class="tool-calls-container"
+                 x-data="{ collapsed: false, get approval() { return $store.schedule.approvalById(tool.approval) } }"
+                 x-effect="if (approval?.status === 'pending') collapsed = false">
+                <div class="tool-call-card"
+                     :class="{ 'needs-approval': approval?.status === 'pending', 'asked-approval': !!tool.approval }">
                     <div class="header" @click="collapsed = !collapsed" @keydown.enter.prevent="collapsed = !collapsed" @keydown.space.prevent="collapsed = !collapsed" role="button" tabindex="0" :aria-expanded="!collapsed" :aria-label="'Toggle ' + (tool.function?.name || 'tool call') + ' details'">
                         <svg :class="{'toggle': true, 'toggle-expanded': !collapsed}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <polyline points="9 18 15 12 9 6"></polyline>
                         </svg>
                         {% include 'svg/wrench.svg' %}
                         <span class="name" x-text="tool.function?.name || 'unknown'"></span>
-                        <template x-if="tool.response">
+                        <template x-if="tool.approval">
+                            <span class="status approval" :class="'approval-' + (approval?.status || 'gone')"
+                                  x-init="collapsed = approval?.status !== 'pending'"
+                                  x-text="$store.schedule.approvalStatusText(approval)"></span>
+                        </template>
+                        <template x-if="!tool.approval && tool.response">
                             <span class="status completed" x-init="collapsed = true">done</span>
                         </template>
-                        <template x-if="!tool.response">
+                        <template x-if="!tool.approval && !tool.response">
                             <span class="status pending">calling...</span>
                         </template>
                     </div>
 
                     <div class="body" x-show="!collapsed">
-                        <div class="section">
+                        <template x-if="approval">
+                            <div class="section approval-section">
+                                <p class="approval-reason" x-show="approval.reason"
+                                   x-text="'Wants to ' + approval.reason + '. It runs only if you allow it.'"></p>
+                                <div class="title">The call</div>
+                                <!-- the whole call: long values fold behind "show all", never cut -->
+                                <template x-for="(value, key) in approval.args" :key="key">
+                                    <div class="arg-row"
+                                         x-data="{ all: false,
+                                                   get text() { return typeof value === 'string' ? value : JSON.stringify(value, null, 2) },
+                                                   get long() { return this.text.length > 400 || this.text.split('\n').length > 8 } }">
+                                        <span class="arg-name" x-text="key"></span>
+                                        <span class="arg-value">
+                                            <span class="approval-value" :class="{ 'folded': long && !all }" x-text="text"></span>
+                                            <button type="button" class="approval-show-all" x-show="long"
+                                                    @click="all = !all" x-text="all ? 'show less' : 'show all'"></button>
+                                        </span>
+                                    </div>
+                                </template>
+                                <template x-if="!Object.keys(approval.args || {}).length">
+                                    <div class="no-args">No arguments</div>
+                                </template>
+
+                                <template x-if="approval.status === 'pending'">
+                                    <div class="approval-decide">
+                                        <label class="approval-always" x-show="approval.standing_allowed">
+                                            <input type="checkbox" :checked="!!$store.schedule.always[approval.id]"
+                                                   @change="$store.schedule.always = { ...$store.schedule.always, [approval.id]: $event.target.checked }">
+                                            <span>Always allow <span x-text="approval.standing_label"></span> for this job</span>
+                                        </label>
+                                        <div class="approval-buttons">
+                                            <span class="approval-expiry" x-show="approval.expires_text"
+                                                  x-text="'Waits until ' + approval.expires_text"></span>
+                                            <button type="button" class="approval-btn"
+                                                    :disabled="!!$store.schedule.deciding[approval.id]"
+                                                    @click="$store.schedule.decide(approval, 'deny')">Deny</button>
+                                            <button type="button" class="approval-btn allow"
+                                                    :disabled="!!$store.schedule.deciding[approval.id]"
+                                                    @click="$store.schedule.decide(approval, 'allow')">Allow</button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <p class="approval-outcome" x-show="approval.status !== 'pending'"
+                                   x-text="$store.schedule.approvalOutcomeText(approval)"></p>
+                                <p class="approval-error" role="alert" x-show="$store.schedule.decisionErrors[approval.id]"
+                                   x-text="$store.schedule.decisionErrors[approval.id]"></p>
+                            </div>
+                        </template>
+                        <div class="section" x-show="!approval">
                             <div class="args">
                                 <div class="title">Arguments</div>
                                 <template x-for="(value, key) in partialJsonParse(tool.function?.arguments ?? '{}')">

@@ -71,6 +71,15 @@ function makeEnv(options = {}) {
 
     function dataFor(url) {
         if (url === '/api/ext/scheduler/list') return jobs;
+        if (url === '/api/ext/scheduler/runs') return options.runs || [];
+        if (url === '/api/ext/scheduler/paused_all') return { paused_all: !!options.pausedAll };
+        if (url === '/api/ext/scheduler/starters') {
+            return { starters: options.starters || [], recurring_allowed: options.recurringAllowed !== false };
+        }
+        if (String(url).startsWith('/api/ext/scheduler/preview?')) {
+            if (options.preview) return options.preview(paramsOf(url));
+            return { next_run_text: 'Fri 04 Dec, 07:30', timezone: 'Europe/London', schedule: 'x' };
+        }
         if (url === '/api/schedule') {
             return { jobs, welcome: { available: true, enabled: true, chat_id: 'chat-welcome' } };
         }
@@ -94,7 +103,10 @@ function makeEnv(options = {}) {
             addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
             getElementById: () => null,
             querySelector: () => null,
-            documentElement: { getAttribute: () => '' },
+            documentElement: {
+                getAttribute: name => (name === 'data-checkins-category'
+                    ? (options.category === undefined ? 'Check-ins' : options.category) : ''),
+            },
         },
         window: {
             addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
@@ -110,7 +122,9 @@ function makeEnv(options = {}) {
         simpleApiFetch: async (url) => {
             fetched.push(url);
             calls.push({ at: calls.length, kind: 'fetch', url });
-            return dataFor(url);
+            const data = dataFor(url);
+            if (data && data.__error) throw data.__error;
+            return data;
         },
         fetch: async (url) => {
             fetched.push(url);
@@ -122,6 +136,7 @@ function makeEnv(options = {}) {
             if (options.throwingPostUrl === url) {
                 throw new Error(options.postErrorMessage || `post failed for ${url}`);
             }
+            if (options.postResult) return options.postResult(url, body);
             return {};
         },
     };
@@ -141,6 +156,11 @@ function makeEnv(options = {}) {
         openChat: async (job) => {
             calls.push({ at: calls.length, kind: 'schedule.openChat', job });
         },
+        setWelcome: async (enabled) => {
+            calls.push({ at: calls.length, kind: 'schedule.setWelcome', enabled });
+            stores.schedule.welcome.enabled = !!enabled;
+            return true;
+        },
         jobForChat: chat => jobs.find(job => job.id === chat.metadata?.scheduled_job) || null,
     };
     stores.ui = {
@@ -150,6 +170,11 @@ function makeEnv(options = {}) {
         closeModal() {},
     };
     stores.chat = { selectedChat: options.selectedChat || null };
+    stores.runs = {
+        isBusy: chatId => (options.busyChats || []).includes(chatId),
+        activeRunIds: () => [],
+    };
+    stores.ui.openModal = (name) => { calls.push({ at: calls.length, kind: 'openModal', name }); };
 
     vm.runInNewContext(
         `${source}\nthis.__PANEL = typeof SCHEDULER_PANEL !== "undefined" ? SCHEDULER_PANEL : undefined;`,
@@ -310,7 +335,7 @@ test('check-ins cards use the Chats card markup and item menu', () => {
         'sidebar-list-card', 'title-row', 'class="date"', 'item-menu-btn',
         'unread-dot', 'Rename', 'Move to category', 'Delete', 'groups()', 'jobDate(job)',
         'sidebar-list-group-count', '@click="toggleGroup(group.key)"',
-        'sidebar-list-group-chevron', 'x-show="!isGroupCollapsed(group.key)"'
+        'sidebar-list-group-chevron', 'x-show="groupShowsChats(group)"', 'x-show="chatShownInGroup(group, chat)"'
     ]) {
         assert.ok(template.includes(token),
             `check-ins.html should use the Chats card markup: missing ${token}`);
@@ -371,6 +396,476 @@ test('shared card CSS reveals Check-ins item menus on touch devices and focus', 
 test('calendar.css reveals event actions on touch devices and focus fallback', () => {
     assertTouchActionStyles(path.join('modules', 'calendar', 'webui', 'assets', 'css', 'calendar.css'),
         'cal-actions');
+});
+
+test('the category comes from the server, not a hard-coded name', async () => {
+    const js = fs.readFileSync(sourcePath, 'utf8');
+    assert.ok(!/category=Check-ins/.test(js), 'scheduler.js should not hard-code the Check-ins category');
+    const { panel, fetched } = makeEnv({ category: 'Daily' });
+    await panel.load();
+    assert.ok(fetched.some(url => String(url).includes('category=Daily')), JSON.stringify(fetched));
+});
+
+test('a new job defaults to the next whole hour with no date, so it is never in the past', () => {
+    const { panel } = makeEnv();
+    panel.openCreate();
+    assert.equal(panel.form.date, '', 'the server picks the day');
+    const next = new Date();
+    next.setHours(next.getHours() + 1, 0, 0, 0);
+    assert.equal(panel.form.time, `${String(next.getHours()).padStart(2, '0')}:00`);
+    assert.equal(panel.payload().date, '');
+});
+
+test('runStatus() covers every status a job can be in', () => {
+    const { panel } = makeEnv({ busyChats: ['busy-chat'] });
+    const cases = [
+        [{}, 'fresh', 'Not run yet', 'No results yet'],
+        [{ chat_id: 'c' }, 'fresh', 'Not run yet', ''],
+        [{ last_status: 'running' }, 'running', 'Running', ''],
+        [{ chat_id: 'busy-chat', last_status: 'done' }, 'running', 'Running', ''],
+        [{ last_status: 'still running' }, 'running', 'Still running', 'taking longer than usual'],
+        [{ last_status: 'done', last_result: '2 urgent emails' }, 'done', 'Done', '2 urgent emails'],
+        [{ last_status: 'quiet' }, 'quiet', 'Quiet', 'Nothing new'],
+        [{ last_status: 'needs approval', last_result: 'http_get on shop.example.com' },
+            'approval', 'Needs your OK', 'http_get on shop.example.com'],
+        [{ last_status: "error: the model server didn't answer" }, 'error', 'Failed', "the model server didn't answer"],
+        [{ last_status: 'skipped: missed at Tue 09:00' }, 'skipped', 'Skipped', 'missed at Tue 09:00'],
+        [{ last_status: 'cancelled' }, 'quiet', 'Stopped', ''],
+        [{ last_status: 'nothing new' }, 'done', 'Done', 'nothing new'],
+    ];
+    for (const [job, st, badge, detail] of cases) {
+        const status = panel.runStatus(job);
+        assert.deepEqual([status.st, status.badge, status.detail], [st, badge, detail], JSON.stringify(job));
+    }
+});
+
+test('a waiting request shows what the call would touch on the card', () => {
+    const { panel, stores } = makeEnv();
+    const waiting = { tool: 'http_get', reason: 'send a web request', summary: '' };
+    stores.schedule.pendingForJob = () => waiting;
+    assert.equal(panel.runStatus({ id: 'j1' }).detail, 'Wants to send a web request: http_get');
+    waiting.summary = 'Wants to send a web request: http_get https://shop.example.com/feed';
+    const status = panel.runStatus({ id: 'j1' });
+    assert.deepEqual([status.st, status.badge, status.detail],
+        ['approval', 'Needs your OK', 'Wants to send a web request: http_get https://shop.example.com/feed']);
+});
+
+test('a card with no chat opens the job editor instead of doing nothing', async () => {
+    const { panel, calls } = makeEnv();
+    await panel.openCard({ id: 'j9', kind: 'task', title: 'New', editable: true, chat_id: null, form: {} });
+    assert.ok(calls.some(call => call.kind === 'openModal' && call.name === 'scheduler_job'));
+    assert.equal(panel.editing.id, 'j9');
+    assert.ok(!calls.some(call => call.kind === 'schedule.openChat'));
+    // a calendar reminder can't be edited here: nothing opens
+    calls.length = 0;
+    await panel.openCard({ id: 'cal', kind: 'handler', editable: false, chat_id: null });
+    assert.equal(calls.length, 0);
+    // a card with a chat opens the chat
+    await panel.openCard(makeJobs()[0]);
+    assert.ok(calls.some(call => call.kind === 'schedule.openChat'));
+});
+
+test('a folded Earlier group still shows the open chat and unread chats', async () => {
+    const { panel } = makeEnv({ selectedChat: 'chat-plain' });
+    await panel.load();
+    const group = panel.groups()[0];
+    panel.toggleGroup(group.key);
+    const shown = [...group.chats.filter(chat => panel.chatShownInGroup(group, chat)).map(chat => chat.id)].sort();
+    assert.deepEqual(shown, ['chat-plain', 'chat-welcome'], 'the open chat and the unread welcome stay');
+    assert.equal(panel.groupShowsChats(group), true);
+    panel.toggleGroup(group.key);
+    assert.equal(group.chats.every(chat => panel.chatShownInGroup(group, chat)), true);
+});
+
+function makeRuns(count) {
+    return Array.from({ length: count }, (_, i) => ({
+        id: `run-${i}`, job_id: `job-${i}`, title: `Run ${i}`, time_text: '12:00',
+        status: 'done', result: `result ${i}`, chat_id: `chat-${i}`, chat_exists: true,
+    }));
+}
+
+test('Recent lists the runs, newest first, eight before "show more"', async () => {
+    const runs = makeRuns(11);
+    const { panel, fetched } = makeEnv({ runs });
+    await panel.load();
+    assert.ok(fetched.includes('/api/ext/scheduler/runs'));
+    assert.equal(panel.runs.length, 11);
+    assert.deepEqual([...panel.recent().map(r => r.id)], runs.slice(0, 8).map(r => r.id));
+    assert.equal(panel.moreRecent(), 3);
+    panel.showAllRecent = true;
+    assert.equal(panel.recent().length, 11);
+});
+
+test('a Recent row opens its chat, unless that chat was deleted', async () => {
+    const [kept, gone, none] = makeRuns(3);
+    gone.chat_exists = false;
+    none.chat_id = null;
+    none.chat_exists = false;
+    const { panel, calls } = makeEnv({ runs: [kept, gone, none] });
+    await panel.load();
+    assert.equal(panel.canOpenRun(kept), true);
+    assert.equal(panel.canOpenRun(gone), false);
+    assert.equal(panel.canOpenRun(none), false);
+    await panel.openRun(gone);
+    await panel.openRun(none);
+    assert.ok(!calls.some(call => call.kind === 'schedule.openChat'), 'a deleted chat is not opened');
+    await panel.openRun(kept);
+    const opened = calls.filter(call => call.kind === 'schedule.openChat');
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].job.chat_id, kept.chat_id);
+});
+
+test('Recent rows show the same status pill as the cards', () => {
+    const { panel } = makeEnv();
+    const cases = [
+        [{ status: 'done', result: '2 urgent' }, 'done', 'Done', '2 urgent'],
+        [{ status: 'quiet' }, 'quiet', 'Quiet', 'Nothing new'],
+        [{ status: 'running' }, 'running', 'Running', ''],
+        [{ status: 'skipped: missed at Tue 09:00' }, 'skipped', 'Skipped', 'missed at Tue 09:00'],
+        [{ status: 'error: no API', result: 'no API' }, 'error', 'Failed', 'no API'],
+    ];
+    for (const [run, st, badge, detail] of cases) {
+        const status = panel.runRowStatus(run);
+        assert.deepEqual([status.st, status.badge, status.detail], [st, badge, detail], JSON.stringify(run));
+    }
+});
+
+test('paused jobs come last, under their own heading', async () => {
+    const { panel } = makeEnv();
+    await panel.load();
+    assert.deepEqual([...panel.activeJobs().map(j => j.id)], ['j1']);
+    assert.deepEqual([...panel.pausedJobs().map(j => j.id)], ['j2']);
+    const template = readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'sidebars', 'check-ins.html'));
+    assert.match(template, /sched-section-title">Paused</);
+    assert.match(template, /sched-section-title">Recent</);
+    assert.match(template, /sched-recent-row sidebar-list-card chat-card/);
+    assert.match(template, /class="sched-status"/);
+    assert.ok(!template.includes('sched-detail'), 'the card shows the result line, not the instruction');
+});
+
+test('colours come from the theme', () => {
+    const css = readCss(path.join('modules', 'scheduler', 'webui', 'assets', 'css', 'scheduler.css'));
+    const template = readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'sidebars', 'check-ins.html'));
+    assert.ok(!/#0b0b10|#ff5f7a/i.test(css), 'no hard-coded text or error colours');
+    assert.match(css, /\.sched-action\.primary[^}]*var\(--accent-contrast/);
+    assert.ok(!/style="[^"]*(?:rgba|#[0-9a-f]{3,6})/i.test(template), 'no inline colours in check-ins.html');
+    assert.match(css, /\.run-badge[^}]*var\(--info/);
+    // every colour declared outside a var() fallback is a theme variable
+    const bare = css.split('\n').filter(line => /(?:^|[\s:])#[0-9a-f]{3,6}\b/i.test(line) && !/var\(/.test(line));
+    assert.deepEqual(bare, []);
+});
+
+// ---- phase 4: the job form and the empty panel ----
+const modalTemplate = () => readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'modals',
+    'scheduler_job.html'));
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('Once / Repeats is the first choice in the job form', () => {
+    const template = modalTemplate();
+    const choice = template.indexOf('sched-segmented');
+    assert.ok(choice > 0, 'the form has the Once / Repeats switch');
+    assert.ok(choice < template.indexOf('sched-job-kind'), 'it comes before the kind');
+    assert.ok(choice < template.indexOf('sched-job-action'), 'and before the text');
+    assert.ok(!template.includes('x-model="$store.schedulerPanel.form.recurring"'), 'no repeat checkbox at the end');
+    assert.ok(!template.includes('id="sched-job-days" class="sched-input"'), 'no day select');
+});
+
+test('day chips pick any days: Mon + Wed + Fri', () => {
+    const { panel } = makeEnv();
+    panel.openCreate();
+    panel.form.recurring = true;
+    assert.equal(panel.form.daySet.length, 7, 'a new repeating job starts on every day');
+    for (const day of [1, 3, 5, 6]) panel.toggleDay(day);   // leaves Mon, Wed, Fri
+    assert.deepEqual([...panel.form.daySet], [0, 2, 4]);
+    assert.equal(panel.payload().days, 'mon,wed,fri');
+    assert.equal(panel.daysSummary(), 'Mon, Wed, Fri');
+    for (const day of [0, 2, 4]) panel.toggleDay(day);
+    assert.equal(panel.canSave(), false, 'no day: nothing to save');
+    panel.form.text = 'Stretch';
+    assert.equal(panel.canSave(), false);
+    assert.match(panel.daysSummary(), /at least one day/);
+    for (const day of [0, 1, 2, 3, 4]) panel.toggleDay(day);
+    assert.equal(panel.payload().days, 'weekdays');
+    assert.equal(panel.canSave(), true);
+    // a one-off sends no days
+    panel.form.recurring = false;
+    assert.equal(panel.payload().days, '');
+});
+
+test('editing reads the saved days back into chips', () => {
+    const { panel } = makeEnv();
+    for (const [text, expected] of [['', [0, 1, 2, 3, 4, 5, 6]], ['weekdays', [0, 1, 2, 3, 4]],
+        ['weekends', [5, 6]], ['mon,thu', [0, 3]]]) {
+        panel.openEdit({ id: 'j9', kind: 'task', title: 'x', text: 'x', editable: true,
+            form: { mode: 'clock', recurring: true, time: '07:30', days: text } });
+        assert.deepEqual([...panel.form.daySet], expected, text);
+        assert.equal(panel.payload().days, text, 'and sends the same text back');
+    }
+});
+
+test('the preview asks the server for the form as it stands, and the latest answer wins', async () => {
+    const answers = [];
+    const { panel, fetched } = makeEnv({
+        preview: params => {
+            answers.push(params);
+            return { next_run_text: `run ${answers.length}`, timezone: 'Europe/London', schedule: 's' };
+        },
+    });
+    panel.openEdit({ id: 'j9', kind: 'task', title: 'x', text: 'x', editable: true,
+        form: { mode: 'clock', recurring: true, time: '07:30', days: 'mon,wed,fri' } });
+    const slow = panel.loadPreview();
+    await panel.loadPreview();
+    await slow;
+    const urls = fetched.filter(url => url.startsWith('/api/ext/scheduler/preview?'));
+    assert.equal(urls.length, 2);
+    const params = answers[0];
+    assert.equal(params.get('id'), 'j9');
+    assert.equal(params.get('mode'), 'clock');
+    assert.equal(params.get('recurring'), 'true');
+    assert.equal(params.get('days'), 'mon,wed,fri');
+    assert.equal(params.get('time'), '07:30');
+    assert.equal(panel.preview.text, 'Next: run 2 (Europe/London)');
+    assert.equal(panel.preview.error, '');
+    // the key changes with any schedule field
+    const key = panel.previewKey();
+    panel.toggleDay(6);
+    assert.notEqual(panel.previewKey(), key);
+});
+
+test('a schedule the server refuses shows its reason; no days asks nothing', async () => {
+    const { panel, fetched } = makeEnv({ preview: () => ({ __error: 'That time has already passed.' }) });
+    panel.openCreate();
+    await panel.loadPreview();
+    assert.equal(panel.preview.error, 'That time has already passed.');
+    panel.form.recurring = true;
+    panel.form.daySet = [];
+    const before = fetched.length;
+    await panel.loadPreview();
+    assert.equal(panel.preview, null);
+    assert.equal(fetched.length, before);
+});
+
+test('the preview waits for typing to stop, and closing the form drops it', async () => {
+    const { panel, fetched } = makeEnv();
+    panel.openCreate();
+    panel.queuePreview();
+    panel.queuePreview();
+    panel.closeModal();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(fetched.filter(url => url.startsWith('/api/ext/scheduler/preview?')).length, 0);
+    assert.equal(panel.preview, null);
+});
+
+test('Save & run now saves the task, then runs it once', async () => {
+    const { panel, calls } = makeEnv({
+        postResult: url => (url === '/api/ext/scheduler/create' ? { id: 'new-job' } : {}),
+    });
+    panel.openCreate();
+    Object.assign(panel.form, { kind: 'task', text: 'Check the news' });
+    await panel.save({ runNow: true });
+    const posts = calls.filter(c => c.kind === 'post').map(c => [c.url, c.body && c.body.id]);
+    assert.deepEqual(posts, [['/api/ext/scheduler/create', undefined], ['/api/ext/scheduler/run', 'new-job']]);
+    assert.equal(panel.editing, null, 'the form closes');
+    const template = modalTemplate();
+    assert.match(template, /save\(\{ runNow: true \}\)/);
+    assert.match(template, /x-show="\$store\.schedulerPanel\.form\.kind === 'task'"[\s\S]{0,200}save &amp; run now/);
+});
+
+test('a run that fails to start leaves the saved job, and trying again makes no second one', async () => {
+    const { panel, calls } = makeEnv({
+        throwingPostUrl: '/api/ext/scheduler/run',
+        postErrorMessage: 'busy',
+        postResult: url => (url === '/api/ext/scheduler/create' ? { id: 'new-job' } : {}),
+    });
+    panel.openCreate();
+    Object.assign(panel.form, { kind: 'task', text: 'Check the news' });
+    await panel.save({ runNow: true });
+    assert.equal(panel.error, 'busy');
+    await panel.save({ runNow: true });
+    const urls = calls.filter(c => c.kind === 'post').map(c => c.url);
+    assert.deepEqual(urls, ['/api/ext/scheduler/create', '/api/ext/scheduler/run',
+        '/api/ext/scheduler/update', '/api/ext/scheduler/run']);
+});
+
+test('an empty panel offers starter chips that open the form filled in', async () => {
+    const starters = [
+        { label: 'Inbox check', kind: 'task', title: 'Inbox check', text: "Check my email and tell me what's urgent.",
+            recurring: true, mode: 'clock', time: '07:30', days: 'weekdays', date: '' },
+    ];
+    const { panel, fetched, calls } = makeEnv({ jobs: [], starters });
+    await panel.load();
+    await flush();
+    assert.ok(fetched.includes('/api/ext/scheduler/starters'));
+    assert.equal(panel.starters.length, 1);
+    panel.openStarter(panel.starters[0]);
+    assert.equal(panel.form.kind, 'task');
+    assert.equal(panel.form.title, 'Inbox check');
+    assert.equal(panel.form.recurring, true);
+    assert.equal(panel.form.time, '07:30');
+    assert.deepEqual([...panel.form.daySet], [0, 1, 2, 3, 4]);
+    assert.ok(!calls.some(c => c.kind === 'post'), 'nothing is saved until Save');
+    assert.ok(calls.some(c => c.kind === 'openModal' && c.name === 'scheduler_job'));
+
+    const template = readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'sidebars', 'check-ins.html'));
+    assert.match(template, /@click="openStarter\(starter\)"/);
+    assert.ok(!/sched-quick-add|<input[^>]*quick/i.test(template), 'no inline quick-add fields');
+});
+
+test('a starter can repeat every few hours, and a new job form offers the starters', async () => {
+    const starters = [
+        { label: 'Inbox watch', kind: 'task', title: 'Inbox watch', text: 'Check my email for anything new.',
+            recurring: true, mode: 'relative', duration: '3h', time: '', days: '', date: '' },
+    ];
+    const { panel } = makeEnv({ jobs: [], starters });
+    await panel.loadStarters();
+    panel.openStarter(panel.starters[0]);
+    assert.equal(panel.form.mode, 'relative');
+    assert.equal(panel.form.duration, '3h');
+    assert.equal(panel.form.recurring, true);
+    // the New job form shows them too (not while editing), each filling the form in
+    const modal = readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'modals', 'scheduler_job.html'));
+    assert.match(modal, /x-show="!\$store\.schedulerPanel\.editing\.id && \$store\.schedulerPanel\.starters\.length"/);
+    assert.match(modal, /@click="\$store\.schedulerPanel\.openStarter\(starter\)"/);
+});
+
+test('pause repeating check-ins: one switch, shown while there is something to pause', async () => {
+    const repeating = [{ id: 'j1', kind: 'task', title: 'Inbox', repeats: true, editable: true, paused: false }];
+    const oneOff = [{ id: 'j2', kind: 'reminder', title: 'Dentist', repeats: false, editable: true, paused: false }];
+    // the server keeps what was posted: the reload after the switch reads it back
+    const options = { jobs: repeating };
+    options.postResult = (url, body) => {
+        options.pausedAll = !!body.paused;
+        return { paused_all: options.pausedAll };
+    };
+    const { panel, calls } = makeEnv(options);
+    await panel.load();
+    assert.equal(panel.pausedAll, false);
+    assert.equal(panel.showPauseAll(), true);
+    await panel.setPausedAll(true);
+    const post = calls.filter(c => c.kind === 'post').pop();
+    assert.equal(post.url, '/api/ext/scheduler/pause_all');
+    assert.deepEqual(JSON.parse(JSON.stringify(post.body)), { paused: true });
+    assert.equal(panel.pausedAll, true);
+    // the panel reloads: the paused jobs show as paused
+    assert.ok(calls.filter(c => c.kind === 'fetch' && c.url === '/api/ext/scheduler/list').length >= 2);
+
+    // only one-offs and it's off: nothing to pause, so no switch; on, it stays to turn off
+    const quiet = makeEnv({ jobs: oneOff });
+    await quiet.panel.load();
+    assert.equal(quiet.panel.showPauseAll(), false);
+    const on = makeEnv({ jobs: oneOff, pausedAll: true });
+    await on.panel.load();
+    assert.equal(on.panel.pausedAll, true);
+    assert.equal(on.panel.showPauseAll(), true);
+
+    // a failure says so and leaves the switch as it was
+    const failing = makeEnv({ jobs: repeating, throwingPostUrl: '/api/ext/scheduler/pause_all',
+        postErrorMessage: 'nope' });
+    await failing.panel.load();
+    await failing.panel.setPausedAll(true);
+    assert.equal(failing.panel.pausedAll, false);
+    assert.ok(failing.panel.error);
+    assert.equal(failing.panel.pausingAll, false);
+
+    const template = readCss(path.join('modules', 'scheduler', 'webui', 'templates', 'sidebars', 'check-ins.html'));
+    assert.match(template, /x-show="showPauseAll\(\)"/);
+    assert.match(template, /One-off reminders still run/);
+});
+
+test('Check-ins options live in the header menu, not the footer', () => {
+    const template = readCss(path.join('modules', 'scheduler', 'webui', 'templates',
+        'sidebars', 'check-ins.html'));
+    const css = readCss(path.join('modules', 'scheduler', 'webui', 'assets', 'css', 'scheduler.css'));
+
+    assert.match(template, /x-ref="panelMenuBtn"/);
+    assert.match(template, /id="sched-panel-menu"/);
+    assert.match(template, /role="switch"/);
+    assert.match(template, /Turn on notifications/);
+    assert.match(template, /Turn off notifications/);
+    assert.match(template, /Pause repeating check-ins/);
+    assert.match(template, /Show welcome chat in Check-ins/);
+    assert.match(template, /Open welcome chat/);
+    assert.ok(!template.includes('class="sched-notify"'), 'no notification footer row');
+    assert.ok(!template.includes('class="sched-pause-all"'), 'no pause footer row');
+    assert.ok(!template.includes('class="sched-welcome"'), 'no welcome footer row');
+    assert.ok(!/>\s*turn off\s*</i.test(template), 'no lowercase "turn off" link');
+    assert.ok(!/>\s*open\s*</i.test(template), 'no lowercase "open" link');
+    assert.match(css, /\.sched-state-chip/);
+    assert.match(css, /\.sched-panel-menu/);
+});
+
+test('the header menu opens near its button and toggles shut', () => {
+    const { panel } = makeEnv();
+    panel.$refs = {
+        panelMenuBtn: { getBoundingClientRect: () => ({ bottom: 30, right: 250 }) },
+    };
+    panel.openPanelMenu();
+    assert.equal(panel.headerMenuOpen, true);
+    assert.equal(panel.headerMenuPos.top, 36);
+    assert.equal(panel.headerMenuPos.left, 8);
+    panel.togglePanelMenu();
+    assert.equal(panel.headerMenuOpen, false);
+});
+
+test('notification state has explicit menu copy and one action button', async () => {
+    const { panel, stores } = makeEnv();
+    let action = '';
+    stores.notifications = {
+        state: () => 'on',
+        setEnabled: (on) => { action = `set:${on}`; },
+        turnOn: async () => { action = 'turnOn'; },
+    };
+
+    assert.equal(panel.notificationsState(), 'on');
+    assert.equal(panel.notificationsNeedAttention(), false);
+    assert.equal(panel.notificationsLabel(), 'Notifications are on');
+    panel.headerMenuOpen = true;
+    await panel.toggleNotifications();
+    assert.equal(action, 'set:false');
+    assert.equal(panel.headerMenuOpen, false, 'the permission prompt starts from a closed menu');
+
+    stores.notifications.state = () => 'blocked';
+    assert.equal(panel.notificationsChip(), 'Notifications blocked');
+    assert.equal(panel.notificationsLabel(), 'Notifications are blocked');
+    assert.match(panel.notificationsHint(), /browser settings/);
+});
+
+test('the welcome switch delegates to the schedule store and restores a failed change', async () => {
+    const { panel, calls, stores } = makeEnv();
+    const target = { checked: false };
+    await panel.changeWelcome({ target });
+
+    assert.ok(calls.some(call => call.kind === 'schedule.setWelcome' && call.enabled === false));
+    assert.equal(target.checked, false);
+
+    stores.schedule.setWelcome = async () => false;
+    stores.schedule.welcome.enabled = true;
+    const failed = { checked: false };
+    await panel.changeWelcome({ target: failed });
+    assert.equal(failed.checked, true);
+});
+
+test('a panel with jobs fetches no starters', async () => {
+    const { panel, fetched } = makeEnv();
+    await panel.load();
+    await flush();
+    assert.ok(!fetched.includes('/api/ext/scheduler/starters'));
+});
+
+test('with repeating jobs turned off, Repeats stays off', async () => {
+    const { panel } = makeEnv({ jobs: [], recurringAllowed: false,
+        starters: [{ label: 'Weekly news', kind: 'task', text: 'x', recurring: true, time: '09:00', days: 'mon' }] });
+    await panel.loadStarters();
+    panel.openCreate();
+    panel.setRecurring(true);
+    assert.equal(panel.form.recurring, false);
+    panel.openStarter(panel.starters[0]);
+    assert.equal(panel.form.recurring, false);
+    // a job that already repeats can still be edited
+    panel.openEdit({ id: 'j9', kind: 'task', title: 'x', text: 'x', editable: true,
+        form: { mode: 'clock', recurring: true, time: '07:30', days: '' } });
+    panel.setRecurring(true);
+    assert.equal(panel.form.recurring, true);
 });
 
 (async () => {

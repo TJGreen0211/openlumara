@@ -1184,7 +1184,7 @@ class Coder(core.module.Module):
 
         return self.result(f"File successfully moved: {orig_path_sandboxed} -> {target_path_sandboxed}")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete a file")
     async def file_delete(self, sandbox: str, path: str):
         """only use this if user explicitely requests it"""
         target_path = await self._get_sandbox_subpath(sandbox, path)
@@ -1197,7 +1197,7 @@ class Coder(core.module.Module):
 
         return self.result(f"File {path} successfully deleted")
 
-    @core.module.tool
+    @core.module.tool(approval=True, reason="delete a folder")
     async def folder_delete(self, sandbox: str, path: str):
         """only use this if user explicitely requests it. can only remove empty folders as safety precaution."""
         target_path = await self._get_sandbox_subpath(sandbox, path)

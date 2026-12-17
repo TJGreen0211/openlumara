@@ -91,6 +91,7 @@ REPRESENTATIVE_ROUTES = {
     "schedule": {
         ("GET", "/api/schedule"),
         ("POST", "/api/schedule/welcome"),
+        ("POST", "/api/schedule/approvals/{approval_id}"),
         ("DELETE", "/api/schedule/{job_id}"),
     },
     "artifact": {

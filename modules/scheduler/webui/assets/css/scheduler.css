@@ -33,6 +33,32 @@
     gap: 2px;
 }
 
+.sched-panel .sched-header-state {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    margin-left: auto;
+}
+
+/* fork: only exception states take space; normal Check-ins have an empty footer */
+.sched-panel .sched-state-chip {
+    padding: 2px 7px;
+    border: 1px solid color-mix(in srgb, var(--important, #ffb454) 45%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--important, #ffb454) 12%, transparent);
+    color: var(--important, #ffb454);
+    font-family: inherit;
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.sched-panel .sched-state-chip:hover {
+    background: color-mix(in srgb, var(--important, #ffb454) 20%, transparent);
+}
+
 .sched-panel .sched-icon-btn {
     display: flex;
     align-items: center;
@@ -78,7 +104,8 @@
     gap: 4px;
 }
 
-.sched-panel .sched-kind {
+.sched-panel .sched-kind,
+.sched-job-modal .sched-starter-chip .sched-kind {
     font-size: 10px;
     padding: 2px 6px;
     border-radius: 20px;
@@ -110,7 +137,8 @@
 .sched-action.primary {
     background: var(--accent, #00d4ff);
     border-color: var(--accent, #00d4ff);
-    color: #0b0b10;
+    /* fork: the text colour theming.js works out for the accent */
+    color: var(--accent-contrast, var(--bg-primary));
     font-weight: 600;
 }
 
@@ -127,13 +155,17 @@
 .sched-panel .sched-footer {
     padding: 6px 8px;
     font-size: 11px;
-    color: #ff5f7a;
+    color: var(--error);
     text-align: center;
 }
 
 /* ---- job modal (rendered in the core modal area, outside .sched-panel) ---- */
 
 .sched-job-modal .sched-job-body {
+    /* fork: core's .modal::before backdrop sits inside the modal's stacking context and
+       dimmed a body without a background of its own (unreadable in light themes) */
+    background: var(--bg-secondary);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
     padding: 16px;
     display: flex;
     flex-direction: column;
@@ -199,30 +231,18 @@
 
 .sched-job-modal .sched-footer {
     font-size: 12px;
-    color: #ff5f7a;
+    color: var(--error);
     text-align: center;
 }
 
-/* fork: the job's text under its title, the last run's error, a paused card,
-   the Check-ins welcome switch, and hints */
+/* fork: the last run's error and a paused card; hints now live in the header menu */
 .sched-panel .sched-card.paused {
     opacity: 0.65;
 }
 
-.sched-panel .sched-detail {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-secondary, #999);
-    line-height: 1.4;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-}
-
 .sched-panel .sched-error {
     font-size: 11px;
-    color: #ff5f7a;
+    color: var(--error);
 }
 
 .sched-link {
@@ -257,18 +277,116 @@
     line-height: 1.4;
 }
 
-.sched-panel .sched-welcome {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 6px 2px;
-    border-top: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+/* fork: the header options popover shares the chat row menu shell */
+.chat-item-menu.sched-panel-menu {
+    width: 244px;
 }
 
-.sched-panel .sched-welcome .sched-check-row {
-    font-size: 12px;
-    color: var(--text-secondary, #999);
+.sched-panel-menu .sched-menu-section + .sched-menu-section {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-color);
+}
+
+.sched-panel-menu .sched-menu-label {
+    display: block;
+    padding: 6px 10px 2px;
+    color: var(--text-muted, var(--text-secondary));
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.sched-panel-menu .sched-menu-status {
+    margin: 0;
+    padding: 0 10px;
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.sched-panel-menu .sched-menu-hint {
+    margin: 2px 10px 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.sched-panel-menu .sched-menu-action {
+    width: calc(100% - 12px);
+    margin: 2px 6px 6px;
+}
+
+.sched-panel-menu .sched-menu-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 40px;
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.sched-panel-menu .sched-menu-toggle:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.sched-panel-menu .sched-menu-toggle input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.sched-panel-menu .sched-switch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 30px;
+    height: 17px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: var(--bg-tertiary);
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sched-panel-menu .sched-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+    transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.sched-panel-menu .sched-menu-toggle input:checked + .sched-switch {
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
+.sched-panel-menu .sched-menu-toggle input:checked + .sched-switch::after {
+    transform: translateX(13px);
+    background: var(--accent-contrast, var(--bg-primary));
+}
+
+.sched-panel-menu .sched-menu-toggle input:focus-visible + .sched-switch {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.sched-panel-menu .sched-menu-toggle input:disabled + .sched-switch {
+    opacity: 0.5;
+}
+
+.sched-panel-menu .sched-menu-toggle span:last-child {
+    flex: 1;
+    min-width: 0;
 }
 
 /* fork: the Earlier section groups old Check-ins chats like the Chats sidebar */
@@ -301,4 +419,298 @@
     font-family: inherit;
     text-align: left;
     cursor: pointer;
+}
+
+/* fork: a chat's running badge on a card, with its stop button */
+.sched-panel .run-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 4px;
+    padding: 1px 5px;
+    border: 1px solid var(--info-border);
+    border-radius: 999px;
+    background: var(--info-bg);
+    color: var(--info);
+    font-size: 10px;
+    line-height: 1.4;
+}
+
+.sched-panel .run-badge-stop {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--info);
+    color: var(--bg-primary);
+    cursor: pointer;
+}
+
+/* fork: a job's last run under its schedule: a status pill, then the result's start,
+   at most two lines */
+.sched-panel .sched-result {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.sched-panel .sched-result .sched-link {
+    font-size: 12px;
+    margin-left: 4px;
+}
+
+.sched-panel .sched-status {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    vertical-align: 1px;
+    color: var(--text-muted);
+    background: var(--bg-secondary);
+}
+
+.sched-panel .sched-status.done {
+    color: var(--tool-completed-color);
+    background: var(--tool-completed-bg);
+    border-color: transparent;
+}
+
+.sched-panel .sched-status.approval {
+    color: var(--important);
+    background: var(--important-bg);
+    border-color: var(--important-border);
+}
+
+.sched-panel .sched-status.error {
+    color: var(--error);
+    background: var(--error-bg);
+    border-color: var(--error-border);
+}
+
+.sched-panel .sched-status.running {
+    color: var(--info);
+    background: var(--info-bg);
+    border-color: var(--info-border);
+}
+
+/* fork: a job card and, before the first paused one, the Paused heading */
+.sched-panel .sched-job-slot {
+    display: contents;
+}
+
+/* fork: Paused and Recent headings, like Earlier's */
+.sched-panel .sched-section-title {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 4px 0;
+    font-size: var(--text-xs, 11px);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+/* fork: Recent: the last runs, as cards with the job's status line */
+.sched-panel .sched-recent {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.sched-panel .sched-recent-row {
+    cursor: pointer;
+}
+
+.sched-panel .sched-recent-row.no-chat {
+    cursor: default;
+}
+
+.sched-panel .sched-recent-row .when {
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.sched-panel .sched-more {
+    align-self: flex-start;
+    padding: 0 4px;
+}
+
+/* fork: the job form: Once / Repeats first, day chips, the next-run preview */
+.sched-segmented {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 2px;
+    gap: 2px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--bg-tertiary);
+}
+
+.sched-segmented button {
+    padding: 5px 14px;
+    border: none;
+    border-radius: calc(var(--radius-sm, 8px) - 2px);
+    background: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.sched-segmented button.on {
+    background: var(--accent);
+    color: var(--accent-contrast, var(--bg-primary));
+}
+
+.sched-segmented button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.sched-day-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 4px 0;
+}
+
+.sched-day-chip {
+    min-width: 40px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 20px;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.sched-day-chip.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-contrast, var(--bg-primary));
+}
+
+.sched-day-chip:focus-visible,
+.sched-segmented button:focus-visible,
+.sched-starter-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.sched-preview {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-primary);
+}
+
+.sched-job-modal .sched-error {
+    color: var(--error);
+}
+
+/* fork: the starter chips, in the empty panel and at the top of a new job's form */
+.sched-panel .sched-starters,
+.sched-job-modal .sched-starters {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.sched-job-modal .sched-starters {
+    margin-top: 0;
+}
+
+.sched-panel .sched-starter-chips,
+.sched-job-modal .sched-starter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.sched-panel .sched-starter-chip,
+.sched-job-modal .sched-starter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px 5px 5px;
+    border: 1px solid var(--border-color);
+    border-radius: 20px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.sched-panel .sched-starter-chip:hover,
+.sched-job-modal .sched-starter-chip:hover {
+    border-color: var(--accent);
+}
+
+/* fork: a job whose run waits for the user's OK: an amber dot (a new result keeps the accent one) */
+.sched-panel .unread-dot.important {
+    background: var(--important);
+}
+
+/* fork: what the user said a job may always do, each with an x to take it back */
+.sched-panel .sched-standing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-top: 6px;
+}
+
+.sched-panel .sched-standing-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 1px 4px 1px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-full);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+
+    > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    button {
+        padding: 0 4px;
+        border: none;
+        border-radius: var(--radius-full);
+        background: none;
+        color: var(--text-muted);
+        font-size: var(--text-sm);
+        line-height: 1;
+        cursor: pointer;
+
+        &:hover,
+        &:focus-visible {
+            color: var(--error);
+            background: var(--error-bg);
+        }
+    }
 }

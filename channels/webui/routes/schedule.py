@@ -22,7 +22,10 @@ def register(app, channel):
 
     def _schedule_list(owner, uctx=None):
         tz = core.scheduler.user_timezone(owner)
-        result = {"jobs": [core.scheduler.job_view(job, tz) for job in channel.manager.scheduler.jobs(owner)]}
+        engine = channel.manager.scheduler
+        result = {"jobs": [core.scheduler.job_view(job, tz) for job in engine.jobs(owner)],
+                  # fork: scheduled runs' requests for the user's OK (waiting, then the last answered)
+                  "approvals": [engine.approval_view(owner, record, tz) for record in engine.approvals(owner)]}
         if uctx is not None:
             result["welcome"] = channel.welcome_view(owner, uctx)
         return result
@@ -63,6 +66,21 @@ def register(app, channel):
         result = _schedule_list(owner, uctx)
         result["created"] = created
         return api_result(result)
+
+    @app.post("/api/schedule/approvals/{approval_id}")
+    async def schedule_decide(request: fastapi.Request, approval_id: str):
+        """fork: the user's answer to a scheduled run's request ({"decision": "allow" or
+        "deny", "always": bool}). Only the logged-in owner answers, once; the AI can't"""
+        body = await request.json() if await request.body() else {}
+        body = body if isinstance(body, dict) else {}
+        decision = body.get("decision")
+
+        async def act(owner):
+            if decision not in ("allow", "deny"):
+                raise core.scheduler.ScheduleError("Choose allow or deny.")
+            channel.manager.scheduler.decide_approval(owner, approval_id, decision == "allow",
+                                                      always=bool(body.get("always")))
+        return await _schedule_call(request, act)
 
     @app.post("/api/schedule/{job_id}/pause")
     async def schedule_pause(request: fastapi.Request, job_id: str):

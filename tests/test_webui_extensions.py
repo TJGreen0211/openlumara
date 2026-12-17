@@ -472,6 +472,16 @@ class RouteTest(unittest.IsolatedAsyncioTestCase):
     def test_routes_need_a_login(self):
         self.assertEqual(self.client.get("/api/ext/ext_test/whoami").status_code, 401)
 
+    def test_the_manifest_and_icons_need_no_login(self):
+        # the browser fetches the manifest without cookies (installing the app, which
+        # iOS needs for push), and a notification loads its icon: upstream's sw_paths
+        shutil.copy(os.path.join(ROOT, "channels", "webui", "manifest.json"), self.tmp)
+        shutil.copy(os.path.join(ROOT, "channels", "webui", "icon-192.png"), self.tmp)
+        self.channel.path = self.tmp
+        self.assertEqual(self.client.get("/manifest.json").json()["start_url"], "/")
+        self.assertEqual(self.client.get("/icon-192.png").headers["content-type"], "image/png")
+        self.assertEqual(self.client.get("/", follow_redirects=False).status_code, 303)
+
     def test_route_runs_as_the_logged_in_user(self):
         self._login("bob")
         resp = self.client.get("/api/ext/ext_test/whoami?days=7").json()

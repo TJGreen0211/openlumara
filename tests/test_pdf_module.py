@@ -45,7 +45,7 @@ class _ModuleBase:
 
 
 _core = types.ModuleType("core")
-_core.module = types.SimpleNamespace(Module=_ModuleBase, tool=lambda f: f)
+_core.module = types.SimpleNamespace(Module=_ModuleBase, tool=lambda f=None, **_: f if f is not None else (lambda g: g))
 # the modules switched on in config.yml; any other setting reads as True
 _enabled_modules = ["coder"]
 

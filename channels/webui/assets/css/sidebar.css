@@ -359,6 +359,11 @@ body:has(.sidebar-resizer:active) {
         border-radius: 50%;
         background: var(--accent);
         box-shadow: 0 0 0 2px var(--bg-primary);
+
+        /* fork: a scheduled run waits for the user's OK */
+        &.important {
+            background: var(--important);
+        }
     }
 }
 
@@ -1267,7 +1272,25 @@ body:has(.sidebar-resizer:active) {
 /* generic notice ($store.ui.notify): stacked above the move toast */
 #ui-notice {
     bottom: 150px;
-    max-width: calc(100vw - 32px);
+    max-width: min(560px, calc(100vw - 32px));
+
+    /* fork: a scheduled result's excerpt stays two lines */
+    > span {
+        min-width: 0;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+
+    button {
+        flex-shrink: 0;
+    }
+
+    .notice-action + button {
+        color: var(--text-secondary);
+    }
 }
 
 /* fork: shared outer card look for module sidebar lists (matches Chats items) */
