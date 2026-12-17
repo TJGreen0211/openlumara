@@ -2036,6 +2036,31 @@ class CalendarICloudTests(unittest.TestCase):
         self.assertFalse(self.calendar.events[0]["all_day"])
         self.assertEqual(self.manager.scheduler.jobs("alice"), [])
 
+    def test_an_event_goes_in_the_connected_calendar_not_the_local_one(self):
+        # the AI picked calendar_add_event for "add an event" and the event never reached iCloud
+        self._connect()
+        content = self._ok(run(self.calendar.add_event("Dinner with Sam", 2026, 12, 3, 19, 30)))
+        self.assertIn("iCloud calendar \"Home\"", content)
+        ics = self._put()[1]
+        # 19:30 in new york
+        self.assertIn("DTSTART:20261204T003000Z\r\n", ics)
+        self.assertIn("TRIGGER:PT0S\r\n", ics)
+        self.assertIn("SUMMARY:Dinner with Sam\r\n", ics)
+        event = self.calendar.events[0]
+        self.assertEqual((event["all_day"], event["notify"]), (False, False))
+        self.assertEqual(event["remote"]["provider"], "icloud")
+        # the phone alerts: no server reminder as well
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+        self.assertIn("Events you add go in that calendar", run(self.calendar.on_system_prompt()))
+
+    def test_an_event_in_the_past_or_on_no_real_day_is_refused(self):
+        self._connect()
+        for args in ((2026, 12, 3, 7, 0), (2026, 2, 30, 10, 0)):
+            reply = run(self.calendar.add_event("Too late", *args))
+            self.assertEqual(reply["status"], "error", args)
+        self.assertEqual(self.icloud.calls("PUT"), [])
+        self.assertEqual(list(self.calendar.events), [])
+
     def test_bad_or_past_times_are_refused(self):
         self._connect()
         for date, time in (("2026-12-03", "07:00"), ("2026-12-02", ""), ("", "25:00"), ("12/05/2026", "")):
@@ -2251,6 +2276,22 @@ class CalendarOutlookTests(unittest.TestCase):
         body = self._posted()[3]
         self.assertEqual(body["start"]["dateTime"], "2026-12-03T20:00:00")
         self.assertFalse(self.calendar.events[0]["all_day"])
+
+    def test_an_event_goes_in_outlook_not_the_local_calendar(self):
+        self._connect()
+        self.assertIn("Outlook calendar", self._ok(run(self.calendar.add_event("Dinner", 2026, 12, 3, 19, 30))))
+        body = self._posted()[3]
+        self.assertEqual(body["start"]["dateTime"], "2026-12-04T00:30:00")
+        self.assertEqual(self.calendar.events[0]["remote"]["provider"], "outlook")
+        self.assertEqual(self.manager.scheduler.jobs("alice"), [])
+
+    def test_an_event_isnt_kept_locally_while_outlook_cant_be_reached(self):
+        self._connect()
+        self.mail.accounts.clear()
+        reply = run(self.calendar.add_event("Dinner", 2026, 12, 3, 19, 30))
+        self.assertEqual(reply["status"], "error")
+        self.assertIn("Outlook calendar can't take events", reply["content"])
+        self.assertEqual(list(self.calendar.events), [])
 
     def test_editing_and_deleting_change_the_outlook_event(self):
         self._connect()

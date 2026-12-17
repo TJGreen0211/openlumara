@@ -620,7 +620,12 @@ Known gaps, highest priority first:
   with a 9 AM alert, a time gives a timed event alerting as it starts. The local copy
   keeps `remote` and `notify: False`, so there's no scheduler reminder and the phone
   alerts. Edit/delete change the iCloud copy too. Without a connected calendar the tool
-  tells the AI to use a scheduled reminder. `CalDavClient` uses `requests` (no new
+  tells the AI to use a scheduled reminder. While a calendar (iCloud or Outlook) is
+  connected, `calendar_add_event` writes there too, as `calendar_add_reminder` with a time
+  (`_add_to_connected()`): the AI often picked it for "add an event", and the event stayed
+  in the local calendar, never reaching the phone. Its `should_notify`/`notify_channel`
+  only apply without one, and an Outlook calendar that can't be reached is an error, not
+  a local event. `CalDavClient` uses `requests` (no new
   dependency) and only ever sends credentials to `https://*.icloud.com`.
 - Outlook calendar: the alternative to iCloud (one connected calendar at a time; connecting
   one deletes the other's entry). It uses an Outlook account from Settings > Email: the

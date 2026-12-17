@@ -1220,7 +1220,8 @@ reminded of something, the AI puts it in their calendar with an alert, so their 
                 f"The user has connected their {provider_name(account.get('provider'))} calendar "
                 f"\"{account.get('calendar_name')}\". When they ask to be reminded of something, or tell you about "
                 "something they need to do, use calendar_add_reminder: it goes in that calendar with an alert, so "
-                "they get reminded there. Don't also schedule a reminder for it.")
+                "they get reminded there. Don't also schedule a reminder for it. Events you add go in that "
+                "calendar too.")
 
         if self.config.get("insert_system_prompt", True):
             items, errors = await self._get_events_in_range()
@@ -1292,7 +1293,11 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
             return self.result(
                 "The user hasn't connected a calendar (they can in the sidebar's Calendar tab), so this can't go in "
                 "their calendar. Use a scheduled reminder instead.", success=False)
+        return await self._add_to_connected(account, title, date, time)
 
+    async def _add_to_connected(self, account, title, date, time):
+        """fork: puts an event with an alert in the user's connected calendar (iCloud or
+        Outlook), keeping a local copy that points at it. date/time as add_reminder takes them"""
         owner = core.current_user.get()
         tz = core.scheduler.user_timezone(owner)
         now = core.scheduler.utcnow().astimezone(tz)
@@ -1355,6 +1360,37 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
 
     @core.module.tool(approval=True, reason="add an event to your calendar")
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
+        """Adds an event at a time of day to the user's calendar. If they connected their own calendar (iCloud \
+or Outlook), it goes there, with an alert as it starts; otherwise it stays in OpenLumara's calendar, with a \
+reminder from the server if should_notify.
+
+        Args:
+            title: What the event is, eg. 'Dinner with Sam'.
+            year: The year, in the user's local time.
+            month: The month, 1-12.
+            day: The day of the month.
+            hour: The hour, 0-23, in the user's local time.
+            minute: The minute, 0-59.
+            should_notify: Without a connected calendar: whether the server reminds the user when it starts.
+            notify_channel: Without a connected calendar: where that reminder goes (leave empty for the usual place).
+        """
+        # fork: the user's own calendar takes it, as calendar_add_reminder with a time does.
+        # The AI picked this tool for "add an event" and the event never reached their phone
+        account = self._connected()
+        if account:
+            try:
+                when = datetime.datetime(year=year, month=month, day=day, hour=hour, minute=minute)
+            except (TypeError, ValueError) as e:
+                return self.result(f"That isn't a date and time: {e}", success=False)
+            return await self._add_to_connected(account, (title or "").strip() or "Event",
+                                                when.date().isoformat(), when.strftime("%H:%M"))
+        outlook = self._outlook_entry()
+        if outlook:
+            # it is set up but can't be reached: a local event would never reach their calendar
+            return self.result(
+                f"The user's Outlook calendar can't take events right now: {self._outlook_problem(outlook)} "
+                "Tell them how to fix the calendar.", success=False)
+
         # the reminder comes back to the chat the event was made in
         _, chat_id = core.scheduler.asked_from(self.channel) if should_notify else (None, None)
         event = self._new_event(title, datetime.datetime(year=year, month=month, day=day, hour=hour, minute=minute),
