@@ -19,8 +19,7 @@ class Coder(core.module.Module):
     """Lets your AI write code within sandboxes, without using a shell. Validates code syntax before writing to disk to protect your code from breaking."""
     category = "development"
 
-    # The coder module, now manually rewritten and free of any AI slop :)
-    # ~ Rose22
+    # The coder module, manually rewritten and reviewed
 
     settings = {
         "read-only": {
@@ -58,7 +57,7 @@ class Coder(core.module.Module):
         },
         "enable_builtin_templates": {
             "default": True,
-            "description": "Openlumara comes bundled with hand-written templates for creating your own modules and channels! Enable them here.\n\n**TIP**: To vibecode your own modules or channels, tell the AI to read the module or channel template in your prompt. Example: `read the openlumara channel template and make me a basic terminal user interface`"
+            "description": "TJ-GPT comes bundled with hand-written templates for creating your own modules and channels! Enable them here.\n\n**TIP**: To vibecode your own modules or channels, tell the AI to read the module or channel template in your prompt. Example: `read the TJ-GPT channel template and make me a basic terminal user interface`"
         },
 
         "use_coding_prompt": {
@@ -847,7 +846,7 @@ class Coder(core.module.Module):
             await self._assert_public_host(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
 
             async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
-                async with client.stream("GET", url, headers={"User-Agent": "OpenLumara media import"}) as resp:
+                async with client.stream("GET", url, headers={"User-Agent": "TJ-GPT media import"}) as resp:
                     if resp.is_redirect:
                         url = urllib.parse.urljoin(url, resp.headers.get("location", ""))
                         continue
@@ -992,7 +991,7 @@ class Coder(core.module.Module):
             return []
 
         for folder in template_folders:
-            # resolve relative paths to the openlumara root,
+            # resolve relative paths to the TJ-GPT root,
             # absolute paths to their absolute locations
             folder_path = core.get_path(folder)
 
@@ -1362,7 +1361,7 @@ class Coder(core.module.Module):
             raise Exception("no template folders were configured! this should never happen, since the builtin one is always included. notify the developer!")
 
         for folder in template_folders:
-            # resolve relative paths to the openlumara root,
+            # resolve relative paths to the TJ-GPT root,
             # absolute paths to their absolute locations
             folder_path = core.get_path(folder)
 

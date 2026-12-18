@@ -170,7 +170,7 @@ const CALENDAR_PANEL = {
 
     detailReminder(ev) {
         if (ev.provider) return `alerts in your ${ev.provider} calendar`;
-        return ev.notify ? "OpenLumara reminder is on" : "no reminder";
+        return ev.notify ? "TJ-GPT reminder is on" : "no reminder";
     },
 
     // fork: the connected iCloud/Outlook calendar, if any ($store.calendar, calendar_account.js)

@@ -1,8 +1,9 @@
 {# -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-13
    docs sidebar tab: folder dropdown + lazy file tree, files open in the
    doc_viewer modal. logic lives in assets/js/docs.js (DOCS_PANEL).
-   fork: "My docs" is the user's own docs (upload, descriptions, rename,
-   download, delete); "OpenLumara" is the bundled, read-only tree. #}
+   "My docs" is the user's own docs (upload, descriptions, rename,
+   download, delete); the bundled, read-only tree is labelled "TJ-GPT"
+   and keeps the folder id "openlumara". #}
 <div class="docs-panel" x-data="docsPanelComponent()" x-intersect.enter="refresh()">
 
     <div class="docs-header">
@@ -134,7 +135,7 @@
         </div>
     </template>
 
-    {# ---- OpenLumara's bundled docs ---- #}
+    {# ---- TJ-GPT's bundled docs ---- #}
     <template x-if="!isUserFolder()">
         <div class="docs-tree">
             <template x-if="loading">

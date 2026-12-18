@@ -1,8 +1,8 @@
 """
-Note from Rose22:
-Lots of code here is AI-generated, but i've manually tested and audited it. It's better than the very basic and insecure HTTP module i made myself..
+HTTP tools for TJ-GPT.
 
-If you spot any security flaws, please create a github issue!
+Adapted from work by the original author (Rose22); portions were AI-assisted and
+reviewed. Report security issues through the repository's issue tracker.
 """
 
 import re
@@ -952,7 +952,7 @@ class Http(core.module.Module):
 
     async def on_ready(self):
         self.default_headers = {
-            'User-Agent': 'OpenLumara/1.0',
+            'User-Agent': 'TJ-GPT/1.0',
             'Accept': 'application/json, text/plain, */*',
             'Accept-Encoding': 'gzip, deflate'
         }

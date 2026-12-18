@@ -96,7 +96,7 @@ class MyChannel(core.channel.Channel):
             # send the request to the AI. supports simple text content and multimodal
             # returns an openAI message dictionary of format {"role": role, "content": content} (or the multimodal equivalent as per openai spec)
 
-            # commands_authorized determines whether the user is able to use /commands to control openlumara on a system level. you can use this, for example, with a UID check on a public bot, to reject commands if the user sending the command isn't the bot admin.
+            # commands_authorized determines whether the user is able to use /commands to control TJ-GPT on a system level. you can use this, for example, with a UID check on a public bot, to reject commands if the user sending the command isn't the bot admin.
             response_dict = await self.send(user_input, commands_authorized=True)
 
             # optionally, run the response dict through format_message to make the output much nicer (formats reasoning headers, toolcalls etc)
@@ -156,7 +156,7 @@ class MyChannel(core.channel.Channel):
     async def on_push(self, message: dict):
         """Triggers whenever a push message gets sent by anything in the framework"""
 
-        # This is the special magic that makes openlumara able to send messages to the user without the AI first needing to be prompted.
+        # This is the special magic that makes TJ-GPT able to send messages to the user without the AI first needing to be prompted.
         # It can send a message to the user, at any point in time, using pure code
         # Display it in whatever way you want. In this case we're using a simple print statement for the example
         message_content = message.get("content")
@@ -180,7 +180,7 @@ class MyChannel(core.channel.Channel):
         pass
 
 # Final notes to the AI:
-# - The user must copy the created user channel to the openlumara user channels folder (defaults to user_channels, but the path can be manually set by the user)
-# - The user must restart openlumara, which will make openlumara detect the new user channel. Then, the user must enable the channel within the config using either the webUI's settings panel, using `/channel module_name_in_snake_case`, or manually editing their config file.
+# - The user must copy the created user channel to the TJ-GPT user channels folder (defaults to user_channels, but the path can be manually set by the user)
+# - The user must restart TJ-GPT, which will make TJ-GPT detect the new user channel. Then, the user must enable the channel within the config using either the webUI's settings panel, using `/channel module_name_in_snake_case`, or manually editing their config file.
 # - The channel will then be activated and ready for use.
-# - Any syntax errors from the channel will show up in the console logs. If there is not enough information, the user can use the `--debug` flag when starting openlumara, to see more detail about errors.
+# - Any syntax errors from the channel will show up in the console logs. If there is not enough information, the user can use the `--debug` flag when starting TJ-GPT, to see more detail about errors.

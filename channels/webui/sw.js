@@ -1,4 +1,4 @@
-const CACHE_NAME = 'openlumara-{{VERSION}}';
+const CACHE_NAME = 'tj-gpt-{{VERSION}}';
 
 // Assets to precache (offline fallback only — while online the fetch handler
 // below always goes to the network first)
@@ -164,7 +164,7 @@ self.addEventListener('push', (event) => {
       if (windows.some((client) => client.focused && client.visibilityState === 'visible')) return;
     }
     const chatId = typeof data.chat_id === 'string' ? data.chat_id : '';
-    await self.registration.showNotification(String(data.title || 'OpenLumara'), {
+    await self.registration.showNotification(String(data.title || 'TJ-GPT'), {
       body: String(data.body || ''),
       tag: data.tag ? String(data.tag) : undefined,
       icon: '/icon-192.png',

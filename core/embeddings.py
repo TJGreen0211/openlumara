@@ -1,5 +1,5 @@
 """
-text embeddings for openlumara (powers semantic recall in the memory module)
+text embeddings for TJ-GPT (powers semantic recall in the memory module)
 
 runs google's EmbeddingGemma-300M in-process on the CPU with onnxruntime: no
 server, works offline once downloaded, and handles english + spanish (and 100+
@@ -106,7 +106,7 @@ def _sha256(path: str) -> str:
 def _fetch(url: str, tmp_path: str, name: str, expected_size: int):
     """stream url into tmp_path, logging progress every ~10%"""
     with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(60.0, connect=15.0),
-                      headers={"User-Agent": "openlumara-embeddings"}) as resp:
+                      headers={"User-Agent": "tj-gpt-embeddings"}) as resp:
         resp.raise_for_status()
         total = int(resp.headers.get("Content-Length", 0) or 0) or expected_size
         # small files (the tokenizer) download in seconds, no need to narrate them

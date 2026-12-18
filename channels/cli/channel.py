@@ -21,7 +21,7 @@ import rich.progress
 import rich.markdown
 import rich.traceback
 
-# openlumara core
+# core
 import core
 
 def plaintext(text):
@@ -30,7 +30,7 @@ def plaintext(text):
     return rich.text.Text(text)
 
 class Cli(core.channel.Channel):
-    """A basic CLI channel for openlumara"""
+    """A basic CLI channel for TJ-GPT"""
 
     running = True
 
@@ -82,14 +82,14 @@ class Cli(core.channel.Channel):
         "the AI framework that puts local AI first",
         "because AI agents should be for more than just coding",
         "what are we doing today?",
-        "Rose22 says: i liek stawrbery",
-        "Rose22 says: remember to drink water!",
-        "the \"open\" stands for open source",
+        "small enough to run on your own hardware",
+        "take breaks and hydrate",
+        "open source, locally run, always yours",
         "where local AI is the #1 priority",
-        "your sanctuary in a sea of vibecoded noise",
-        "cats have claws too, not just lobsters. meow! :3",
+        "built for everyday use, not just demos",
+        "small, modular, and self-hosted",
         "fast, lightweight, and modular",
-        "the AI agent that literally can't wreck your computer",
+        "modular by design, with risky tools disabled by default",
         "remember to hydrate!",
         "em dashes are annoying — don't be an em dash.",
         "press A to jump",
@@ -116,14 +116,14 @@ class Cli(core.channel.Channel):
         self.console = rich.console.Console()
         self.console.print(plaintext("-"*40))
 
-        self.console.print(f"[{accent_color}]Welcome to OpenLumara[/]")
+        self.console.print(f"[{accent_color}]Welcome to TJ-GPT[/]")
         self.console.print(f"[italic]{random.choice(self.blurbs)}[/]")
         self.console.print()
 
         if core.firstrun:
             self.console.print("-"*40)
             self.console.print("[bold]First start detected![/bold]")
-            self.console.print("Welcome to OpenLumara! Here is a quick guide on how to get started:")
+            self.console.print("Welcome to TJ-GPT! Here is a quick guide on how to get started:")
             if "webui" in self.manager.channels:
                 webui_chan = self.manager.channels["webui"]
                 self.console.print(f"1. Open the WebUI at the link indicated below")

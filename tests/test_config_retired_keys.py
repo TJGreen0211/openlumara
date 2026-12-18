@@ -102,7 +102,7 @@ class RetiredKeysTest(unittest.TestCase):
             self.assertNotIn(key, on_disk["api"])
 
     def test_old_docs_folder_is_renamed_and_saved(self):
-        # upstream moved the docs module's folder from openlumara_docs/ to docs/
+        # the original project moved the docs module's folder from openlumara_docs/ to docs/
         data = copy.deepcopy(SCHEMA)
         data["modules"]["settings"]["docs"] = {"folders": ["openlumara_docs/", "~/recipes"], "insert_system_prompt": True}
         with open(self.cfg, "w", encoding="utf-8") as f:

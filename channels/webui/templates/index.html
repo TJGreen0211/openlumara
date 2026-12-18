@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- 
-     TJ GPT WebUI v{{ version }} by Rose22 (https://github.com/Rose22)
-    Copyright (C) 2026  Rose22
+     TJ-GPT WebUI v{{ version }}
+    Adapted from OpenLumara; original work by Rose22. See PROVENANCE.md.
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -18,15 +18,9 @@
 
     ---
 
-    A manually written frontend for openlumara, re-coded from the ground up using libraries
-    such as Alpine.js. I chose alpine.js due to its lightweight-ness, and still being capable enough
-    to power this WebUI. You won't find React bloat here!
-
-    Uses FastAPI and Jinja2 on the backend, and separates HTML files into different components
-    that get included using Jinja2's include statement.
-    For a nice, clean codebase.
-
-    OpenLumara used to have a WebUI that was mostly AI-coded, but that's finally no longer the case!
+    A manually written frontend for TJ-GPT built with lightweight libraries such as
+    Alpine.js. The backend uses FastAPI and Jinja2, with HTML split into reusable
+    components included through Jinja2.
 -->
 <html data-user-username="{{ request.session.get('username', '') }}" data-user-role="{{ request.session.get('role', 'user') }}" data-csrf-token="{{ request.session.get('_csrf', '') }}" data-login-enabled="{{ 'true' if config.get('require_login') else 'false' }}" data-asset-version="{{ asset_version }}" data-checkins-category="{{ checkins_category }}">
     <head>
@@ -55,7 +49,7 @@
         <!-- marked (markdown support) -->
         <script src="{{ url_for('assets', path='js/libs/marked.min.js') ~ '?v=' ~ asset_version }}"></script>
 
-        <!-- Alpine.js <3 (thank you for making a lightweight framework that fits perfectly with openlumara) -->
+        <!-- Alpine.js <3 (thank you for making a lightweight framework that fits perfectly with TJ-GPT) -->
         <script src="{{ url_for('assets', path='js/libs/alpine.min.js') ~ '?v=' ~ asset_version }}" defer></script>
 
         <!-- 

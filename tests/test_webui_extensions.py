@@ -1,6 +1,6 @@
 """
-Self-contained tests for the WebUI extension system (copied from upstream, see
-UPSTREAM_PARITY.md): channels/webui/ui_extensions.py, channels/webui/api.py and the
+Self-contained tests for the WebUI extension system (adapted from the original project; see
+PROVENANCE.md): channels/webui/ui_extensions.py, channels/webui/api.py and the
 /ext-assets/ and /api/ext/ routes in channels/webui/channel.py.
 
 A throwaway module folder (`ext_test`) ships templates, assets and routes:

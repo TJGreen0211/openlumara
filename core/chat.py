@@ -253,7 +253,7 @@ class Chat:
         os.makedirs(backup_dir, exist_ok=True)
 
         # copy the old chat file to the backup folder
-        # but if it fails for ANY reason, inform the user and abort openlumara
+        # but if it fails for ANY reason, inform the user and abort TJ-GPT
         backup_name = f"{self.channel.name}_chats.json.bak"
         backup_path = os.path.join(backup_dir, backup_name)
 

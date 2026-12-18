@@ -1,6 +1,6 @@
-"""fork: Web Push for Check-ins (not upstream). A scheduled job's result, failure, skipped run
+"""Web Push for Check-ins. A scheduled job's result, failure, skipped run
 or request for the user's OK reaches the browsers and installed apps where the user turned
-notifications on, even with OpenLumara closed.
+notifications on, even with TJ-GPT closed.
 
 - The server's VAPID key pair is one file, data/webpush_vapid.json. Only the public key ever
   reaches a browser.
@@ -100,7 +100,7 @@ def subscription_id(endpoint) -> str:
 
 class Webpush(core.module.Module):
     """
-    Sends Check-ins notifications to people's phones and computers, even when OpenLumara isn't
+    Sends Check-ins notifications to people's phones and computers, even when TJ-GPT isn't
     open: a result, a failed or skipped run, and a request for their OK. Each person turns
     notifications on in the Check-ins tab, in each browser or installed app they use (on an
     iPhone or iPad, the app has to be added to the Home Screen first). A notification shows
@@ -226,7 +226,7 @@ class Webpush(core.module.Module):
     @webui.route("test", method="POST")
     async def _route_test(self, body=None, query=None):
         """sends a test notification to the user's own devices"""
-        sent = await self._send(self._owner(), {"title": "OpenLumara", "body": "Notifications work.",
+        sent = await self._send(self._owner(), {"title": "TJ-GPT", "body": "Notifications work.",
                                                "tag": "webpush-test", "chat_id": ""})
         return {"sent": sent}
 
@@ -250,7 +250,7 @@ class Webpush(core.module.Module):
         contact = str(self.config.get("contact", "") or "").strip()
         if not (contact.startswith("mailto:") or contact.startswith("https://")):
             origin = subscription.get("origin") or ""
-            contact = origin if origin.startswith("https://") else "mailto:webpush@openlumara.invalid"
+            contact = origin if origin.startswith("https://") else "mailto:webpush@tj-gpt.invalid"
         return {"sub": contact}
 
     async def _send(self, owner, payload: dict, urgent=False) -> int:

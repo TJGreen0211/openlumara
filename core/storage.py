@@ -397,7 +397,7 @@ class StorageDict(dict):
             case "yaml":
                 self._write(yaml.safe_dump(dict(self), default_flow_style=False, sort_keys=False, allow_unicode=True))
             case "markdown":
-                # NOTE to readers: i suck at recursive programming, so this is where i heavily use AI assistance. ~Rose22
+                # Note: the recursive sections were written with AI assistance.
 
                 # recursive file structure
                 # keys like "ideas/openlumara/topic" become nested directories

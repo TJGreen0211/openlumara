@@ -205,7 +205,7 @@ def sandbox_path(base_path: str, requested_path: str = None) -> str:
         raise ValueError("Access denied: target path is outside sandbox")
 
 # -- AI GENERATED CODE (Qwen3.8 Flash Next) :: (2026-10-22) harness:openlumara status:reviewed
-# ROSE22: based on a report submitted to me by @wishieshard. i've vetted and tested this.
+# Original author (Rose22): based on a report submitted by @wishieshard; vetted and tested.
 def sandbox_open(base_path: str, requested_path: str, flags: int, mode: int = 0o666):
     """
     Atomic, symlink-proof open inside a sandbox. Fixes TOCTOU across the harness.
@@ -282,7 +282,7 @@ def sandbox_open(base_path: str, requested_path: str, flags: int, mode: int = 0o
     return result
 
 # -- AI GENERATED CODE (Qwen3.8 Flash Next) :: (2026-10-22) harness:openlumara status:reviewed
-# ROSE22: based on a report submitted to me by @wishieshard. i've vetted and tested this.
+# Original author (Rose22): based on a report submitted by @wishieshard; vetted and tested.
 def sandbox_listdir(base_path: str, requested_path: str = "") -> list:
     """
     Symlink-proof os.listdir. Fixes TOCTOU vulns just like sandbox_open

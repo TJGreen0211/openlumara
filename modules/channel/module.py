@@ -8,11 +8,11 @@ class Channel(core.module.Module):
 
     settings = {
         # "enable_new_user_reminder": {
-        #     "description": "This is what makes your AI nag you about checking out the module settings. Turn this off (instead of the entire module) if you want to still be able to ask your AI about how to use openlumara, but without being nagged all the time.. lol",
+        #     "description": "This is what makes your AI nag you about checking out the module settings. Turn this off (instead of the entire module) if you want to still be able to ask your AI about how to use TJ-GPT, but without being nagged all the time.. lol",
         #     "default": True
         # },
         "enable_tutorial_prompts": {
-            "description": "Whether to insert channel instructions into the system prompt so that your AI can guide you when you're new to OpenLumara. You'll want to turn this off once you're used to openlumara, to save tokens.",
+            "description": "Whether to insert channel instructions into the system prompt so that your AI can guide you when you're new to TJ-GPT. You'll want to turn this off once you're used to TJ-GPT, to save tokens.",
             "default": True
         }
     }
@@ -22,7 +22,7 @@ class Channel(core.module.Module):
 
     instructions = {
         "discord": """
-            Type `/help` for help. Type `/restart` to restart openlumara. Discord bot can tell who is talking to it if the `enable group chat` setting is turned on, and can show reasoning/thinking if the `show reasoning` setting is turned on.
+            Type `/help` for help. Type `/restart` to restart TJ-GPT. Discord bot can tell who is talking to it if the `enable group chat` setting is turned on, and can show reasoning/thinking if the `show reasoning` setting is turned on.
         """,
         "cli": """
         Type `/help` for help. CLI channel uses python's prompt_toolkit library, and supports common readline keyboard shortcuts. User can use arrow up/down to navigate typing history.

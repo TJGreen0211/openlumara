@@ -3,10 +3,10 @@ import json
 import copy
 
 class Config(core.module.Module):
-    """Makes your AI aware of your openlumara settings and optionally allows it to change them"""
+    """Makes your AI aware of your TJ-GPT settings and optionally allows it to change them"""
     category = "core"
 
-    header = "OpenLumara config"
+    header = "TJ-GPT config"
 
     settings = {
         "put_config_in_system_prompt": {
@@ -14,7 +14,7 @@ class Config(core.module.Module):
             "default": False
         },
         "allow_ai_to_modify_config": {
-            "description": "Whether to let the AI modify your config for you. Convenient, but very unsafe!! Prompt injection  attacks can easily lead to your config getting messed up, though it still can't read your sensitive information.",
+            "description": "Whether to let the AI change config for you. Convenient but unsafe: prompt injection can alter settings, though sensitive values remain redacted.",
             "unsafe": True,
             "default": False
         }

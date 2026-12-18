@@ -11,7 +11,7 @@ import fastapi.staticfiles
 import starlette.middleware.gzip
 import starlette.middleware.sessions
 
-# openlumara core
+# core
 import core
 
 # canonical route groups (direct imports so the split layout stays explicit)

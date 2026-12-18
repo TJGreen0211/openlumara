@@ -1,19 +1,15 @@
 """
-OpenLumara WebUI - manual rewrite
+TJ-GPT WebUI - manual rewrite
 
 This is daunting, but i'm rewriting the entire WebUI from the ground up, manually, with minimal AI-generated code, due to high amount of unpredictable bugs in the previous version, and sheer difficulty of maintaining it
 
 The plan is to use FastAPI for the backend again, but manually written, and alpine.js for the frontend, since it's nice and lightweight and not React.
 
-Let's get this WebUI up to the standards of the rest of openlumara, since it's become basically the primary way everyone uses it..
-
-~ Rose22
+Let's get this WebUI up to the standards of the rest of TJ-GPT, since it's become basically the primary way everyone uses it..
 """
 
-# openlumara core
 import core
 
-# system
 import os
 import asyncio
 import collections
@@ -21,29 +17,21 @@ import hashlib
 import urllib.parse
 import ulid
 
-# webui stuff
 import fastapi, fastapi.templating
 import uvicorn
 
-# security libraries
 import secrets
 
-# webui extensions (module-provided templates, assets and api routes; copied from upstream)
 import channels.webui.ui_extensions as ui_extensions
 import channels.webui.utils as webui_utils
 
-# fork: compatibility names now live in the canonical split modules. Keeping
-# them here avoids breaking callers that patch channels.webui.channel.*.
 from channels.webui.chat_ops import category_allowed  # noqa: F401
 from channels.webui.utils import api_result, save_attachments_to_site, upload_size_error  # noqa: F401
 from channels.webui.ws_manager import WebSocketManager, _TurnSender, execute_command  # noqa: F401
 
 
-# --------------------
-# Channel class
-# --------------------
 class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
-    """A full-featured, modern webUI for OpenLumara, providing you with a privacy-friendly option that doesn't depend on any external chat providers"""
+    """A full-featured, modern webUI for TJ-GPT, providing you with a privacy-friendly option that doesn't depend on any external chat providers"""
     version = 2.0
 
     dependencies = [
@@ -58,14 +46,11 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         "httpx"
     ]
 
-    # these settings are taken straight from the previous webUI,
-    # and currently, many of the settings don't do anything yet
-    # but i plan to support these of course
     settings = {
         "network_mode": {
             "type": "select",
             "options": {
-                "local": "Allows only the device OpenLumara is running on to access the WebUI (sets hostname to `localhost`)",
+                "local": "Allows only the device TJ-GPT is running on to access the WebUI (sets hostname to `localhost`)",
                 "internet": "Allows any device to access the WebUI (sets hostname to `0.0.0.0`)",
                 "custom": "Use the custom hostname defined below"
             },
@@ -80,7 +65,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "default": 3000
         },
         "allow_admin_commands": {
-            "description": "Whether to allow /commands that control the openlumara server. Turn this off if you expose your openlumara instance to the internet without a login!",
+            "description": "Whether to allow /commands that control the TJ-GPT server. Turn this off if you expose your TJ-GPT instance to the internet without a login!",
             "default": True
         },
         "enable_chat_header": {
@@ -93,7 +78,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "depends": "enable_chat_header"
         },
         "title": {
-            "default": "TJ GPT",
+            "default": "TJ-GPT",
             "depends": {"enable_chat_header": True, "enable_title": True}
         },
         "enable_chat_titlebar": {
@@ -140,19 +125,15 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
     }
 
     async def on_ready(self):
-        # paths
         self.path = core.get_path(os.path.join("channels", "webui"))
         self.template_path = os.path.join(self.path, "templates")
         self.assets_path = os.path.join(self.path, "assets")
 
-        # fastapi-specific instances
         self.templates = fastapi.templating.Jinja2Templates(self.template_path)
         self.setup_ui_extensions()
 
-        # aaand create it
         self.app = await create_fastapi(self)
 
-        # determine network mode
         network_mode = self.config.get("network_mode")
         match network_mode:
             case "local":
@@ -167,29 +148,20 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         self.port = self.config.get("port")
         self.url = f"http://{self.host}:{self.port}"
 
-        # stores logs from channel.log() (the old list was re-sliced on every line)
         self.logs = collections.deque(maxlen=1000)
 
-        # service worker data. computed once per server run: the old code
-        # walked the entire webui folder on every /sw.js request
         self._sw_version = self._compute_cache_version()
         self._sw_assets = self._compute_sw_assets()
 
         self.login_attempts = {}
 
-        # per-user context instances
         self.user_contexts = {}
-        # context creation is awaited by HTTP and WS concurrently; cache the
-        # task so two callers can't build duplicate per-user chats
         self._context_tasks = {}
 
-        # user management
         self.user_manager = core.auth.UserManager(core.get_data_path())
 
-        # initialize the websocket manager
         self.websocket_manager = WebSocketManager(self)
 
-        # open schedule tabs and job strips refresh when a user's jobs change
         self.manager.scheduler.listeners.append(self._on_schedule_changed)
 
     async def _on_schedule_changed(self, owner):
@@ -281,9 +253,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             pass
         secret = secrets.token_hex(32)
         try:
-            # 0600: the signing key must not be readable by other local users,
-            # or they can forge authenticated admin session cookies. chmod
-            # also tightens a pre-existing file that was created world-readable
             fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(secret)
@@ -336,34 +305,23 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             manager.defer_chat_switch(core.current_user.get(), old_id, new_id, old_messages)
 
     async def run(self):
-        # on_log can be called from worker threads; it hands log lines to this loop
         self._loop = asyncio.get_running_loop()
 
         self.log("webui", f"Starting WebUI on {self.url}")
 
-        # serve the app using uvicorn
         config = uvicorn.Config(
             self.app,
             host=self.host,
             port=self.port,
 
-            # this makes it work in situations where https and http content are served mixed
             proxy_headers=True,
             forwarded_allow_ips = "127.0.0.1",
 
-            # the 16MB default kills the whole websocket connection when a
-            # websocket message (e.g. a chat send with several photos base64'd
-            # inline) exceeds it, silently dropping every file in the message.
-            # allow up to 128MB so multi-file uploads arrive intact.
             ws_max_size=128 * 1024 * 1024,
 
-            # protocol pings find dead connections. the 20s default timeout is
-            # tight for phones on mobile data; a stream keeps running across a
-            # drop now anyway, so tolerating a slow pong costs nothing
             ws_ping_interval=20,
             ws_ping_timeout=30,
 
-            # only log critical http errors
             log_level="error"
         )
         self.server = uvicorn.Server(config)
@@ -371,18 +329,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         await self.server.serve()
 
     def _compute_cache_version(self):
-        # generate an sw.js cache version by hashing the *content* of every file
-        # the webui serves (this file + assets + templates), because bumping
-        # sw.js's version manually each time i update the webui is a total pain
-        # and i don't want to deal with it
 
-        # the old version was the latest file mtime, which never changed when a
-        # deploy preserved timestamps (docker builds, rsync, some git checkouts).
-        # with a cache-first service worker and version-less asset urls, that
-        # meant phones kept serving the old cached CSS/JS forever after a deploy
-        # (e.g. the pre-fix meeting/voice layout). a content hash changes
-        # whenever the served files change, so the new service worker activates
-        # and clears the stale cache
 
         hasher = hashlib.sha256()
         try:
@@ -402,11 +349,8 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
                         for chunk in iter(lambda: f.read(65536), b""):
                             hasher.update(chunk)
                 except (OSError, FileNotFoundError):
-                    # Skip files that can't be accessed
                     pass
 
-        # webui files shipped by enabled modules (<module>/webui/), so editing one
-        # also tells open tabs to refresh
         extension_dirs = list(self._ui_extension_dirs().items()) + list(self._ui_asset_dirs().items())
         for module_name, ext_dir in sorted(extension_dirs):
             for root, dirs, files in os.walk(ext_dir):
@@ -425,9 +369,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         return "v" + hasher.hexdigest()[:16]
 
     def _compute_sw_assets(self):
-        # list of assets to precache, relative to the /assets mount point.
-        # (the old code scanned a nonexistent 'static/' folder, so the
-        # service worker silently cached nothing)
         files_to_cache = []
         assets_dir = os.path.join(self.path, "assets")
         for subdir in ['js', 'css']:
@@ -437,12 +378,7 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
                     for filename in files:
                         full_path = os.path.join(root, filename)
                         rel_path = os.path.relpath(full_path, assets_dir)
-                        # the templates link assets as ?v=<content hash>, so the
-                        # precache entries must carry the same query or the
-                        # offline fallback would never match a request
                         files_to_cache.append('/assets/' + rel_path.replace(os.sep, '/') + '?v=' + self._sw_version)
-        # fork: module CSS/JS is linked with ?v=<hash>; precache those exact URLs
-        # so the offline fallback matches the page's requests.
         for ext in ("css", "js"):
             for url in self._versioned_ui_asset_urls(ext):
                 if url not in files_to_cache:
@@ -451,9 +387,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         return files_to_cache
 
     async def on_push(self, message, username=None, chat_id=None):
-        # deliver the push only to the user it belongs to (None = everyone).
-        # username is captured at push() time and carried through the push queue,
-        # because this handler runs in the push queue's own background task
         payload = {"type": "push", "content": message}
         if chat_id:
             payload["chat_id"] = chat_id
@@ -477,10 +410,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         if username:
             try:
                 if self.user_manager.get_user(username):
-                    # pin the contextvar to the target user while resolving
-                    # their context, so per-user storage paths are computed
-                    # for the right owner (the caller's contextvar may belong
-                    # to a different user or be unset)
                     token = core.current_user.set(username)
                     try:
                         uctx = await self._get_user_context(username)
@@ -505,9 +434,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         await history.add(message)
         await self.push_queue.put((message, username, chat_id))
 
-    # -- scheduled jobs (core.scheduler): results go into chats --
-    # one-off jobs answer in the chat they were asked in; repeating ones get a chat
-    # of their own (in "Check-ins", or the category a module asks for)
     async def _scheduled_uctx(self, owner):
         if owner and self.user_manager.get_user(owner):
             token = core.current_user.set(owner)
@@ -532,7 +458,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         )
         if not job.get("new_chat"):
             self.manager.scheduler.set_chat(owner, job.get("id"), chat_id)
-        # the sidebar shows the new chat (and its category) straight away
         await self.websocket_manager.broadcast(
             {"type": "chat_metadata_updated", "id": chat_id, "created": True}, username=owner)
         return uctx, chat_id
@@ -562,8 +487,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         """makes sure the user has their Check-ins welcome chat, unless they deleted it or
         turned it off. enable=True/False is the switch in the Check-ins panel. returns
         whether a chat was made"""
-        # one at a time per user: two tabs loading at once must not both see no chat
-        # (creating it awaits) and each make one
         locks = self.__dict__.setdefault("_welcome_locks", {})
         async with locks.setdefault(owner, asyncio.Lock()):
             return await self._checkins_welcome(owner, uctx, enable)
@@ -584,7 +507,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         if enable is True:
             state["dismissed"] = False
         elif chat_id and not exists:
-            # the user deleted it: it stays gone (new repeating jobs still fill Check-ins)
             state.update({"chat_id": None, "dismissed": True})
             state.save()
             return False
@@ -620,11 +542,9 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "type": "scheduled_result", **shown,
             "excerpt": core.scheduler.excerpt(result) if result else "",
         }, username=owner)
-        # fork: and to modules that reach the user elsewhere (Web Push), without the excerpt
         self.manager.scheduler.announce(owner, shown)
 
     def can_ask_approval(self, owner) -> bool:
-        # fork: a job with no user belongs to no one who can log in, once login is on
         return bool(owner) or not self.config.get("require_login", False)
 
     async def scheduled_message(self, job: dict, text: str, run_id: str = None, status: str = "done"):
@@ -638,7 +558,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
             "_metadata": {"scheduled": {"job_id": job.get("id"), "title": job.get("title")}},
         }, username=owner, chat_id=chat_id)
         await self._scheduled_unread(owner, uctx, chat_id)
-        # a reminder's toast shows its own text, without the chat's "Reminder:" label
         shown = job.get("text") if job.get("kind") == "reminder" and job.get("text") else text
         await self._scheduled_result(owner, job, chat_id, run_id, status or "done", shown)
 
@@ -682,7 +601,6 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         the notification"""
         status = _run_status(entry)
         result = None
-        # fork: the run stopped at a call that waits for the user's OK
         parked = self.manager.scheduler.parked_for_run(owner, run_id) if run_id else None
         if parked and status == "done":
             status, result = core.scheduler.NEEDS_APPROVAL, core.scheduler.approval_summary(parked)
@@ -691,14 +609,11 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         else:
             history, reply = await self._scheduled_reply(uctx, chat_id, entry.get("index"))
             result = reply.get("content") if reply else None
-            # nothing worth the user's attention: kept in the chat and the run log, no dot
-            # (errors are never quiet). The chat shows it as a note, not the bare word
             if status == "done" and core.scheduler.is_quiet(result):
                 status, result = core.scheduler.QUIET, None
                 reply["_metadata"] = {**(reply.get("_metadata") or {}), "quiet": True}
                 history._changed()
                 await history.save()
-        # the user stopped it, so they've seen it
         if status not in ("cancelled", core.scheduler.QUIET):
             await self._scheduled_unread(owner, uctx, chat_id)
         if run_id:
@@ -725,16 +640,10 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
 
     def on_log(self, category, message):
         if not hasattr(self, 'websocket_manager'):
-            # not initialized yet
             return False
 
-        # Store log in buffer for history (the deque caps it at 1000 entries)
         self.logs.append({"category": category, "message": message})
 
-        # Broadcast log messages: admin-only in multi-user mode (logs may
-        # contain other users' content), to everyone in single-user mode.
-        # queueing onto the connections' outboxes is synchronous, so no task
-        # per log line is needed
         log_message = {
             "type": "log",
             "category": category,
@@ -750,38 +659,26 @@ class Webui(core.channel.Channel, ui_extensions.UiExtensionsMixin):
         if running is not None and running is loop:
             self.websocket_manager.broadcast_nowait(log_message, admins_only=admins_only)
         elif loop is not None and not loop.is_closed():
-            # logged from a worker thread: the outbox queues belong to the loop
             loop.call_soon_threadsafe(self.websocket_manager.broadcast_nowait, log_message, None, admins_only)
 
     async def on_shutdown(self):
-        # broadcast first so clients know we're going away (and give the
-        # outboxes a moment to actually send it)
         await self.websocket_manager.broadcast({"type": "shutdown"})
         await self.websocket_manager.drain(timeout=1.0)
 
-        # stop every run before its user's files can be touched
         await self.websocket_manager.cancel_all_commands()
         await self.websocket_manager.cancel_all_runs()
 
-        # flush any pending debounced message saves for every cached user
-        # context (the base Channel._shutdown only flushes the default
-        # context), so a restart within the debounce window of a user's
-        # last message can't lose it
         for uctx in list(getattr(self, "user_contexts", {}).values()):
             try:
                 await uctx.chat.flush_pending_saves()
             except Exception:
                 pass
 
-        # then properly stop uvicorn
-        # this is a flag exposed by uvicorn itself, which causes it to start gracefully shutting down when set
         self.server.should_exit = True
 
-        # wait for uvicorn to actually finish shutting down
         try:
             await asyncio.wait_for(self.server.shutdown(), timeout=5.0)
         except (AttributeError, asyncio.TimeoutError):
-            # fallback: just give it a moment to release the socket
             await asyncio.sleep(0.5)
 
 
@@ -792,12 +689,7 @@ def _run_status(entry) -> str:
     return str(entry.get("final_status") or entry.get("status") or "done")
 
 
-# -------------------
-# FastAPI creator
-# -------------------
 
 async def create_fastapi(channel):
-    # fork: the canonical app builder lives in server.py. Import it lazily so
-    # loading Webui alone (tests, CLI checks) does not pull in every route.
     import channels.webui.server as server
     return await server.create_fastapi(channel)

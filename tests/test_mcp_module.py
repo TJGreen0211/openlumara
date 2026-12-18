@@ -1,11 +1,11 @@
 """
-Self-contained tests for the MCP module (modules/mcp/module.py, upstream's module rewritten
-per user) and its Settings > Connections routes (/api/ext/mcp/*):
+Self-contained tests for the MCP module (modules/mcp/module.py, adapted from the original
+project and rewritten per user) and its Settings > Connections routes (/api/ext/mcp/*):
   - the servers: GitHub, Linear and monday.com listed for everyone unless an admin hides one,
     servers an admin added (data/mcp_servers.json), the stdio setting's programs, the https rule
     for keys, and bad entries reported without blocking the rest
   - Settings > Connections for admins: checking an address (no sign-in, a key, or a browser
-    sign-in OpenLumara can register for), adding, changing, removing and hiding servers; a new
+    sign-in TJ-GPT can register for), adding, changing, removing and hiding servers; a new
     address or a removed server takes everyone's keys for it, and a key only goes where it was
     saved for
   - every user has their own key (data/{user}/mcp_accounts.json), connection and tool list;
@@ -598,7 +598,7 @@ class AdminTest(Base):
         found = await probe({"url": "https://docs.example.com/mcp"})
         self.assertEqual((found["auth"], found["tools"], found["label"]), ("none", 1, "Docs"))
         self.assertEqual((await probe({"url": "https://keyed.example/mcp"}))["auth"], "key")
-        # a sign-in service that lets OpenLumara register itself: sign-in
+        # a sign-in service that lets TJ-GPT register itself: sign-in
         WELL_KNOWN["https://team.example.com/.well-known/oauth-protected-resource/mcp"] = {
             "resource": "https://team.example.com/mcp", "authorization_servers": ["https://auth.team.example"]}
         WELL_KNOWN["https://auth.team.example/.well-known/oauth-authorization-server"] = {
@@ -765,7 +765,7 @@ class SignInTest(Base):
         self.assertTrue(start["url"].startswith("https://auth.example/authorize?"))
         self.assertIn("Signed in to Team.", page)
         self.assertIn('"type": "mcp-signin"', page)
-        # OpenLumara registered itself, with this server's return address
+        # TJ-GPT registered itself, with this server's return address
         self.assertEqual(self.team.registered, ["https://ol.example.com/api/ext/mcp/callback"])
 
         record = self.accounts("alice")["team"]
@@ -831,7 +831,7 @@ class SignInTest(Base):
 
     async def test_an_expired_token_is_refreshed_after_a_restart(self):
         await self.sign_in("alice")
-        # the token ran out while OpenLumara was down
+        # the token ran out while TJ-GPT was down
         accounts = self.accounts("alice")
         accounts["team"]["signin"]["expires_at"] = time.time() - 60
         with open(os.path.join(DATA, "alice", "mcp_accounts.json"), "w", encoding="utf-8") as f:
@@ -851,7 +851,7 @@ class SignInTest(Base):
 
     async def test_a_sign_in_that_cant_be_refreshed_asks_to_sign_in_again(self):
         await self.sign_in("alice")
-        # the user took OpenLumara's access back on the service
+        # the user took TJ-GPT's access back on the service
         self.team.tokens.clear()
         self.team.oauth["refresh"].clear()
         result = await self.call("alice", "mcp_team_pull_request_read", number=3)

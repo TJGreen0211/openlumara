@@ -1,18 +1,14 @@
 # AGENTS.md
 
-OpenLumara: local-first, modular Python AI agent framework. One app, `main.py`;
+TJ-GPT: local-first, modular Python AI agent framework. One app, `main.py`;
 no app build step, no npm, no monorepo, no CI. `.kilo/package.json` is Kilo tooling only.
 
-## Upstream parity (read first)
+## Provenance (read first)
 
-This fork tracks upstream `Rose22/openlumara` `main` (git remote `rose22`) and is moving
-back toward it. **Copy upstream's code and structure instead of reimplementing** what it
-already has, and change only what this fork deliberately does differently.
-`UPSTREAM_PARITY.md` has the rule, the roadmap (folder layout -> `@core.module.tool` ->
-WebUI extension system -> upstream's sidebar shell -> module panels for Check-ins,
-Meetings, Calendar, Email, Memories and Docs), the list of deliberate differences to
-keep, and a ledger of copied files with the upstream commit each came from. Add a ledger
-row whenever you copy from upstream.
+TJ-GPT is derived from OpenLumara, originally created by Rose22. It is maintained
+independently and does not track or merge from the original project. See
+`PROVENANCE.md` for attribution and for technical identifiers inherited for
+compatibility. User-facing docs and UI text say TJ-GPT.
 
 ## Run and verify
 
@@ -64,17 +60,17 @@ row whenever you copy from upstream.
 ## Multi-user: direction and known gaps (to fix later)
 
 The production server has many users: every feature is multi-user, with no single-user
-exceptions, including code copied from upstream (single-user by design: rewrite it per
+exceptions, including code copied from the original project (single-user by design: rewrite it per
 user as part of the copy). Never call shared access acceptable "for one user".
 
-Direction (this fork has moved away from the original single-user design): the admin
+Direction (TJ-GPT has moved away from the original single-user design): the admin
 sets the instance up and most settings apply to every user. Regular users get only their
 own data and a small set of personal preferences. Module and channel settings, and which
 modules/channels are enabled, are admin-only, and more settings should move behind admin
 over time. Don't add new per-user settings unless they are personal preferences.
 User data is never shared between users: the only shared content is the bundled
-OpenLumara docs (`docs/openlumara/`). Anything else that is shared is a leftover from
-the per-user work; fix it when you come across it (the known ones are listed below).
+TJ-GPT docs (`docs/openlumara/`). Any other shared content is a legacy artifact from
+the per-user migration; fix it when you come across it (the known ones are listed below).
 
 Per user today (`data/{username}/`): chats, memories (`memory.db`), identity, lists,
 notes, docs (`docs/`, with `.docs.json` holding descriptions and the user's AI-description switch),
@@ -88,7 +84,7 @@ Known gaps, highest priority first:
   no per-user root. `host_shell` is the host shell. `shell` runs one container
   (`openlumara_shell`) with one workspace for everyone, so users see each other's files.
 - **MCP stdio servers run on the host.** Each user gets their own process, but it has
-  OpenLumara's own access to the machine (the `stdio` setting is marked unsafe).
+  TJ-GPT's own access to the machine (the `stdio` setting is marked unsafe).
 - **Non-WebUI channels have no user.** Telegram, Discord, Matrix, ntfy and CLI always use
   the global `data/` root, so their chats, memories and lists belong to no one. ntfy has
   one global topic, so a notification can't target one user.
@@ -103,10 +99,10 @@ Known gaps, highest priority first:
 
 ## Modules and channels
 
-- Every module is a folder with an entry file, as upstream: `modules/<name>/module.py`,
+- Every module is a folder with an entry file, as in the original project: `modules/<name>/module.py`,
   `channels/<name>/channel.py` (same for `user_modules/`, `user_channels/`). Single
   `.py` files are not loaded. No `__init__.py` in these folders: the loader in
-  `core/modules.py` (copied from upstream) resolves `import modules.<name>` to the entry
+  `core/modules.py` (copied from the original project) resolves `import modules.<name>` to the entry
   file, so other files in the folder import relatively. Auto-discovery lists the folders;
   no registration or imports elsewhere.
 - The folder name is the module's name (`core.modules.get_name`); config keys and CLI arg
@@ -116,36 +112,36 @@ Known gaps, highest priority first:
   `os.path.dirname(__file__)`.
 - Class docstring is the description. `settings` defines the config schema:
   `type` (`select`, `text`, `long_text`, `boolean`, `number`, `object`, `list`),
-  `options`, `min`/`max`/`step`, `depends`, `unsafe`. Upstream's module guide:
-  `docs/openlumara/module_guide/modules.md` (upstream deleted the old dev docs; read the
+  `options`, `min`/`max`/`step`, `depends`, `unsafe`. The original project's module guide:
+  `docs/openlumara/module_guide/modules.md` (the original project deleted the old dev docs; read the
   code).
 - `dependencies = ["pip-pkg>=1.x"]` is extracted via AST without importing the file;
   install/uninstall runs on enable/disable, and at startup for disabled ones. Uninstalling
   also removes the packages they pulled in that no enabled module or `requirements.txt`
-  needs (upstream's loader). Missing deps skip the module with a warning.
+  needs (the original project's loader). Missing deps skip the module with a warning.
   Settings still describes such a module: `core.modules._static_schema_from_file()` reads
   the Module/Channel class's docstring and literal `settings` from the file (a computed
   setting is left out, not the rest), and the schema cache marks that entry `static` and
   reads the module properly once its packages are installed. A module or channel's
   schema-only settings are listed only under its own kind (`type` in
   `/api/settings/get_module_info`).
-- AI tools are the methods marked `@core.module.tool` (copied from upstream); nothing else is
+- AI tools are the methods marked `@core.module.tool` (copied from the original project); nothing else is
   registered, so a new tool without the decorator silently isn't one (a module with public
   methods and no marked ones logs a warning at startup). `@core.module.tool(bypass_timeout=True)`
   skips `core.tool_timeout`, also through `tools_call`. `@core.module.tool(approval=True,
-  reason="add an event to your calendar")` (fork) marks a tool that changes something the user
+  reason="add an event to your calendar")` (TJ-GPT) marks a tool that changes something the user
   cares about: a scheduled run asks the user before it runs one (see Scheduled jobs). `reason`
   is a verb phrase that follows "Wants to". Flagged so far: the calendar's add/edit/delete,
   `mail_create_draft`, PDF writes, deletes in docs, lists, notes, mail templates and the
   coder, and MCP tools without `readOnlyHint` (`user_tools()` entries carry `approval` and
   `reason` too). `on_*` are event hooks; a command is never a tool.
-  `Module.on_scheduled_result(owner, result)` (fork) hears every scheduled run that ends
+  `Module.on_scheduled_result(owner, result)` (TJ-GPT) hears every scheduled run that ends
   done, failed, skipped or waiting for the user's OK (`core.scheduler.announce()`): `result`
   has `run_id`, `job_id`, `title`, `status`, `chat_id` and `approval_id`, never the reply.
   Return `self.result(data, success=True)`. Async init belongs in `on_ready()`;
   `on_background()` is a persistent task only when its body is non-empty.
 - A module's tools that belong to one user (the MCP servers they connected) come from
-  `Module.user_tools()` (fork hook): `{name: {"tool", "call", "description", "group"}}` for
+  `Module.user_tools()` (TJ-GPT hook): `{name: {"tool", "call", "description", "group"}}` for
   `core.current_user`, names starting with the module's name. `ToolLoader.entry()` finds a
   catalog tool or one of these, and `tools_load` (by module, or by `group`), `tools_call`,
   direct calls in `core/toolcalls.py` and `/tools` all go through it. It runs on every
@@ -158,12 +154,12 @@ Known gaps, highest priority first:
 
 ## WebUI
 
-- The WebUI backend follows upstream's split: `channels/webui/server.py` builds the FastAPI
+- The WebUI backend follows the original project's split: `channels/webui/server.py` builds the FastAPI
   app (middleware, sessions, static files) and registers groups from `channels/webui/routes/`.
   Route bodies live in `routes/pages.py`, `chats.py`, `settings.py`, `libraries.py`,
-  `system.py`, `themes.py`, `pwa.py`, `ws.py`, and the fork-only `ext.py`, `meetings.py`,
+  `system.py`, `themes.py`, `pwa.py`, `ws.py`, and the TJ-GPT-only `ext.py`, `meetings.py`,
   `schedule.py`, `voice.py`, `artifact.py`, `site_media.py`. Shared helpers are in
-  `channels/webui/utils.py`, `security.py` (fork-only auth/CSRF), `chat_ops.py`,
+  `channels/webui/utils.py`, `security.py` (TJ-GPT-only auth/CSRF), `chat_ops.py`,
   `chat_listing.py`, `settings_structure.py` and `ws_manager.py`. `channels/webui/channel.py`
   keeps the `Webui` class and a lazy `create_fastapi()` wrapper for compatibility; its deps
   are auto-installed with the channel. Frontend is Alpine.js + vanilla JS, no bundler.
@@ -179,30 +175,30 @@ Known gaps, highest priority first:
   asset edits; do not hand-bump versions.
 - Do not weaken `websocket_origin_allowed()`: WebSocket handshakes bypass CORS, so a
   foreign origin could otherwise drive the agent. Covered by `tests/test_ws_origin_guard.py`.
-- Modules extend the WebUI from `<module>/webui/` (upstream's extension system,
-  `channels/webui/ui_extensions.py` + `api.py`; details in UPSTREAM_PARITY.md step 3):
+- Modules extend the WebUI from `<module>/webui/` (the original project's extension system,
+  `channels/webui/ui_extensions.py` + `api.py`):
   `templates/` mirrors core template paths and fills their `{{ extension_slot("name") }}`
   regions with same-named macros, `templates/modals/*.html` and
   `templates/sidebars/*.html` are discovered, `assets/css|js` load on the page from
   `/ext-assets/<module>/`, and `@webui.route("path", method=..., admin_only=...)` on a
   private method answers at `/api/ext/<module>/<path>` as the logged-in user. Keep
-  `extension_slot` calls at upstream's places when editing core templates. Module
+  `extension_slot` calls at the original project's places when editing core templates. Module
   routes that write need the CSRF token (`simpleApiPost` sends it). Tests:
   `tests/test_webui_extensions.py`.
 - Module panels are the `webui/` folders for scheduler (Check-ins), meetings, calendar,
-  mail (Email), memory and docs, with the fork's changes marked `fork:`. Chats is the
+  mail (Email), memory and docs, with TJ-GPT-specific changes marked `fork:`. Chats is the
   only core chat-list tab; Check-ins (`scheduler/check-ins`) and Meetings
   (`meetings/meetings`) are module tabs, not built-in tabs. Tab order is Chats,
   Check-ins, Meetings, Calendar, Email, Memories, Docs, Terminal, Settings, with Settings in
   the footer. With the scheduler or meetings module (or its WebUI extension) off, its tab
   is absent and its category is listed in the Chats menu instead. Their routes are the
-  fork's, under upstream's route names where applicable, calling the fork's per-user
+  TJ-GPT's, under the original project's route names where applicable, calling the TJ-GPT's per-user
   code; none are `admin_only`. They replaced Settings > Memories, Calendar and
   Schedule; don't add those back as Settings sections. Route tests:
   `tests/test_memory_module.py`, `tests/test_scheduler.py` (calendar and Check-ins),
   `tests/test_docs_module.py`,
   `tests/test_mail_panel_routes.py` and `tests/test_webui_extensions.py` (tabs).
-- The artifacts panel (the header's "Toggle artifacts" button; fork-only, core WebUI:
+- The artifacts panel (the header's "Toggle artifacts" button; TJ-GPT-only, core WebUI:
   `chat/preview_panel.html`, `stores/artifact.js`) has Preview and Site files tabs for a site
   the AI built and a Chat files tab for the chat's files (the store keeps the tab ids
   `media` and `files`). Name tabs by whose files they hold, the site's or the chat's: "Media"
@@ -222,7 +218,7 @@ Known gaps, highest priority first:
   message after that run of tool results (APIs only take images in user messages, and tool
   results must follow their call). The stored history gets no such message, and
   `core/turns.py` leaves the image data out of what the browser loads. Earlier messages keep
-  their images (upstream `d4a17af4`): never strip them again, or an image posted in chat is
+  their images (the original project `d4a17af4`): never strip them again, or an image posted in chat is
   lost at the AI's first tool call. A chat-attachment note tells the AI attached images are
   in the message itself. Tests: `tests/test_tool_images.py`. Deleting a chat deletes its folder (`utils.delete_chat_files`, all three delete
   paths). The chat-file routes and attachment saving take only one of the user's own chats
@@ -235,9 +231,9 @@ Known gaps, highest priority first:
   takes every file type (`_save_site_media(any_type=True)`). Its URL import, placeholder
   replace and chat-attachment copies stay images/video only. Tests:
   `tests/test_site_media.py`, `tests/test_pdf_module.py`, `node tests\test_artifact_store.js`.
-- Docs (`modules/docs/`, fork rewrite): each user's own reference files in
+- Docs (`modules/docs/`, TJ-GPT rewrite): each user's own reference files in
   `data/{username}/docs/`, managed in the Docs tab ("My docs": upload with an optional
-  description, rename, download, delete), plus the shared read-only OpenLumara docs.
+  description, rename, download, delete), plus the shared read-only TJ-GPT docs.
   A click anywhere on a doc card opens it in the viewer, like the chat cards; PDFs show
   as themselves (a `blob:` URL in an iframe, the browser's PDF viewer), not their text.
   The card decides by where the click came from (`openFromCard`), not `@click.stop`:
@@ -373,7 +369,7 @@ Known gaps, highest priority first:
   `{accounts: [...]}` payload as `account: error` entries instead of raw JSON; top-level
   messages are unchanged.
 - The meetings module (`modules/meetings/`) uses the same extension system: its
-  `chat/header.html` and `chat/index.html` fill upstream's `right` and `above_input_bar`
+  `chat/header.html` and `chat/index.html` fill the original project's `right` and `above_input_bar`
   slots, its `assets/js/meets.js` registers the `meets` store on `alpine:init`, and its
   JSON session routes live at `/api/ext/meetings/session/*`. The multipart audio routes
   stay in `channels/webui/routes/meetings.py`; session ownership is shared through
@@ -389,7 +385,7 @@ Known gaps, highest priority first:
   2026-12-04 decision to keep a Meetings tab in core. The header's "Start new meeting"
   button inside a meeting room remains.
 - Tests that load `channels/webui/channel.py` from its file, or a module with WebUI
-  routes, need the repo root on `sys.path`: they import `channels.webui.*`, as upstream
+  routes, need the repo root on `sys.path`: they import `channels.webui.*`, as in the original project
   does.
 - Alpine 3.15 treats `:disabled="undefined"` as disabled; coerce with `!!`.
 - Alpine runs a store's `init()` when `Alpine.store()` registers it, and `init.js`
@@ -409,7 +405,7 @@ Known gaps, highest priority first:
   refuses to save if it reads back without `modules`/`channels`, then deep-merges. Posting
   the whole snapshot let a panel open on another tab or device revert other settings.
   Covered by `tests/test_settings_diff.js` and `tests/test_settings_save.py`.
-- Chat changes reach the user's other tabs and devices, as upstream's chat ops tell
+- Chat changes reach the user's other tabs and devices, as in the original project's chat ops tell
   every client, but only that user's sockets. `/api/chat/new` sends `chat_switched`,
   rename and move send `chat_metadata_updated` with `title`/`category`, and delete
   sends it with `deleted`, plus `chat_switched` when the open chat was deleted. Each
@@ -460,7 +456,7 @@ Known gaps, highest priority first:
   turning it off resumes only the jobs it paused. The AI changes a job with
   `scheduler_update_job` (text, title, schedule; a new time keeps a repeating job's days,
   and a one-off made repeating gets its own chat), like the panel's Edit.
-- Run log (fork): `data/{owner}/scheduled_runs.json` (`RUNS_FILE`, explicit path, last
+- Run log (TJ-GPT): `data/{owner}/scheduled_runs.json` (`RUNS_FILE`, explicit path, last
   `MAX_RUNS` 30, not written under `--tmp`), one entry per run with its own ULID, `job_id`,
   title, time, status, chat id and excerpt. Statuses: running, still running, done,
   quiet, error, skipped, needs approval, approved, denied, expired, cancelled. A run that
@@ -489,9 +485,9 @@ Known gaps, highest priority first:
   welcome chat. Categories only exist while they have
   chats, so a new repeating job brings Check-ins back without the welcome. Admins can
   turn it off for everyone with the scheduler module's `checkins_welcome` setting.
-- The WebUI sidebar is upstream's shell (`templates/sidebar.html`: `.sidebar-shell`, a
+- The WebUI sidebar is the original project's shell (`templates/sidebar.html`: `.sidebar-shell`, a
   `.sidebar-tabbar` of `.sidebar-tab`s with Settings at the bottom, and the active tab's
-  panel; see UPSTREAM_PARITY.md step 4). Chats (`ui.sidebarTab === ''`) is the only core
+  panel). Chats (`ui.sidebarTab === ''`) is the only core
   chat-list tab; Check-ins (`scheduler/check-ins`), Meetings (`meetings/meetings`),
   Calendar, Email, Memories, Docs and Terminal (`shell/terminal`) are module tabs from
   `<module>/webui/templates/sidebars/`. Tab order is Chats, Check-ins, Meetings,
@@ -509,7 +505,7 @@ Known gaps, highest priority first:
   the current chat moves the sidebar only while a chat list is showing
   (`ui.showsChatList()`), so a saved Calendar or Email tab stays. A failed
   `/api/chat/current` still loads the list.
-  Pinned chats (fork-only) sit in a Pinned section above the date headings, showing
+  Pinned chats (TJ-GPT-only) sit in a Pinned section above the date headings, showing
   the selected category's pins in the user's order. A chat's `pinned` field is its
   position (`Chat.set_pinned()`); unpinned chats have no such field. The Chats panel
   asks for pages with `exclude_pinned=1`, and `/api/chats/summary` sends the category's
@@ -550,13 +546,13 @@ Known gaps, highest priority first:
   collapse and width are kept in localStorage. On phones the tab bar sits at the top of
   the slide-over sidebar (`min(88vw, 360px)`; `responsive.css` lifts sidebar.css's 288px
   cap), and tabs that don't fit scroll, with a fade at the clipped edge
-  (`more-before`/`more-after`); `components/sidebar_swipe.js` (upstream's) opens and closes it
+  (`more-before`/`more-after`); `components/sidebar_swipe.js` (the original project's) opens and closes it
   with an edge swipe. Mobile chat rows and global-search results also use
   `ui.closeSidebar()` instead of assigning `showSidebar`, so the Android back gesture
   closes the sidebar. `ui._updateViewportHeight()` holds the resting height while the
   composer keyboard is open but follows the current `innerHeight` once it closes, so a
   desktop-to-mobile resize shrinks the layout again.
-- Approvals (fork, scheduled runs only): the scheduler's admin setting `approval_policy`
+- Approvals (TJ-GPT, scheduled runs only): the scheduler's admin setting `approval_policy`
   (module -> `allow` / `ask` / `block`) replaced `blocked_modules`
   (`core.config.migrate_blocked_modules()` converts a saved list before the schema sync:
   the old default becomes the new default, an admin's own list becomes `block`). Default:
@@ -650,7 +646,7 @@ Known gaps, highest priority first:
 
 ## Web Push
 
-- `modules/webpush/` (fork, `pywebpush` dependency) sends Check-ins results to the user's
+- `modules/webpush/` (TJ-GPT, `pywebpush` dependency) sends Check-ins results to the user's
   devices with the app closed. Core has only the generic `push` and `notificationclick`
   handlers in `channels/webui/sw.js`; the module hears results through
   `on_scheduled_result` (done, failed, skipped, needs your OK, and expired, which replaces
@@ -677,7 +673,7 @@ Known gaps, highest priority first:
   shows its own), except in Apple browsers, which require one for every push. A click
   focuses an open app tab and posts `notification-click` (the page opens the chat), or
   opens `/?open_chat=<id>`, which `init.js` opens and removes from the address bar.
-  `sw.js`, `manifest.json`, the icons and `favicon.ico` need no login (upstream's
+  `sw.js`, `manifest.json`, the icons and `favicon.ico` need no login (the original project's
   `sw_paths`): the browser fetches the manifest without cookies, and iOS sends push only to
   an installed app (iOS 16.4+).
 - Tests: `tests/test_webpush_module.py` (fake `pywebpush`, real keys),
@@ -689,9 +685,9 @@ Known gaps, highest priority first:
 
 ## MCP (GitHub, Linear, monday.com and other MCP servers)
 
-- `modules/mcp/` is upstream's module rewritten per user (UPSTREAM_PARITY.md "Keep ours").
+- `modules/mcp/` is adapted from the original project's module and rewritten per user for TJ-GPT.
   Every server is on one page, Settings > Connections (`webui/templates/modals/settings/`, the
-  `buttons`, `settings_page` and fork `mobile_buttons` slots; `$store.mcpConnections`). Rows are
+  `buttons`, `settings_page` and TJ-GPT `mobile_buttons` slots; `$store.mcpConnections`). Rows are
   grouped Needs attention (a sign-in that ran out), Connected and Available, each with one
   Connect button (a sign-in popup, or the key form opening in place) and a `⋯` menu. GitHub,
   Linear and monday.com (`KNOWN_SERVICES`) are listed for everyone; an admin can hide one
@@ -739,10 +735,10 @@ Known gaps, highest priority first:
   local servers (adding a sign-in server signs the admin in from the popup; adding a key server
   opens the key form; hide, show and edit; a regular user sees no admin controls and none of
   the admin's connections, and connects their own key).
-- Browser sign-in (OAuth, fork): a server set up for it (Linear and monday.com from
+- Browser sign-in (OAuth, TJ-GPT): a server set up for it (Linear and monday.com from
   `KNOWN_SERVICES` `signin`, or one added as "they sign in"; GitHub's server refuses
   self-registration, so it stays key-only) has Connect open the sign-in popup. `/api/ext/mcp/signin`
-  runs the SDK's `OAuthClientProvider` (discovery, OpenLumara registering itself, PKCE) in a
+  runs the SDK's `OAuthClientProvider` (discovery, TJ-GPT registering itself, PKCE) in a
   task that stops at the service's sign-in page and answers its address; the popup (a tab in
   an installed app) comes back to `/api/ext/mcp/callback`, which takes only a state started by
   the same logged-in user within `SIGNIN_TTL`, trades the code, lists the tools and only then
@@ -753,7 +749,7 @@ Known gaps, highest priority first:
   SDK would otherwise lose at a restart (it refreshed at the MCP server's own origin, wrong for
   monday.com's `auth.monday.com`); a token that can't be refreshed marks the sign-in `expired`
   ("Reconnect") instead of starting a new one. The return page needs the extension-route
-  pass-through for a ready-made response (`routes/ext.py`, fork). Checked live 2026-12-15 against
+  pass-through for a ready-made response (`routes/ext.py`, TJ-GPT). Checked live 2026-12-15 against
   a local OAuth service (sign-in in the popup, the real AI using it, refresh in place and after a
   restart, a second user seeing none of it) and the real Linear and monday.com sign-in pages,
   not yet with a real account.
@@ -846,7 +842,7 @@ Known gaps, highest priority first:
   request makes it process the whole conversation again (measured on llama-server: one
   line added to the system prompt, or one tool added to `tools`, took reuse from ~6,200
   tokens to 0). Keep both stable within a chat.
-- The system prompt is a snapshot per chat (`Chat.get_system_prompt()`, upstream
+- The system prompt is a snapshot per chat (`Chat.get_system_prompt()`, the original project
   `3bfb1004`), as the ChatGPT and Claude apps keep theirs for a conversation. It is built
   again only at a turn's first request (`new_turn=True`, passed only by
   `Channel._send_preprocess`), never mid-loop, and only when one of these changed since:
@@ -861,19 +857,19 @@ Known gaps, highest priority first:
   snapshot catches up at the next day or compression; a rebuild between tool calls made the server process the whole
   conversation again on every call. Kept per chat id (one `Chat` serves all of a user's
   chats, and runs go on in several at once). Don't add other refresh calls. Keep module
-  prompts stable: absolute dates, never "in 5 minutes" (upstream `817f85c4`), nothing
+  prompts stable: absolute dates, never "in 5 minutes" (the original project `817f85c4`), nothing
   that moves on its own (the scheduler lists jobs without their next run time), and no
   passing failures (the calendar's prompt falls back to its last good read,
   `_remote_events(stale_ok=True)`). Per-turn things go in `on_end_prompt()`. Check a
   caching change live by saving each request body and diffing consecutive ones (system
   message, `tools`, earlier messages): unit tests don't show it.
-- The tools list never changes mid-chat (upstream's tool bridge, `b50f25d7` and after):
+- The tools list never changes mid-chat (the original project's tool bridge, `b50f25d7` and after):
   with dynamic loading it is `tools_load`, `tools_call` and the preloaded modules' tools
   (`core.config.PRELOADED_MODULES`, docs included; `upgrade_default_values()` gives a saved
   list that is still the old default the new one). `tools_load(module_names)` returns
   schemas and adds nothing; the AI runs any enabled module's tool with
   `tools_call(name, params)`, `params` a JSON string, checked by `_preflight_args()`.
-  Nothing is saved per chat. Fork changes: a bridged tool keeps its own
+  Nothing is saved per chat. TJ-GPT changes: a bridged tool keeps its own
   `bypass_timeout` (`bridge_target()`), a tool called by name without the bridge still runs
   (`call_rejection()` refuses only unknown, disabled and blocked ones), and a scheduled
   run's blocked modules (`approval_policy` `block`) are refused by both meta tools, and its
@@ -893,7 +889,7 @@ Known gaps, highest priority first:
 - `model.only_preserve_reasoning_for_current_agentic_loop` (on by default) takes the
   reasoning off tool-call messages before the newest user message and keeps it on the loop
   in progress (`strip_earlier_loop_reasoning()` in `core/context.py`). The boundary is
-  found from the list being sent each time. Upstream keeps an `agentic_loop_start` marker
+  found from the list being sent each time. The original project keeps an `agentic_loop_start` marker
   set after each loop; here each run's execution reset it to -1, so `messages[:-1]` stripped
   the running loop's reasoning too. Don't bring the marker back. Many models skip thinking
   on easy steps after a tool result: a loop with reasoning only on its first step is the
@@ -903,8 +899,8 @@ Known gaps, highest priority first:
 
 ## Context compression
 
-- Upstream's auto-compress (ledger in UPSTREAM_PARITY.md): once the untrimmed context
-  passes `model.context_compression_threshold` (0.9 here, 0.7 upstream) of
+- The original project's auto-compress (see PROVENANCE.md for attribution): once the untrimmed context
+  passes `model.context_compression_threshold` (0.9 here, 0.7 in the original project) of
   `api.max_context`, with `model.automatically_compress_context` on,
   `Context.compress()` adds a `SUMMARIZATION_CUTOFF` and a handoff summary. It runs in
   `Messages.add()` before a user message lands and in `toolcalls.process()` before each
@@ -915,7 +911,7 @@ Known gaps, highest priority first:
 - `apply_cutoff()` sends the summary as a user message marked `_metadata.summary`, and
   trimming (`_trim_start`) and `max_messages` never drop it. Without compression,
   `get()` still trims the oldest messages at 95%.
-- Fork additions (not upstream's):
+- TJ-GPT additions (not the original project's):
   - Both settings below are in `core` (admin-only), not the per-user `model` section.
   - **Kept turns.** `compress()` keeps the newest `core.context_compression_keep_turns`
     turns (default 2) word for word, as many as fit in a quarter of `api.max_context`.
@@ -955,7 +951,7 @@ Known gaps, highest priority first:
   `user_message` token carries the message's index and the WebUI run takes it
   (`tests/test_webui_concurrent_runs.py`). Tests: `tests/test_compress_token_usage.py`,
   `tests/test_meeting_cutoff.py`.
-- Size is upstream's API measurement: `core/api.py` reports `prompt_tokens`, and
+- Size is the original project's API measurement: `core/api.py` reports `prompt_tokens`, and
   `record_api_usage()` stores it as the chat's `token_usage` with `token_usage_mark` (the
   message count it covered). `measured_tokens()` / `get_total_tokens()` add an estimate of
   later messages; mark 0 means an estimate, never a base. The threshold, the context ring
@@ -997,5 +993,5 @@ Known gaps, highest priority first:
 
 ## Style and process
 
-- PRs go to the `dev` branch upstream; fully or predominantly AI-generated PRs are
+- PRs go to this repository's `dev` branch; fully or predominantly AI-generated PRs are
   not accepted (see `CONTRIBUTING.md`). AI is assistive only.

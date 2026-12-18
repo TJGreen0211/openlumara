@@ -15,12 +15,12 @@ import core
 import channels.webui.api as webui
 import channels.webui.utils as webui_utils
 
-# fork: this module is the fork's rewrite of upstream's docs module (UPSTREAM_PARITY.md).
+# This module is TJ-GPT's rewrite of the original docs module (see PROVENANCE.md).
 # upstream reads admin-configured folders shared by every user; here every user has their
-# own docs (data/{username}/docs/), and only the bundled OpenLumara docs are shared.
+# own docs (data/{username}/docs/), and only the bundled TJ-GPT docs are shared.
 # the system prompt lists each doc's name and one-line description, never its contents.
 
-# the docs that ship with OpenLumara: shared and read-only
+# the docs that ship with TJ-GPT: shared and read-only
 BUNDLED_FOLDER = "openlumara"
 BUNDLED_PATH = os.path.join("docs", "openlumara")
 # the user's own docs: flat, in data/{username}/docs/ (data/docs/ without a user)

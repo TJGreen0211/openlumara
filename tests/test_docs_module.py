@@ -1,8 +1,8 @@
 """
-Self-contained tests for the docs module (modules/docs/module.py, the fork's per-user rewrite
-of upstream's docs module) and its sidebar panel routes (/api/ext/docs/*):
+Self-contained tests for the docs module (modules/docs/module.py, TJ-GPT's per-user
+implementation) and its sidebar panel routes (/api/ext/docs/*):
   - every user has their own docs (data/{username}/docs/); nothing is shared but the bundled
-    OpenLumara docs, and the old admin `folders` setting is gone
+    TJ-GPT docs, and the old admin `folders` setting is gone
   - the system prompt lists each doc's name and description only, never its contents
   - a doc added without a description gets one from the AI, unless the user's switch is off;
     an AI failure (error, empty reply, timeout, restart) leaves the first-line fallback

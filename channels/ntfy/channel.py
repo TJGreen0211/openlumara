@@ -16,12 +16,12 @@ class Ntfy(core.channel.Channel):
         "topic": {
             "type": "string",
             "description": "Topic you want the notifications to be sent to. If using ntfy's public server, this will need to be a unique topic that isn't taken by others, and preferably something random because it's basically like a password! If using your own self hosted server, you can just use anything you want.",
-            "default": "openlumara"
+            "default": "tj-gpt"
         },
         "title": {
             "type": "string",
             "description": "What title should show up in your notifications, above the notification text",
-            "default": "OpenLumara"
+            "default": "TJ-GPT"
         }
     }
 
@@ -37,7 +37,7 @@ class Ntfy(core.channel.Channel):
             return False
 
         server = (self.config.get("server") or "http://localhost:3050").rstrip('/')
-        topic = self.config.get("topic") or "openlumara"
+        topic = self.config.get("topic") or "tj-gpt"
         url = f"{server}/{topic}"
 
         # prepare headers

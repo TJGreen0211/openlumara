@@ -177,7 +177,7 @@ async function test(name, fn) {
         };
         assert.match(panel.detailUntil(local), /10:00/, 'an event ending on another day shows its end time');
         assert.match(panel.detailUntil(local), /2026/);
-        assert.equal(panel.detailReminder(local), 'OpenLumara reminder is on');
+        assert.equal(panel.detailReminder(local), 'TJ-GPT reminder is on');
         assert.equal(panel.detailReminder({ notify: false }), 'no reminder');
 
         const allDay = { date: `${today}T00:00:00`, end: `${dayKey(2)}T00:00:00`, all_day: true };

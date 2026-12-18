@@ -6,7 +6,7 @@ class TurnGroupingTest(core.channel.Channel):
 
     async def clearscreen(self):
         print("\x1b[2J\033[H")
-        print("--- OPENLUMARA TURN GROUPING TEST ---")
+        print("--- TJ-GPT TURN GROUPING TEST ---")
         print()
 
     async def run(self):

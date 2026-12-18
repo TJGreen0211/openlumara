@@ -438,13 +438,13 @@ const SCHEDULER_PANEL = {
     notificationsHint() {
         const state = this.notificationsState();
         if (state === "on") {
-            return Alpine.store("webpush")?.subscribed ? "Also when OpenLumara is closed." : "";
+            return Alpine.store("webpush")?.subscribed ? "Also when TJ-GPT is closed." : "";
         }
         if (state === "blocked") return "Allow this site in your browser settings, then reload.";
         if (state === "unsupported") {
             const notes = Alpine.store("notifications");
             return (notes?.isIOS?.() && !notes?.standalone?.())
-                ? "On iPhone and iPad, add OpenLumara to the Home Screen first."
+                ? "On iPhone and iPad, add TJ-GPT to the Home Screen first."
                 : "This browser cannot show notifications.";
         }
         return "Alerts show a check-in's name and status, never what it found.";

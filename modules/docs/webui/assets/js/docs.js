@@ -2,9 +2,9 @@
    docs sidebar browser + viewer modal logic. Talks to /api/ext/docs/.
    the tree is kept flat (rows with a depth) so alpine can render it with
    a single x-for; children are lazy-loaded on first expand and cached.
-   fork: the "user" folder is the user's own docs: a flat list with
-   descriptions, uploads, rename, download and delete. "openlumara" is the
-   bundled, read-only tree. */
+   the "user" folder is the user's own docs: a flat list with
+   descriptions, uploads, rename, download and delete. The bundled,
+   read-only tree is labelled "TJ-GPT" and keeps the id "openlumara". */
 const DOCS_USER_FOLDER = "user";
 // how often, and how many times, the list is reloaded while the AI writes descriptions
 const DOCS_PENDING_POLL_MS = 3000;

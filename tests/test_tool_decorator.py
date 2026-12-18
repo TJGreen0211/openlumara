@@ -1,5 +1,5 @@
 """
-Self-contained test for @core.module.tool (copied from upstream, see UPSTREAM_PARITY.md):
+Self-contained test for @core.module.tool (adapted from the original project; see PROVENANCE.md):
 only marked methods become AI tools, commands and helpers never do, disabled tools are
 skipped, and a module with public methods but no marked ones logs a warning.
 

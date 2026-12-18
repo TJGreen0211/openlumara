@@ -167,7 +167,7 @@ const NOTIFY_STORE = {
     // opens data.chat_id, so chatId goes in the options
     async show(title, body, tag, onClick, icon = "/favicon.ico", chatId = "") {
         if (!this.enabled || this.permission !== "granted") return false;
-        const options = { body, icon, badge: icon, tag: tag || "openlumara", requireInteraction: false,
+        const options = { body, icon, badge: icon, tag: tag || "tj-gpt", requireInteraction: false,
                           data: { chat_id: typeof chatId === "string" ? chatId : "" } };
         try {
             const notification = new Notification(title, options);
@@ -195,11 +195,11 @@ const NOTIFY_STORE = {
         if (this.permission !== "granted") return false;
 
         try {
-            new Notification("OpenLumara", {
+            new Notification("TJ-GPT", {
                 body: body,
                 icon: icon,
                 badge: icon,
-                tag: "openlumara",
+                tag: "tj-gpt",
                 requireInteraction: false
             });
         } catch (err) {

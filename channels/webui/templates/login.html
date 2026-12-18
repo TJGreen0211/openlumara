@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="dark">
-    <title>Login - TJ GPT</title>
+    <title>Login - TJ-GPT</title>
     <link rel="stylesheet" href="{{ url_for('assets', path='css/base/base.css') ~ '?v=' ~ asset_version }}">
     <link rel="stylesheet" href="{{ url_for('assets', path='css/login.css') ~ '?v=' ~ asset_version }}">
 
@@ -16,7 +16,7 @@
 <body>
     <div class="login-wrapper">
         <div class="login-card">
-            <h1>TJ GPT</h1>
+            <h1>TJ-GPT</h1>
             <!-- plain JS, no Alpine on this page: disable the button once the form is
                  submitted so a double click doesn't count as two (rate-limited) attempts -->
             <form method="POST" action="/login" id="login-form"

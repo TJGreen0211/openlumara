@@ -1,5 +1,5 @@
 """
-speech-to-text for openlumara
+speech-to-text for TJ-GPT
 
 Two engines, both remote:
 - server: a speech server (stt_whisper_server_url, or the per-user Voice URL) that takes

@@ -18,18 +18,16 @@ class Skills(core.module.Module):
             "description": (
                 "The folder that contains skills.\n\n"
                 "**NOTE**:\n\n"
-                "*When using skills made for other harnesses with openlumara, keep in mind "
+                "*When using skills made for other harnesses with TJ-GPT, keep in mind "
                 "that many of them will want to use an unrestricted host-level shell - "
                 "which is highly insecure and unsafe.*\n\n"
                 "*For most of these skills, you will want to use the `shell` module, which "
                 "is a very tightly sandboxed docker shell.*\n\n"
                 "*But in some cases, you may need host-level access. In those cases, please "
-                "(vibe)code a custom usermodule for openlumara that gives your AI the tools "
+                "(vibe)code a custom usermodule for TJ-GPT that gives your AI the tools "
                 "to do the thing(s) you want, without giving your AI a full host-level "
                 "shell.*\n\n"
-                "*Otherwise, you're compromising the security I worked so hard to achieve "
-                "in openlumara.*\n\n"
-                "~ Rose22"
+                "*Otherwise, you're compromising TJ-GPT's security.*\n\n"
             ),
             "default": "skills"
         },
@@ -129,7 +127,7 @@ class Skills(core.module.Module):
             return None, "not found"
         try:
             # -- AI GENERATED CODE (Qwen3.8 Flash Next) :: 2026-10-22
-            # harness:openlumara :: F-4: open relative to the current skills
+            # harness:tj-gpt :: F-4: open relative to the current skills
             # root (relpaths outside it get rejected)
             root = self._root_path()
             rel = os.path.relpath(skill_path, root)
@@ -182,7 +180,7 @@ class Skills(core.module.Module):
             return f"Skills reloaded ({len(self.index)} loaded)"
 
         if not self.index:
-            return "No skills installed. Add skills, then use `/skills reload` or restart OpenLumara."
+            return "No skills installed. Add skills, then use `/skills reload` or restart TJ-GPT."
 
         lines = [f"Installed skills ({len(self.index)}):"]
         for name in self.index.keys():

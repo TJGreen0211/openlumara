@@ -26,7 +26,7 @@ if not exist "venv" (
 )
 
 :: 3. Run the app
-echo starting openlumara...
+echo starting TJ-GPT...
 venv\Scripts\python main.py %*
 
 if %errorlevel% neq 0 (

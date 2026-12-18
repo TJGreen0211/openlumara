@@ -42,7 +42,7 @@
   - generic [ref=f1e76]:
     - generic [ref=f1e77]:
       - generic [ref=f1e78]:
-        - heading "TJ GPT" [level=1] [ref=f1e79]
+        - heading "TJ-GPT" [level=1] [ref=f1e79]
         - generic "Not connected to backend - retrying" [ref=f1e80]
       - generic [ref=f1e81]:
         - button "Record a meeting" [ref=f1e82] [cursor=pointer]
@@ -51,7 +51,7 @@
       - generic [ref=f1e94]:
         - button "Upload file or paste images (Ctrl+V)" [ref=f1e95] [cursor=pointer]
         - textbox "Message input" [active] [ref=f1e99]:
-          - /placeholder: Message TJ GPT…
+          - /placeholder: Message TJ-GPT…
         - button "Voice input" [ref=f1e100] [cursor=pointer]
       - meter "Context usage" [ref=f1e104]:
         - generic: Context size unknown

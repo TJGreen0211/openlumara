@@ -271,7 +271,7 @@ class DiscordClient(discord.Client):
                     await self.send_to_main(chunk, message=message)
                     offset += CHUNK_SIZE
 
-# the openlumara channel that sends to/from the actual discord client
+# the TJ-GPT channel that sends to/from the actual discord client
 class DiscordBot(core.channel.Channel):
     """Talk to your AI over Discord"""
 

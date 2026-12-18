@@ -326,14 +326,14 @@ class WebPushTest(unittest.TestCase):
     def test_the_contact_claim(self):
         self.subscribe(origin="http://127.0.0.1:3000")
         run(self.module._send("alice", {"title": "T"}))
-        self.assertEqual(PUSHES[-1][3], {"sub": "mailto:webpush@openlumara.invalid"})
+        self.assertEqual(PUSHES[-1][3], {"sub": "mailto:webpush@tj-gpt.invalid"})
         self.module.config["contact"] = "mailto:admin@ol.example"
         run(self.module._send("alice", {"title": "T"}))
         self.assertEqual(PUSHES[-1][3], {"sub": "mailto:admin@ol.example"})
         # anything else isn't a contact
         self.module.config["contact"] = "admin@ol.example"
         run(self.module._send("alice", {"title": "T"}))
-        self.assertEqual(PUSHES[-1][3], {"sub": "mailto:webpush@openlumara.invalid"})
+        self.assertEqual(PUSHES[-1][3], {"sub": "mailto:webpush@tj-gpt.invalid"})
 
     def test_the_test_route_reaches_only_the_users_own_devices(self):
         self.subscribe()

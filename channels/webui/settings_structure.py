@@ -216,7 +216,7 @@ def build_settings_structure(original_data, module_info, core_sections, skills_e
     }
     categories["system_updates"] = {
         "title": "Updates",
-        "description": "Check the git remote for new versions and update OpenLumara",
+        "description": "Check the git remote for new versions and update TJ-GPT",
         "order": 101,
         "isThemeCategory": True,
     }

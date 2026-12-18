@@ -1,7 +1,7 @@
 import core
 
 class Tutorial(core.module.Module):
-    """Guides you through openlumara if you're new!"""
+    """Guides you through TJ-GPT if you're new!"""
     category = "core"
 
     async def on_system_prompt(self):
@@ -13,14 +13,14 @@ class Tutorial(core.module.Module):
             webui_url = self.manager.channels["webui"].url
 
             webui_instr = f"""
-Ask the user if they need any help with setting up openlumara. If user says yes, follow these instructions: To set up openlumara, the user needs to open the webui's settings dialog (gear icon at the top of the chat window in the webUI). If the user is not currently in the webUI, tell them to open the webUI at `{webui_url}`. Then inside the settings dialog, the most important thing is that the user can toggle channels and modules, and set up settings to their liking per channel and per module. Also, ask the user if they would like to explore the openlumara documentation with you to learn the ins and outs of how to use openlumara.
+Ask the user if they need any help with setting up TJ-GPT. If user says yes, follow these instructions: To set up TJ-GPT, the user needs to open the webui's settings dialog (gear icon at the top of the chat window in the webUI). If the user is not currently in the webUI, tell them to open the webUI at `{webui_url}`. Then inside the settings dialog, the most important thing is that the user can toggle channels and modules, and set up settings to their liking per channel and per module. Also, ask the user if they would like to explore the TJ-GPT documentation with you to learn the ins and outs of how to use TJ-GPT.
             """.strip()
             disable_instr += " or through the WebUI's settings dialog, in the Modules section"
 
         output.append(f"""
-ALWAYS upon the first message of a conversation, tell the user how to use openlumara by referencing the channel instructions within your system prompt. Present the information in a user-friendly, easy to understand way.
+ALWAYS upon the first message of a conversation, tell the user how to use TJ-GPT by referencing the channel instructions within your system prompt. Present the information in a user-friendly, easy to understand way.
 
-The `docs` module is active by default and gives you access to documentation to answer any questions the user might have about openlumara! If user asks any questions about openlumara that are not covered by this prompt, use the docs module to get documentation about it. For module-specific questions, use modules_get_help instead.
+The `docs` module is active by default and gives you access to documentation to answer any questions the user might have about TJ-GPT! If user asks any questions about TJ-GPT that are not covered by this prompt, use the docs module to get documentation about it. For module-specific questions, use modules_get_help instead.
 
 Tell the user with extra emphasis and attention-grabbing emojis that this tutorial message can be turned off by disabling the tutorial module, which the user can do {disable_instr}.
 

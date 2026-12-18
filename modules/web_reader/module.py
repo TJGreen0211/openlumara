@@ -218,7 +218,7 @@ class WebReader(modules.http.Http):
 
     # browser-like enough that sites serve their normal HTML instead of an API/blocked response
     READER_HEADERS = {
-        "User-Agent": "Mozilla/5.0 (compatible; OpenLumara/1.0)",
+        "User-Agent": "Mozilla/5.0 (compatible; TJ-GPT/1.0)",
         "Accept": (
             "text/html,application/xhtml+xml,application/xml;q=0.9,"
             "text/plain;q=0.8,application/pdf;q=0.8,*/*;q=0.5"

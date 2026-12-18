@@ -82,7 +82,7 @@
   - generic [ref=f2e76]:
     - generic [ref=f2e77]:
       - generic [ref=f2e78]:
-        - heading "TJ GPT" [level=1] [ref=f2e79]
+        - heading "TJ-GPT" [level=1] [ref=f2e79]
         - generic "Not connected to backend - retrying" [ref=f2e80]
       - generic [ref=f2e81]:
         - button "Record a meeting" [ref=f2e82] [cursor=pointer]
@@ -90,6 +90,6 @@
     - generic [ref=f2e94]:
       - button "Upload file or paste images (Ctrl+V)" [ref=f2e95] [cursor=pointer]
       - textbox "Message input" [active] [ref=f2e99]:
-        - /placeholder: Message TJ GPT…
+        - /placeholder: Message TJ-GPT…
       - button "Voice input" [ref=f2e100] [cursor=pointer]
       - button "Send message" [disabled] [ref=f2e104]

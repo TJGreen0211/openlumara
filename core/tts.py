@@ -1,5 +1,5 @@
 """
-text-to-speech for openlumara
+text-to-speech for TJ-GPT
 
 Replies are read aloud by an external TTS server with an OpenAI-style
 /v1/audio/speech endpoint that streams raw PCM (tj-server-tools' Qwen3-TTS

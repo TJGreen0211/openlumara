@@ -18,12 +18,12 @@ const SHELL_TERM = {
 
         try {
             const status = await simpleApiFetch("/api/ext/shell/status");
-            this.push("info", "openlumara sandbox shell");
+            this.push("info", "TJ-GPT sandbox shell");
             for (const line of String(status || "").split("\n")) {
                 if (line.trim()) this.push("dim", line);
             }
         } catch (e) {
-            this.push("info", "openlumara sandbox shell");
+            this.push("info", "TJ-GPT sandbox shell");
         }
 
         this.push("dim", "type a command and press enter. 'clear' clears the screen.");

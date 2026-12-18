@@ -75,7 +75,7 @@ def api_result(obj=None, success: bool = True):
 
 
 def trusted_client_ip(conn):
-    """get the user's real IP, even if running openlumara behind a reverse proxy"""
+    """get the user's real IP, even if running TJ-GPT behind a reverse proxy"""
     peer = conn.client.host if conn.client else "unknown"
     if peer in ("127.0.0.1", "::1"):
         forwarded = conn.headers.get("x-forwarded-for")

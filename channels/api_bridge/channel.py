@@ -15,14 +15,14 @@ import fastapi.middleware.cors
 
 class ApiBridge(core.channel.Channel):
     """
-    Lets you use any application or UI (for example, koboldlite, openwebui, etc) to talk to your OpenLumara instance. Simply connect your chosen application to the port you specify in this channel's settings.
+    Lets you use any application or UI (for example, koboldlite, openwebui, etc) to talk to your TJ-GPT instance. Simply connect your chosen application to the port you specify in this channel's settings.
     """
 
     settings = {
         "network_mode": {
             "type": "select",
             "options": {
-                "local": "Allows only the device OpenLumara is running on to access the API bridge (sets hostname to `localhost`)",
+                "local": "Allows only the device TJ-GPT is running on to access the API bridge (sets hostname to `localhost`)",
                 "internet": "Allows any device to access the API bridge (sets hostname to `0.0.0.0`)",
                 "custom": "Use the custom hostname defined below"
             },
@@ -58,7 +58,7 @@ class ApiBridge(core.channel.Channel):
     }
 
     dependencies = ["fastapi", "uvicorn"]
-    # pydantic and httpx are already included with openlumara
+    # pydantic and httpx are already included with TJ-GPT
 
     # -------------------------
     #   EVENT HANDLERS
@@ -83,7 +83,7 @@ class ApiBridge(core.channel.Channel):
 
     async def run(self):
         """The main loop: Starts the FastAPI server."""
-        app = fastapi.FastAPI(title="OpenLumara OpenAI Bridge")
+        app = fastapi.FastAPI(title="TJ-GPT OpenAI Bridge")
 
         # allow requests from any origin
         app.add_middleware(
@@ -119,14 +119,14 @@ class ApiBridge(core.channel.Channel):
 
         @app.get("/v1/models")
         async def list_models():
-            """Returns a fake model list that basically just contains openlumara as a model. Use the `/model` command to switch models inside openlumara."""
+            """Returns a fake model list that basically just contains TJ-GPT as a model. Use the `/model` command to switch models inside TJ-GPT."""
             return {
                 "object": "list",
                 "data": [{
-                    "id": "openlumara",
+                    "id": "tj-gpt",
                     "object": "model",
                     "created": int(time.time()),
-                    "owned_by": "openlumara"
+                    "owned_by": "tj-gpt"
                 }]
             }
 
@@ -142,11 +142,11 @@ class ApiBridge(core.channel.Channel):
 
             if stream:
                 return fastapi.responses.StreamingResponse(
-                    self._stream_handler(last_msg.get("content", ""), "openlumara"),
+                    self._stream_handler(last_msg.get("content", ""), "tj-gpt"),
                     media_type="text/event-stream"
                 )
             else:
-                return await self._completion_handler(last_msg.get("content", ""), body.get("model", "openlumara"))
+                return await self._completion_handler(last_msg.get("content", ""), body.get("model", "tj-gpt"))
 
         # Start the server with SO_REUSEADDR to handle "address already in use" errors
         # Create a socket with SO_REUSEADDR

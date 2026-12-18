@@ -238,7 +238,7 @@ await test('a focused tab shows its own toast instead, except in Apple browsers'
     // an unreadable payload still shows something
     const broken = swEnv();
     await broken.fire('push', { data: { json() { throw new Error('bad'); } } });
-    assert.equal(broken.shown[0].title, 'OpenLumara');
+    assert.equal(broken.shown[0].title, 'TJ-GPT');
 });
 
 await test("a click opens the chat in an open tab, or in a new one", async () => {

@@ -240,7 +240,7 @@ if not any(isinstance(f, _EntryFileFinder) for f in sys.meta_path):
     sys.meta_path.insert(len(sys.path_hooks), _EntryFileFinder())
 
 def _get_base_dependencies():
-    """dependencies openlumara's core always needs, from requirements.txt
+    """dependencies TJ-GPT's core always needs, from requirements.txt
     (fork: upstream reads pyproject.toml)"""
     try:
         with open(core.get_path("requirements.txt"), encoding="utf-8") as f:

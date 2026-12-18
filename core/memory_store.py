@@ -394,7 +394,7 @@ class MemoryStore:
             if version is not None and version > SCHEMA_VERSION:
                 raise MemoryStoreError(
                     f"memory database {self.path} has schema version {version}, "
-                    f"but this version of openlumara only understands up to {SCHEMA_VERSION}"
+                    f"but this version of TJ-GPT only understands up to {SCHEMA_VERSION}"
                 )
 
             if version is not None:

@@ -105,7 +105,7 @@ def migrate_blocked_modules(config_dict):
 # module setting values whose default was renamed: (section, module, key, old, new).
 # sync_config only adds missing keys, so the old value would otherwise stay in config.yml
 RENAMED_SETTING_VALUES = [
-    # upstream replaced the openlumara_docs/ folder with docs/ (UPSTREAM_PARITY.md)
+    # the docs folder was renamed from openlumara_docs/ to docs/
     ("modules", "docs", "folders", "openlumara_docs", "docs"),
 ]
 
@@ -206,7 +206,7 @@ core_settings_schema = {
     "core": {
         "data_folder": {
             "default": "data",
-            "description": "The folder where openlumara stores its data files (chats, memories, etc.)."
+            "description": "The folder where TJ-GPT stores its data files (chats, memories, etc.)."
         },
         "auto_resume_chats": {
             "default": True,
@@ -255,7 +255,7 @@ core_settings_schema = {
         },
         "use_developer_role": {
             "default": False,
-            "description": "Enables the `developer` role for system prompts (see [this page](https://developers.openai.com/api/docs/guides/text#message-roles-and-instruction-following)). This helps the model distinguish between openlumara's instructions and your messages. Note: Not all models support this; unsupported models may crash if enabled.",
+            "description": "Enables the `developer` role for system prompts (see [this page](https://developers.openai.com/api/docs/guides/text#message-roles-and-instruction-following)). This helps the model distinguish between TJ-GPT's instructions and your messages. Note: Not all models support this; unsupported models may crash if enabled.",
         },
         "custom_fields": {
             "type": "object",
@@ -327,7 +327,7 @@ core_settings_schema = {
         },
         "dynamic_tool_loading": {
             "default": True,
-            "description": "When enabled, only a small selection of tools is loaded at first, but the AI can load them dynamically from enabled openlumara modules. When disabled, all available tools are loaded at startup for immediate use.",
+            "description": "When enabled, only a small selection of tools is loaded at first, but the AI can load them dynamically from enabled TJ-GPT modules. When disabled, all available tools are loaded at startup for immediate use.",
             "depends": "use_tools"
         },
         "preloaded_modules": {

@@ -1,8 +1,8 @@
 /*
- * fork: Web Push for Check-ins (modules/webpush). Follows the Check-ins notifications switch
+ * Web Push for Check-ins (modules/webpush). Follows the Check-ins notifications switch
  * (the core `notifications` store): while it's on and the browser allows notifications,
  * this browser has a push subscription saved for the logged-in user, so results reach it
- * with OpenLumara closed; turned off, the subscription is removed here and on the server.
+ * with TJ-GPT closed; turned off, the subscription is removed here and on the server.
  * The push and notificationclick handlers are core's (sw.js). routes: /api/ext/webpush/*
  */
 const WEBPUSH_OWNER_KEY = 'webpush_owner';

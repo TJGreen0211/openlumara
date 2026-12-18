@@ -1,4 +1,4 @@
-# fixes.md — OpenLumara speed & bug-fix pass
+# fixes.md — TJ-GPT speed & bug-fix pass
 
 Date: 2026-09-06 · Windows 11, Python 3.11.9, Ryzen 7 5700X3D
 Scope: Complete repository audit — `core/`, `channels/` (webui, cli, cli_lite, simple_webui, api_bridge, telegram, discord, matrix, ntfy, logger), `modules/` (scheduler, coder, http, web_reader, web_search, calendar, characters, identity, notes, lists, calculator, file_manager, auto_backup, unsafe_shell, writing_style), and `main.py`.

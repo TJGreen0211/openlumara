@@ -110,7 +110,7 @@ def reminder_ics(uid: str, title: str, day: datetime.date, starts: datetime.date
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//OpenLumara//Calendar//EN",
+        "PRODID:-//TJ-GPT//Calendar//EN",
         "CALSCALE:GREGORIAN",
         "BEGIN:VEVENT",
         f"UID:{uid}",
@@ -1361,7 +1361,7 @@ all-day reminder (not for today once it's past 9 AM: give a time then).
     @core.module.tool(approval=True, reason="add an event to your calendar")
     async def add_event(self, title: str, year: int, month: int, day: int, hour: int, minute: int, should_notify: bool = True, notify_channel: str = None):
         """Adds an event at a time of day to the user's calendar. If they connected their own calendar (iCloud \
-or Outlook), it goes there, with an alert as it starts; otherwise it stays in OpenLumara's calendar, with a \
+or Outlook), it goes there, with an alert as it starts; otherwise it stays in TJ-GPT's calendar, with a \
 reminder from the server if should_notify.
 
         Args:

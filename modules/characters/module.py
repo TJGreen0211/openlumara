@@ -141,10 +141,10 @@ class Characters(core.module.Module):
             char_scenario = char_data.get('scenario')
             first_msg = char_data.get("first_mes")
         else:
-            # check if this is the legacy openlumara format or character spec V1,
+            # check if this is the legacy format or character spec V1,
             # otherwise don't use the character
 
-            # if there is an "identity" key, this is openlumara's legacy format
+            # if there is an "identity" key, this is TJ-GPT's legacy format
             if "identity" in char.keys():
                 char_profile = char.get("identity")
 
@@ -215,7 +215,7 @@ class Characters(core.module.Module):
 
         char_data = char.get("data", {})
         if not char_data:
-            # default back to legacy openlumara character format
+            # default back to the legacy character format
             char_identity = char.get("identity")
             if not char_identity:
                 return self.result("character data not found and auto conversion of legacy character format failed", False)
@@ -349,11 +349,11 @@ class Characters(core.module.Module):
                 "mes_example": "", # why
                 "tags": tags,
 
-                "creator_notes": "", # not needed for openlumara
-                "system_prompt": "", # not needed for openlumara
+                "creator_notes": "", # not needed for TJ-GPT
+                "system_prompt": "", # not needed for TJ-GPT
                 "post_history_instructions": post_history_instructions,
                 "alternate_greetings": [], # no
-                "creator": self.user_profile.get("name", "OpenLumara User"),
+                "creator": self.user_profile.get("name", "TJ-GPT User"),
                 "character_version": "1.0",
                 "extensions": {}
             }
@@ -402,11 +402,11 @@ class Characters(core.module.Module):
                 "first_mes": first_message if first_message is not None else char_data.get("first_mes"),
                 "mes_example": "", # why
                 "tags": tags if tags is not None else char_data.get("tags"),
-                "creator_notes": "", # not needed for openlumara
-                "system_prompt": "", # not needed for openlumara
+                "creator_notes": "", # not needed for TJ-GPT
+                "system_prompt": "", # not needed for TJ-GPT
                 "post_history_instructions": post_history_instructions if post_history_instructions is not None else char_data.get("post_history_instructions"),
                 "alternate_greetings": [], # no
-                "creator": char_data.get("creator") or self.user_profile.get("name", "OpenLumara User"),
+                "creator": char_data.get("creator") or self.user_profile.get("name", "TJ-GPT User"),
                 "character_version": ver_increment,
                 "extensions": {}
             }

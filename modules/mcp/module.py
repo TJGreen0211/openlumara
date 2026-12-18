@@ -1,5 +1,5 @@
-# Copied from upstream Rose22/openlumara modules/mcp/module.py (0d0b5c98) and rewritten per
-# user (fork). Upstream connects one global set of servers at startup and puts their tools in
+# Adapted from the original project's modules/mcp/module.py (0d0b5c98) and rewritten per
+# user for TJ-GPT. The original connects one global set of servers at startup and puts tools in
 # the catalog every user shares. Here every server is set up on one page, Settings >
 # Connections: GitHub, Linear and monday.com are listed from the start (an admin can hide
 # one), an admin adds other servers there (data/mcp_servers.json), and each user connects
@@ -38,7 +38,7 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 # data/{user}/mcp_accounts.json: {server: {"token": str, "target": str, "saved_at": float}} for
 # a key, or {server: {"signin": {...}, "saved_at": float}} for a browser sign-in
-# (`_signin_record`: the tokens, their expiry, the client OpenLumara registered as, the server
+# (`_signin_record`: the tokens, their expiry, the client TJ-GPT registered as, the server
 # URL and the return address). one or the other per server. a key is only ever sent where it
 # was saved for (`target`, `_target`), and a sign-in only to its URL, so a server changed or
 # re-added under the same name never gets an old one. built by hand, never with
@@ -78,7 +78,7 @@ _KEY = re.compile(r"^[\x21-\x7e]{1,4096}$")
 # fork: the built-in services, listed in Settings > Connections for everyone unless an admin
 # hides one. description: what the AI reads there. key_help and key_url: which key a user
 # needs and where they make it. the read-only header goes with the read_only setting
-# (`_service_headers`). signin: the service lets OpenLumara register itself for browser sign-in
+# (`_service_headers`). signin: the service lets TJ-GPT register itself for browser sign-in
 # (checked live 2026-12-15: Linear and monday.com do; GitHub's server answers 404 to
 # registration, so it keeps keys only)
 KNOWN_SERVICES = {
@@ -254,7 +254,7 @@ class Mcp(core.module.Module):
                 "Advanced: MCP servers run as programs on this server, one per entry: "
                 "`[name] NAME=value command args`. They're listed in Settings > Connections with the others. "
                 "Leading `NAME=value` words are environment variables for the program; write `{token}` for "
-                "each user's own key. Every user gets their own process, but it runs with OpenLumara's own "
+                "each user's own key. Every user gets their own process, but it runs with TJ-GPT's own "
                 "access to this machine, so only add programs you trust with that."
             ),
         },
@@ -907,7 +907,7 @@ class Mcp(core.module.Module):
         """turn a CallToolResult into text (and images) for the AI"""
         content = getattr(result, "content", None)
         if content is None:
-            return self.result(f"The {server} server asked for more input, which OpenLumara can't give.",
+            return self.result(f"The {server} server asked for more input, which TJ-GPT can't give.",
                                success=False)
         parts, images = [], []
         for block in content:
@@ -1210,7 +1210,7 @@ class Mcp(core.module.Module):
         core.chat.refresh_system_prompts()
 
     async def _offers_signin(self, url):
-        """the server's sign-in service lets OpenLumara register itself (what browser sign-in
+        """the server's sign-in service lets TJ-GPT register itself (what browser sign-in
         needs): its protected-resource metadata names the sign-in service, whose metadata has a
         registration endpoint"""
         from mcp.client.auth.utils import (build_oauth_authorization_server_metadata_discovery_urls,
@@ -1240,7 +1240,7 @@ class Mcp(core.module.Module):
     @webui.route("probe", method="POST", admin_only=True)
     async def _route_probe(self, body=None, query=None):
         """what's at an address: answers {url, transport, auth, label, tools}. auth is none (it
-        answered without signing in), signin (it wants a sign-in OpenLumara can register for)
+        answered without signing in), signin (it wants a sign-in TJ-GPT can register for)
         or key"""
         url = str((body or {}).get("url") or "").strip()
         parsed = urllib.parse.urlparse(url)
@@ -1392,7 +1392,7 @@ class Mcp(core.module.Module):
     # -------------------------
     #   BROWSER SIGN-IN (fork: OAuth, per user)
     # -------------------------
-    # the user clicks Sign in: _route_signin starts the SDK's OAuth flow (discovery, OpenLumara
+    # the user clicks Sign in: _route_signin starts the SDK's OAuth flow (discovery, TJ-GPT
     # registering itself with the service, PKCE) in a task, which stops at the service's sign-in
     # page; its address goes back to the browser's popup. the service sends the browser back to
     # _route_callback with a code, the task trades it for tokens, lists the server's tools with
@@ -1400,7 +1400,7 @@ class Mcp(core.module.Module):
 
     def _client_metadata(self, redirect_uri):
         return OAuthClientMetadata(
-            client_name="OpenLumara", redirect_uris=[redirect_uri], application_type="web",
+            client_name="TJ-GPT", redirect_uris=[redirect_uri], application_type="web",
             grant_types=["authorization_code", "refresh_token"], response_types=["code"],
             token_endpoint_auth_method="none")
 
@@ -1472,7 +1472,7 @@ class Mcp(core.module.Module):
                            redirect_handler=show_page, callback_handler=wait_for_code)
         tools = await asyncio.wait_for(self._read_tools_with(cfg, auth), timeout=SIGNIN_TTL)
         if not record.get("tokens"):
-            raise SignInError("the service let OpenLumara in without signing in, so there's nothing to "
+            raise SignInError("the service let TJ-GPT in without signing in, so there's nothing to "
                               "connect: an admin can set it to need no sign-in in Settings > Connections")
         # what a refresh needs after a restart (_SignInAuth._initialize)
         context = auth.context
@@ -1532,7 +1532,7 @@ class Mcp(core.module.Module):
         if task.done() and not task.cancelled() and task.exception() is not None:
             reason = self._signin_reason(task.exception())
         elif task.done():
-            reason = "the service let OpenLumara in without signing in"
+            reason = "the service let TJ-GPT in without signing in"
         else:
             reason = f"the service didn't answer within {SIGNIN_START_SECONDS} seconds"
         self.log("mcp", f"{owner or 'global'}'s sign-in to '{name}' didn't start: {reason}")
