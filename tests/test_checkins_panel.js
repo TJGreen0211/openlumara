@@ -852,6 +852,68 @@ test('a panel with jobs fetches no starters', async () => {
     assert.ok(!fetched.includes('/api/ext/scheduler/starters'));
 });
 
+test('set hours: every 2 hours from 07:00 to 21:00 on weekdays is one job', async () => {
+    const answers = [];
+    const { panel } = makeEnv({
+        preview: params => {
+            answers.push(params);
+            return { next_run_text: 'Fri 04 Dec, 07:00', timezone: 'Europe/London', schedule: 's',
+                times: ['07:00', '09:00', '11:00', '13:00', '15:00', '17:00', '19:00', '21:00'] };
+        },
+    });
+    panel.openCreate();
+    Object.assign(panel.form, { kind: 'task', text: 'Check my inbox', recurring: true, mode: 'relative',
+        duration: '2h' });
+    assert.equal(panel.usesDays(), false, 'no day chips without set hours');
+    assert.equal(panel.payload().window, false);
+    const before = panel.previewKey();
+    panel.form.windowOn = true;
+    assert.notEqual(panel.previewKey(), before, 'the switch changes the preview');
+    assert.equal(panel.usesDays(), true, 'set hours pick their days');
+    for (const day of [5, 6]) panel.toggleDay(day);
+    const body = panel.payload();
+    assert.deepEqual([body.window, body.from, body.until, body.days, body.duration],
+        [true, '07:00', '21:00', 'weekdays', '2h']);
+    await panel.loadPreview();
+    const params = answers[0];
+    assert.deepEqual([params.get('window'), params.get('from'), params.get('until'), params.get('days')],
+        ['true', '07:00', '21:00', 'weekdays']);
+    assert.equal(panel.preview.text, 'Runs at 07:00, 09:00, 11:00, 13:00, 15:00, 17:00, 19:00, 21:00. '
+        + 'Next: Fri 04 Dec, 07:00 (Europe/London)');
+    // both ends are needed
+    panel.form.until = '';
+    assert.equal(panel.canSave(), false);
+    await panel.loadPreview();
+    assert.equal(panel.preview, null, 'nothing to preview without an end');
+    // a one-off never sends hours
+    panel.form.until = '21:00';
+    panel.form.recurring = false;
+    assert.equal(panel.payload().window, false);
+    assert.equal(panel.payload().days, '');
+
+    const modal = modalTemplate();
+    assert.match(modal, /x-model="\$store\.schedulerPanel\.form\.windowOn"/);
+    assert.match(modal, /id="sched-job-from"[\s\S]{0,600}id="sched-job-until"/);
+    assert.match(modal, /x-show="\$store\.schedulerPanel\.usesDays\(\)"/);
+});
+
+test('editing reads set hours back, and a long day shortens the run times', async () => {
+    const times = Array.from({ length: 15 }, (_, i) => `${String(7 + i).padStart(2, '0')}:00`);
+    const { panel } = makeEnv({ preview: () => ({ next_run_text: 'x', timezone: 'UTC', schedule: 's', times }) });
+    panel.openEdit({ id: 'j9', kind: 'task', title: 'x', text: 'x', editable: true,
+        form: { mode: 'relative', recurring: true, duration: '1h', days: 'mon,thu', window: true,
+            from: '07:00', until: '21:00' } });
+    assert.equal(panel.form.windowOn, true);
+    assert.deepEqual([panel.form.from, panel.form.until], ['07:00', '21:00']);
+    assert.deepEqual([...panel.form.daySet], [0, 3]);
+    await panel.loadPreview();
+    assert.equal(panel.preview.text, 'Runs at 07:00, 08:00, 09:00 … 20:00, 21:00. Next: x (UTC)');
+    // a starter with set hours fills them in
+    panel.openStarter({ label: 'Inbox watch', kind: 'task', text: 'x', recurring: true, mode: 'relative',
+        duration: '3h', days: '', window: true, from: '08:00', until: '20:00' });
+    assert.deepEqual([panel.form.windowOn, panel.form.from, panel.form.until], [true, '08:00', '20:00']);
+});
+
 test('with repeating jobs turned off, Repeats stays off', async () => {
     const { panel } = makeEnv({ jobs: [], recurringAllowed: false,
         starters: [{ label: 'Weekly news', kind: 'task', text: 'x', recurring: true, time: '09:00', days: 'mon' }] });

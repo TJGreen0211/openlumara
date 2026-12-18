@@ -428,6 +428,14 @@ Known gaps, highest priority first:
   registered Python callback, `scheduler.register(name, fn)`, for features like Check-ins).
   Times are the owner's timezone; missed repeating runs only run within
   `missed_run_grace_minutes`, missed one-offs always run.
+- Active hours (fork): an `every` schedule may have `window: {from, to}` and `days`, so
+  "every 2 hours from 07:00 to 21:00 on weekdays" is one job. It runs at `from` on each
+  of `days`, then every interval up to and including `to`, and is quiet the rest of the
+  day (`to` <= `from` ends the next day; `start` is unused). Intervals under a day only.
+  The AI sets it with `from_time`/`until_time` (`scheduler_update_job` keeps a job's hours
+  on a new interval; `from_time="off"` drops them); the job form has "only between set
+  hours" under "every", with the day chips, and the preview lists the day's run times
+  (`window_times()`). An interval with days but no hours is refused, not ignored.
 - WebUI delivery: one-offs answer in the chat they were asked in; repeating jobs get
   their own chat in the "Check-ins" category (`core.scheduler.CHECKINS_CATEGORY`,
   `metadata.scheduled_job`). Tasks go through `start_stream`, so they are normal per-chat
@@ -453,7 +461,8 @@ Known gaps, highest priority first:
   (`preview`, nothing saved) and has Save & run now for tasks. Starter chips (`starters`,
   the same examples as `_welcome_text()`) show in the empty panel and at the top of the New
   job form: a "Morning brief" (mail and/or calendar) and, with mail and repeating jobs on,
-  an "Inbox watch" every 3 hours that stays quiet unless something needs the user. They
+  an "Inbox watch" every 3 hours from 08:00 to 20:00 that stays quiet unless something
+  needs the user. They
   are ordinary jobs, never a hidden proactive loop. "Pause repeating check-ins"
   (`pause_all` / `paused_all` routes, `Scheduler.pause_all()`, kept in `checkins.json`)
   pauses every repeating job (one-off reminders still run, module jobs are left alone) and

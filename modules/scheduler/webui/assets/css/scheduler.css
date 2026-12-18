@@ -714,3 +714,26 @@
         }
     }
 }
+
+/* fork: active hours under a repeating interval ("only between set hours") */
+.sched-window {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.sched-window-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-primary, inherit);
+    cursor: pointer;
+    width: fit-content;
+}
+
+.sched-window-toggle input {
+    margin: 0;
+    accent-color: var(--accent, #00d4ff);
+}

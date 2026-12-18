@@ -92,6 +92,30 @@
                     placeholder="e.g. 30m, 2h, 1d 4h"
                     x-model="$store.schedulerPanel.form.duration"
                 >
+                {# fork: active hours. One job for "every 2 hours from 07:00 to 21:00", quiet
+                   the rest of the day; the day chips below pick the days #}
+                <div x-show="$store.schedulerPanel.form.recurring" class="sched-window">
+                    <label class="sched-window-toggle">
+                        <input type="checkbox" x-model="$store.schedulerPanel.form.windowOn">
+                        <span>only between set hours</span>
+                    </label>
+                    <div class="sched-field-row" x-show="$store.schedulerPanel.form.windowOn">
+                        <div class="sched-field-col">
+                            <label class="sched-field-label" for="sched-job-from">from</label>
+                            <input id="sched-job-from" class="sched-input" type="time"
+                                   x-model="$store.schedulerPanel.form.from">
+                        </div>
+                        <div class="sched-field-col">
+                            <label class="sched-field-label" for="sched-job-until">until</label>
+                            <input id="sched-job-until" class="sched-input" type="time"
+                                   x-model="$store.schedulerPanel.form.until">
+                        </div>
+                    </div>
+                    <p class="sched-hint" x-show="$store.schedulerPanel.form.windowOn">
+                        It runs first at the start time, then every interval up to the end time, and stays
+                        quiet the rest of the day.
+                    </p>
+                </div>
             </div>
 
             <div x-show="$store.schedulerPanel.form.mode === 'clock'" class="sched-field-row">
@@ -106,8 +130,8 @@
                 </div>
             </div>
 
-            {# fork: day chips, so Mon + Wed + Fri works #}
-            <div x-show="$store.schedulerPanel.form.mode === 'clock' && $store.schedulerPanel.form.recurring">
+            {# fork: day chips, so Mon + Wed + Fri works (a time of day, or set hours) #}
+            <div x-show="$store.schedulerPanel.usesDays()">
                 <span class="sched-field-label" id="sched-job-days-label">days</span>
                 <div class="sched-day-chips" role="group" aria-labelledby="sched-job-days-label">
                     <template x-for="(label, index) in $store.schedulerPanel.dayLabels" :key="label">

@@ -87,10 +87,11 @@ on its own: it lists schedules and holds the welcome switch."""
         if mail and self.config.get("allow_recurring_jobs", True):
             # fork: a check every few hours that stays quiet (NOTHING_NEW) unless something
             # needs the user. Repeating only: once, it's just an inbox check
-            examples.append({"again": "Every 3 hours", "once": "", "what": "check my email for anything new that "
-                             "needs me soon, and only tell me if something does.",
+            examples.append({"again": "Every 3 hours from 8:00 to 20:00", "once": "",
+                             "what": "check my email for anything new that needs me soon, and only tell me if "
+                             "something does.",
                              "label": "Inbox watch", "mode": "relative", "duration": "3h", "time": "",
-                             "days": "", "weekday": None})
+                             "days": "", "weekday": None, "window": ("08:00", "20:00")})
         if "web_search" in modules:
             examples.append({"again": "Every Monday at 9", "once": "On Monday at 9",
                              "what": "find this week's news about electric cars and summarise it.",
@@ -108,19 +109,21 @@ on its own: it lists schedules and holds the welcome switch."""
         today = self._engine.now().astimezone(core.scheduler.user_timezone(owner)).date()
 
         def form(label, kind, text, time, days="", weekday=None, recurring=repeating, date=None, mode="clock",
-                 duration=""):
+                 duration="", window=None):
             if date is None and not recurring and mode == "clock":
                 ahead = 1 if weekday is None else ((weekday - today.weekday()) % 7 or 7)
                 date = (today + datetime.timedelta(days=ahead)).isoformat()
             return {"label": label, "kind": kind, "title": label, "text": text[:1].upper() + text[1:],
                     "recurring": recurring, "mode": mode, "time": time, "duration": duration,
-                    "days": days if recurring else "", "date": "" if recurring else (date or "")}
+                    "days": days if recurring else "", "date": "" if recurring else (date or ""),
+                    "window": bool(window and recurring), "from": window[0] if window else "",
+                    "until": window[1] if window else ""}
 
         starters = [form("Call the dentist", "reminder", "call the dentist", "15:00", recurring=False, date="")]
         if repeating:
             starters.append(form("Stand-up", "reminder", "post my standup", "09:00", days="weekdays"))
         starters += [form(ex["label"], "task", ex["what"], ex["time"], ex["days"], ex["weekday"],
-                          mode=ex.get("mode", "clock"), duration=ex.get("duration", ""))
+                          mode=ex.get("mode", "clock"), duration=ex.get("duration", ""), window=ex.get("window"))
                      for ex in self._task_examples()]
         return starters
 
@@ -175,13 +178,15 @@ on its own: it lists schedules and holds the welcome switch."""
     # -- AI tools --
     @core.module.tool
     async def add_job(self, action: str, kind: str = "task", title: str = "", in_duration: str = "",
-                      at_time: str = "", on_date: str = "", days: str = "", repeat: bool = False):
+                      at_time: str = "", on_date: str = "", days: str = "", repeat: bool = False,
+                      from_time: str = "", until_time: str = ""):
         """Schedules a reminder or a task for the user. A 'reminder' shows the user `action` word for word at \
 the time, with no AI involved: use it for "remind me to...", unless the user has connected a calendar for \
 reminders (then use calendar_add_reminder). A 'task' has you carry out `action` at the time, with \
 your tools, and report back: use it for things like "every morning, check my email and tell me what's urgent". Give \
 either in_duration or at_time. Times are the user's local time. One-off results arrive in this chat; repeating jobs \
-get a chat of their own.
+get a chat of their own. For "every 2 hours from 7 AM to 9 PM", give in_duration '2h', repeat, from_time \
+'07:00' and until_time '21:00': one job, quiet outside those hours.
 
         Args:
             action: For a reminder, the message to show the user. For a task, the instruction to carry out, \
@@ -192,8 +197,12 @@ written to yourself.
             at_time: Run at this time of day, 24-hour HH:MM, eg. '07:30'.
             on_date: With at_time and no repeat: the date, YYYY-MM-DD. Leave empty for the next time the clock \
 shows at_time.
-            days: With at_time: which days, eg. 'weekdays', 'daily', 'weekends' or 'mon,wed,fri'.
+            days: With at_time, or with from_time and until_time: which days, eg. 'weekdays', 'daily', \
+'weekends' or 'mon,wed,fri'.
             repeat: Keep repeating (every in_duration, or at at_time on `days`) instead of running once.
+            from_time: With a repeating in_duration: the first run of the day, 24-hour HH:MM, eg. '07:00'.
+            until_time: With from_time: the last time of day it may run, HH:MM, eg. '21:00'. It doesn't run \
+between until_time and the next from_time.
         """
         kind = (kind or "task").strip().lower()
         if kind not in ("reminder", "task"):
@@ -206,7 +215,8 @@ shows at_time.
         try:
             when = core.scheduler.build_when(
                 self._engine.now(), core.scheduler.user_timezone(owner),
-                in_duration=in_duration, at_time=at_time, on_date=on_date, days=days, repeat=repeat)
+                in_duration=in_duration, at_time=at_time, on_date=on_date, days=days, repeat=repeat,
+                from_time=from_time, until_time=until_time)
             job = self._engine.add(
                 owner, kind, action, when, title=title, channel=channel_name,
                 # one-off results come back here; repeating jobs get a chat of their own
@@ -250,10 +260,11 @@ shows at_time.
 
     @core.module.tool
     async def update_job(self, id: str, action: str = "", title: str = "", in_duration: str = "",
-                         at_time: str = "", on_date: str = "", days: str = "", repeat: Optional[bool] = None):
+                         at_time: str = "", on_date: str = "", days: str = "", repeat: Optional[bool] = None,
+                         from_time: str = "", until_time: str = ""):
         """Changes a scheduled job: its text, its title or when it runs. Give only what changes. A new time \
-replaces the old schedule; a repeating job keeps its days unless you give new ones. Changing a task's \
-instruction takes back any "always allow" the user gave it.
+replaces the old schedule; a repeating job keeps its days and active hours unless you give new ones. \
+Changing a task's instruction takes back any "always allow" the user gave it.
 
         Args:
             id: The job's id, from scheduler_list_jobs.
@@ -262,8 +273,12 @@ instruction takes back any "always allow" the user gave it.
             in_duration: A new wait, or with repeat a new interval, eg. '45m', '3h'.
             at_time: A new time of day, 24-hour HH:MM.
             on_date: With at_time, for a one-off: the date, YYYY-MM-DD.
-            days: With at_time, for a repeating job: 'weekdays', 'daily', 'weekends' or 'mon,wed,fri'.
+            days: For a repeating job at a time of day or with active hours: 'weekdays', 'daily', 'weekends' or \
+'mon,wed,fri'.
             repeat: Whether it repeats from now on. Leave it out to keep it as it is.
+            from_time: For a job repeating every in_duration: new active hours start, HH:MM. 'off' runs it \
+around the clock again.
+            until_time: With from_time: the active hours' end, HH:MM.
         """
         owner = self._owner()
         job = self._engine.get(owner, (id or "").strip())
@@ -277,9 +292,11 @@ instruction takes back any "always allow" the user gave it.
             fields["text"] = action.strip()
         if (title or "").strip():
             fields["title"] = title.strip()
-        if any((v or "").strip() for v in (in_duration, at_time, on_date, days)) or repeat is not None:
+        if any((v or "").strip() for v in (in_duration, at_time, on_date, days, from_time, until_time)) \
+                or repeat is not None:
             try:
-                fields.update(self._changed_when(owner, job, in_duration, at_time, on_date, days, repeat))
+                fields.update(self._changed_when(owner, job, in_duration, at_time, on_date, days, repeat,
+                                                 from_time, until_time))
             except core.scheduler.ScheduleError as e:
                 return self.result(str(e), success=False)
         if not fields:
@@ -290,9 +307,11 @@ instruction takes back any "always allow" the user gave it.
             return self.result(str(e), success=False)
         return self.result({"updated": self._view(job)})
 
-    def _changed_when(self, owner, job, in_duration, at_time, on_date, days, repeat) -> dict:
+    def _changed_when(self, owner, job, in_duration, at_time, on_date, days, repeat, from_time="",
+                      until_time="") -> dict:
         """the fields for a job's new schedule (update_job): what isn't given comes from the
-        job's own, so "move it to 8:00" keeps a weekday job on weekdays"""
+        job's own, so "move it to 8:00" keeps a weekday job on weekdays, and "every 3 hours
+        instead" keeps a job's active hours"""
         tz = core.scheduler.user_timezone(owner)
         when = job["when"]
         repeating = when.get("type") != "once"
@@ -301,6 +320,14 @@ instruction takes back any "always allow" the user gave it.
             raise core.scheduler.ScheduleError("Repeating jobs are turned off on this server. Tell the user.")
         in_duration, at_time = (in_duration or "").strip(), (at_time or "").strip()
         days, on_date = (days or "").strip(), (on_date or "").strip()
+        from_time, until_time = (from_time or "").strip(), (until_time or "").strip()
+        window_off = from_time.lower() in ("off", "none")
+        if window_off:
+            from_time = until_time = ""
+        if not in_duration and not at_time and (from_time or until_time or window_off) \
+                and when.get("type") != "every":
+            raise core.scheduler.ScheduleError("Active hours go with a job that repeats every in_duration: give "
+                                               "in_duration too.")
         if not in_duration and not at_time:
             # only the days or repeat changed: the job's own time or interval
             if when.get("type") == "every":
@@ -311,8 +338,15 @@ instruction takes back any "always allow" the user gave it.
                 at_time = core.scheduler._parse_time(when["at"]).astimezone(tz).strftime("%H:%M")
         if at_time and repeat and not days and when.get("type") == "daily":
             days = _days_text(when.get("days")) or "daily"
+        window = when.get("window") if when.get("type") == "every" else None
+        if in_duration and repeat and window and not window_off:
+            # a windowed job keeps its hours (or the end not given) and days
+            from_time = from_time or window["from"]
+            until_time = until_time or window["to"]
+            days = days or _days_text(when.get("days")) or "daily"
         new = core.scheduler.build_when(self._engine.now(), tz, in_duration=in_duration, at_time=at_time,
-                                        on_date=on_date, days=days, repeat=repeat)
+                                        on_date=on_date, days=days, repeat=repeat, from_time=from_time,
+                                        until_time=until_time)
         fields = {"when": new}
         if not repeating and new.get("type") != "once":
             # it starts repeating: a chat of its own in Check-ins, not the one it was asked in
@@ -360,9 +394,13 @@ instruction takes back any "always allow" the user gave it.
         """the job's schedule as the panel's form fields, in the owner's timezone"""
         when = job["when"]
         form = {"mode": "clock", "recurring": when.get("type") != "once", "duration": "", "time": "", "date": "",
-                "days": ""}
+                "days": "", "window": False, "from": "", "until": ""}
         if when.get("type") == "every":
             form.update(mode="relative", duration=_duration_text(int(when["seconds"])))
+            if when.get("window"):
+                # fork: active hours (quiet the rest of the day), on these days
+                form.update(window=True, days=_days_text(when.get("days")), until=when["window"]["to"],
+                            **{"from": when["window"]["from"]})
         elif when.get("type") == "daily":
             form.update(time=when["time"], days=_days_text(when.get("days")))
         else:
@@ -387,6 +425,13 @@ instruction takes back any "always allow" the user gave it.
             duration = str(body.get("duration") or "").strip()
             if not duration:
                 raise core.scheduler.ScheduleError("Say how long to wait, eg. '45m' or '2h 30m'.")
+            if recurring and _truthy(body.get("window")):
+                from_time, until_time = str(body.get("from") or "").strip(), str(body.get("until") or "").strip()
+                if not from_time or not until_time:
+                    raise core.scheduler.ScheduleError("Give the hours it runs between, eg. 07:00 and 21:00.")
+                return core.scheduler.build_when(now, tz, in_duration=duration, repeat=True,
+                                                 days=str(body.get("days") or ""), from_time=from_time,
+                                                 until_time=until_time)
             return core.scheduler.build_when(now, tz, in_duration=duration, repeat=recurring)
         if mode != "clock":
             raise core.scheduler.ScheduleError("Choose when it runs: in a while, or at a time of day.")
@@ -405,8 +450,19 @@ instruction takes back any "always allow" the user gave it.
             return False
         try:
             if old["mode"] == "relative":
-                return (core.scheduler.parse_duration(str(body.get("duration") or ""))
-                        == core.scheduler.parse_duration(old["duration"]))
+                if (core.scheduler.parse_duration(str(body.get("duration") or ""))
+                        != core.scheduler.parse_duration(old["duration"])):
+                    return False
+                window = old["recurring"] and _truthy(body.get("window"))
+                if window != old["window"]:
+                    return False
+                if not window:
+                    return True
+                clock = core.scheduler.parse_clock
+                return (clock(str(body.get("from") or "")) == clock(old["from"])
+                        and clock(str(body.get("until") or "")) == clock(old["until"])
+                        and core.scheduler.parse_days(str(body.get("days") or ""))
+                        == core.scheduler.parse_days(old["days"]))
             if core.scheduler.parse_clock(str(body.get("time") or "")) != core.scheduler.parse_clock(old["time"]):
                 return False
             if old["recurring"]:
@@ -471,7 +527,7 @@ instruction takes back any "always allow" the user gave it.
         saving anything (a GET: it changes nothing). With an id and the job's own schedule,
         the job keeps its timing, so that is what it shows"""
         form = dict(query or {})
-        form["recurring"] = str(form.get("recurring") or "").lower() in ("1", "true", "yes", "on")
+        form["recurring"] = _truthy(form.get("recurring"))
         owner = self._owner()
         tz = core.scheduler.user_timezone(owner)
         try:
@@ -487,11 +543,16 @@ instruction takes back any "always allow" the user gave it.
                 raise core.scheduler.ScheduleError("That time has already passed.")
         except core.scheduler.ScheduleError as e:
             return self.result(str(e), success=False)
-        return {
+        answer = {
             "schedule": core.scheduler.describe(when, tz),
             "next_run_text": first.astimezone(tz).strftime("%a %d %b, %H:%M"),
             "timezone": getattr(tz, "key", None) or str(tz),
         }
+        times = core.scheduler.window_times(when)
+        if times:
+            # fork: the times it runs each day it's on, so the window's ends are plain
+            answer["times"] = times
+        return answer
 
     @webui.route("create", method="POST")
     async def _route_create(self, body=None, query=None):
@@ -591,6 +652,13 @@ instruction takes back any "always allow" the user gave it.
         except core.scheduler.ScheduleError as e:
             return self.result(str(e), success=False)
         return self.result("Started.")
+
+
+def _truthy(value) -> bool:
+    """a form flag from JSON (a bool) or a query string ('true')"""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def _duration_text(seconds: int) -> str:

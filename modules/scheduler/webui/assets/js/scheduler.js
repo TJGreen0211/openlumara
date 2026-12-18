@@ -41,6 +41,13 @@ function checkinDaySet(text) {
     return [...days].sort((a, b) => a - b);
 }
 
+// fork: a windowed job's run times for the preview: "Runs at 07:00, 09:00 ... 21:00. "
+function checkinTimesText(times) {
+    if (!Array.isArray(times) || !times.length) return "";
+    const shown = times.length > 8 ? [...times.slice(0, 3), "…", ...times.slice(-2)] : times;
+    return `Runs at ${shown.join(", ").replace(", …,", " …")}. `;
+}
+
 // [0, 2, 4] -> "mon,wed,fri" ("" is every day, as the module's _days_text)
 function checkinDaysText(set) {
     const days = [...new Set(set || [])].sort((a, b) => a - b);
@@ -343,10 +350,23 @@ const SCHEDULER_PANEL = {
         return days.map(index => CHECKIN_DAY_LABELS[index]).join(", ");
     },
 
-    // the form can be saved: something to do, and for a repeating clock job, a day
+    // fork: the day chips apply to a repeating job at a time of day, or one with set hours
+    usesDays() {
+        const f = this.form || {};
+        return !!f.recurring && (f.mode === "clock" || (f.mode === "relative" && !!f.windowOn));
+    },
+
+    // fork: set hours need both ends
+    windowIncomplete() {
+        const f = this.form || {};
+        return !!f.recurring && f.mode === "relative" && !!f.windowOn && !(f.from && f.until);
+    },
+
+    // the form can be saved: something to do, a day for a job that picks days, both ends of set hours
     canSave() {
         if (this.saving || !(this.form.text || "").trim()) return false;
-        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) return false;
+        if (this.usesDays() && !(this.form.daySet || []).length) return false;
+        if (this.windowIncomplete()) return false;
         return true;
     },
 
@@ -360,6 +380,7 @@ const SCHEDULER_PANEL = {
             kind: "reminder", title: "", text: "", recurring: false,
             mode: "clock", duration: "1h", time: this.nextHour(), date: "",
             daySet: checkinDaySet(""),
+            windowOn: false, from: "07:00", until: "21:00",
         };
     },
 
@@ -386,6 +407,9 @@ const SCHEDULER_PANEL = {
             time: starter.time || this.form.time,
             date: starter.date || "",
             daySet: checkinDaySet(starter.days || ""),
+            windowOn: !!starter.window,
+            from: starter.from || this.form.from,
+            until: starter.until || this.form.until,
         });
     },
 
@@ -509,6 +533,9 @@ const SCHEDULER_PANEL = {
             time: f.time || "09:00",
             date: f.date || "",
             daySet: checkinDaySet(f.days || ""),
+            windowOn: !!f.window,
+            from: f.from || "07:00",
+            until: f.until || "21:00",
         };
         this.preview = null;
         this.error = "";
@@ -532,7 +559,7 @@ const SCHEDULER_PANEL = {
     previewKey() {
         const f = this.form || {};
         return JSON.stringify([this.editing && this.editing.id, f.mode, !!f.recurring, f.duration, f.time,
-            f.date, f.daySet]);
+            f.date, f.daySet, !!f.windowOn, f.from, f.until]);
     },
 
     queuePreview() {
@@ -544,7 +571,7 @@ const SCHEDULER_PANEL = {
 
     async loadPreview(seq = ++checkinPreview.seq) {
         if (!this.editing) return;
-        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) {
+        if ((this.usesDays() && !(this.form.daySet || []).length) || this.windowIncomplete()) {
             this.preview = null;
             return;
         }
@@ -553,12 +580,17 @@ const SCHEDULER_PANEL = {
             mode: p.mode, recurring: p.recurring ? "true" : "false",
             duration: p.duration, time: p.time, date: p.date, days: p.days,
         });
+        if (p.window) {
+            query.set("window", "true");
+            query.set("from", p.from);
+            query.set("until", p.until);
+        }
         if (this.editing.id) query.set("id", this.editing.id);
         try {
             const answer = await simpleApiFetch(`/api/ext/scheduler/preview?${query}`);
             if (seq !== checkinPreview.seq) return;
             this.preview = {
-                text: `Next: ${answer.next_run_text} (${answer.timezone})`,
+                text: `${checkinTimesText(answer.times)}Next: ${answer.next_run_text} (${answer.timezone})`,
                 schedule: answer.schedule || "", error: "",
             };
         } catch (e) {
@@ -569,6 +601,7 @@ const SCHEDULER_PANEL = {
 
     payload() {
         const clock = this.form.mode === "clock";
+        const windowed = this.form.mode === "relative" && !!this.form.recurring && !!this.form.windowOn;
         return {
             kind: this.form.kind,
             title: (this.form.title || "").trim(),
@@ -578,7 +611,10 @@ const SCHEDULER_PANEL = {
             duration: this.form.mode === "relative" ? this.form.duration : "",
             time: clock ? this.form.time : "",
             date: clock && !this.form.recurring ? this.form.date : "",
-            days: clock && this.form.recurring ? checkinDaysText(this.form.daySet) : "",
+            days: this.usesDays() ? checkinDaysText(this.form.daySet) : "",
+            window: windowed,
+            from: windowed ? this.form.from : "",
+            until: windowed ? this.form.until : "",
         };
     },
 
@@ -591,8 +627,12 @@ const SCHEDULER_PANEL = {
             this.error = this.form.kind === "task" ? "say what the assistant should do" : "say what to remind you of";
             return;
         }
-        if (this.form.recurring && this.form.mode === "clock" && !(this.form.daySet || []).length) {
+        if (this.usesDays() && !(this.form.daySet || []).length) {
             this.error = "pick at least one day";
+            return;
+        }
+        if (this.windowIncomplete()) {
+            this.error = "give the hours it runs between";
             return;
         }
 

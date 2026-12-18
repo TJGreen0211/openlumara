@@ -175,6 +175,48 @@ class ScheduleMathTests(unittest.TestCase):
         self.assertEqual(sched.next_run(when, at("2026-12-03T10:00:00"), UTC), at("2026-12-03T11:00:00"))
         self.assertEqual(sched.next_run(when, at("2026-12-03T13:20:00"), UTC), at("2026-12-03T14:00:00"))
 
+    def test_every_with_active_hours(self):
+        """fork: every 2 hours from 07:00 to 21:00 (London, winter = utc): 07, 09 ... 21, then
+        quiet until 07:00 the next day it's on"""
+        when = {"type": "every", "seconds": 7200, "start": "x", "window": {"from": "07:00", "to": "21:00"},
+                "days": sched.EVERY_DAY}
+        nxt = lambda after: sched.next_run(when, at(after), LONDON)  # noqa: E731
+        self.assertEqual(nxt("2026-12-03T03:00:00"), at("2026-12-03T07:00:00"))
+        self.assertEqual(nxt("2026-12-03T07:00:00"), at("2026-12-03T09:00:00"))
+        self.assertEqual(nxt("2026-12-03T14:00:00"), at("2026-12-03T15:00:00"))
+        self.assertEqual(nxt("2026-12-03T20:30:00"), at("2026-12-03T21:00:00"), "the end is included")
+        self.assertEqual(nxt("2026-12-03T21:00:00"), at("2026-12-04T07:00:00"))
+        # weekdays only: Friday night -> Monday morning
+        when["days"] = sched.WEEKDAYS
+        self.assertEqual(nxt("2026-12-04T21:30:00"), at("2026-12-07T07:00:00"))
+        # an interval that doesn't land on the end stops before it: 07:00, 10:00 ... 19:00
+        when.update(seconds=3 * 3600, days=sched.EVERY_DAY)
+        self.assertEqual(nxt("2026-12-03T19:00:00"), at("2026-12-04T07:00:00"))
+
+    def test_active_hours_across_midnight(self):
+        when = {"type": "every", "seconds": 4 * 3600, "start": "x", "window": {"from": "22:00", "to": "06:00"},
+                "days": [3]}  # opens Thursday night only
+        nxt = lambda after: sched.next_run(when, at(after), LONDON)  # noqa: E731
+        self.assertEqual(nxt("2026-12-03T12:00:00"), at("2026-12-03T22:00:00"))
+        self.assertEqual(nxt("2026-12-03T23:00:00"), at("2026-12-04T02:00:00"), "still Thursday's window")
+        self.assertEqual(nxt("2026-12-04T05:00:00"), at("2026-12-04T06:00:00"))
+        self.assertEqual(nxt("2026-12-04T06:00:00"), at("2026-12-10T22:00:00"), "next Thursday")
+
+    def test_active_hours_follow_the_local_clock_across_dst(self):
+        # new york, 8 march 2026: 21:00 EST on the 7th is 02:00 utc, 07:00 EDT on the 8th 11:00 utc
+        when = {"type": "every", "seconds": 7200, "start": "x", "window": {"from": "07:00", "to": "21:00"},
+                "days": sched.EVERY_DAY}
+        self.assertEqual(sched.next_run(when, at("2026-03-08T00:30:00"), NEW_YORK), at("2026-03-08T02:00:00"))
+        self.assertEqual(sched.next_run(when, at("2026-03-08T02:00:00"), NEW_YORK), at("2026-03-08T11:00:00"))
+
+    def test_window_times(self):
+        when = {"type": "every", "seconds": 7200, "window": {"from": "07:00", "to": "21:00"}}
+        self.assertEqual(sched.window_times(when),
+                         ["07:00", "09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"])
+        when = {"type": "every", "seconds": 4 * 3600, "window": {"from": "22:00", "to": "06:00"}}
+        self.assertEqual(sched.window_times(when), ["22:00", "02:00", "06:00"])
+        self.assertEqual(sched.window_times({"type": "every", "seconds": 60, "start": "x"}), [])
+
     def test_once_in_the_past_never_runs(self):
         when = {"type": "once", "at": "2026-12-03T10:00:00+00:00"}
         self.assertIsNone(sched.next_run(when, at("2026-12-03T11:00:00"), UTC))
@@ -185,6 +227,12 @@ class ScheduleMathTests(unittest.TestCase):
         self.assertEqual(sched.describe({"type": "daily", "time": "18:00", "days": [0, 2]}, UTC),
                          "Mon, Wed at 18:00")
         self.assertEqual(sched.describe({"type": "every", "seconds": 7200, "start": "x"}, UTC), "every 2 hours")
+        window = {"from": "07:00", "to": "21:00"}
+        self.assertEqual(sched.describe({"type": "every", "seconds": 7200, "window": window,
+                                         "days": sched.EVERY_DAY}, UTC), "every 2 hours from 07:00 to 21:00")
+        self.assertEqual(sched.describe({"type": "every", "seconds": 1800, "window": window,
+                                         "days": sched.WEEKDAYS}, UTC),
+                         "every 30 minutes from 07:00 to 21:00, weekdays")
         self.assertEqual(sched.describe({"type": "once", "at": "2026-12-04T15:00:00+00:00"}, LONDON),
                          "once, Fri 04 Dec at 15:00")
 
@@ -197,6 +245,35 @@ class BuildWhenTests(unittest.TestCase):
                          {"type": "once", "at": at("2026-12-03T16:30:00").isoformat()})
         when = sched.build_when(self.NOW, LONDON, in_duration="1h", repeat=True)
         self.assertEqual((when["type"], when["seconds"]), ("every", 3600))
+
+    def test_repeating_interval_with_active_hours(self):
+        when = sched.build_when(self.NOW, LONDON, in_duration="2h", repeat=True, from_time="7:00",
+                                until_time="21:00", days="weekdays")
+        self.assertEqual((when["type"], when["seconds"], when["window"], when["days"]),
+                         ("every", 7200, {"from": "07:00", "to": "21:00"}, sched.WEEKDAYS))
+        # no days: every day
+        when = sched.build_when(self.NOW, LONDON, in_duration="2h", repeat=True, from_time="07:00",
+                                until_time="21:00")
+        self.assertEqual(when["days"], sched.EVERY_DAY)
+
+    def test_active_hours_are_explained_when_they_cant_be_used(self):
+        cases = [
+            (dict(in_duration="2h", repeat=True, from_time="07:00"), "both ends"),
+            (dict(in_duration="2h", from_time="07:00", until_time="21:00"), "repeats every"),
+            (dict(at_time="07:00", repeat=True, from_time="07:00", until_time="21:00"), "repeats every"),
+            (dict(in_duration="2h", repeat=True, from_time="07:00", until_time="07:00"), "same time"),
+            (dict(in_duration="1d", repeat=True, from_time="07:00", until_time="21:00"), "once a day"),
+            (dict(in_duration="2h", repeat=True, from_time="7am", until_time="21:00"), "HH:MM"),
+            (dict(in_duration="2h", repeat=True, days="weekdays"), "hours too"),
+        ]
+        for kwargs, words in cases:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(sched.ScheduleError) as caught:
+                    sched.build_when(self.NOW, LONDON, **kwargs)
+                self.assertIn(words, str(caught.exception))
+        # 'daily' is no restriction, so an interval still takes it
+        self.assertEqual(sched.build_when(self.NOW, LONDON, in_duration="2h", repeat=True, days="daily")["type"],
+                         "every")
 
     def test_at_time_is_the_next_time_the_clock_shows_it(self):
         when = sched.build_when(self.NOW, LONDON, at_time="09:00")
@@ -486,6 +563,22 @@ class EngineTests(unittest.TestCase):
                 await asyncio.gather(*list(self.engine._tasks))
             self.assertEqual(len(self.webui.messages), 1)
             self.assertEqual(self.engine.get("alice", job["id"])["next_run"], resumed["next_run"])
+        run(go())
+
+    def test_active_hours_keep_a_job_quiet_overnight(self):
+        async def go():
+            when = {"type": "every", "seconds": 7200, "start": "x", "window": {"from": "07:00", "to": "21:00"},
+                    "days": sched.EVERY_DAY}
+            job = self.engine.add("alice", "reminder", "Stretch", when)
+            self.assertEqual(job["next_run"], at("2026-12-03T15:00:00").isoformat())
+            for hour in (15, 17, 19, 21):
+                self.clock.now = at(f"2026-12-03T{hour}:00:00")
+                await self._tick()
+            self.assertEqual(len(self.webui.messages), 4)
+            self.assertEqual(self.engine.get("alice", job["id"])["next_run"], at("2026-12-04T07:00:00").isoformat())
+            self.clock.now = at("2026-12-04T03:00:00")
+            await self._tick()
+            self.assertEqual(len(self.webui.messages), 4, "nothing in the quiet hours")
         run(go())
 
     def test_resuming_a_one_off_whose_time_passed_removes_it(self):
@@ -1242,6 +1335,35 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(run(self.module.list_jobs())["content"], "No scheduled jobs.")
         self.assertIsNone(run(self.module.on_system_prompt()))
 
+    def test_the_ai_can_give_a_job_active_hours(self):
+        result = run(self.module.add_job("Check my inbox", title="Inbox", in_duration="2h", repeat=True,
+                                         from_time="07:00", until_time="21:00", days="weekdays"))
+        self.assertEqual(result["content"]["scheduled"]["schedule"], "every 2 hours from 07:00 to 21:00, weekdays")
+        (job,) = self.manager.scheduler.jobs("alice")
+        self.assertIsNone(job["chat_id"])
+        # a new interval keeps the hours and days; a new end keeps the start
+        run(self.module.update_job(job["id"], in_duration="3h"))
+        run(self.module.update_job(job["id"], until_time="20:00"))
+        stored = self.manager.scheduler.get("alice", job["id"])["when"]
+        self.assertEqual((stored["seconds"], stored["window"], stored["days"]),
+                         (3 * 3600, {"from": "07:00", "to": "20:00"}, sched.WEEKDAYS))
+        # only the days
+        run(self.module.update_job(job["id"], days="daily"))
+        self.assertEqual(self.manager.scheduler.get("alice", job["id"])["when"]["days"], sched.EVERY_DAY)
+        # 'off' runs it around the clock again
+        result = run(self.module.update_job(job["id"], from_time="off"))
+        self.assertEqual(result["content"]["updated"]["schedule"], "every 3 hours")
+        self.assertNotIn("window", self.manager.scheduler.get("alice", job["id"])["when"])
+        # and hours can be added to an interval job later
+        result = run(self.module.update_job(job["id"], from_time="08:00", until_time="18:00"))
+        self.assertEqual(result["content"]["updated"]["schedule"], "every 3 hours from 08:00 to 18:00")
+        # not to a job at a time of day
+        run(self.module.add_job("Brief", at_time="07:30", repeat=True))
+        daily = [j for j in self.manager.scheduler.jobs("alice") if j["when"]["type"] == "daily"][0]
+        refused = run(self.module.update_job(daily["id"], from_time="07:00", until_time="21:00"))
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("in_duration", refused["content"])
+
     def test_the_ai_can_change_a_job(self):
         run(self.module.add_job("Check my inbox", title="Inbox", at_time="07:30", days="weekdays", repeat=True))
         (job,) = self.manager.scheduler.jobs("alice")
@@ -1329,7 +1451,7 @@ class ModuleTests(unittest.TestCase):
         self.manager.modules.update({"mail": object(), "calendar": object()})
         text = self.module._welcome_text()
         self.assertIn("Every morning at 7:30, go through my email and today's calendar", text)
-        self.assertIn("Every 3 hours, check my email for anything new", text)
+        self.assertIn("Every 3 hours from 8:00 to 20:00, check my email for anything new", text)
         self.assertIn("remind you 15 minutes before", text)
         self.assertIn("Connect your iCloud or Outlook calendar in the sidebar's Calendar tab", text)
 
@@ -1418,7 +1540,8 @@ class SchedulerPanelTests(unittest.TestCase):
         self.assertEqual((view["kind"], view["title"], view["text"]),
                          ("reminder", "Call the dentist", "Call the dentist"))
         self.assertEqual(view["form"], {"mode": "clock", "recurring": False, "duration": "", "time": "09:30",
-                                        "date": "2026-12-04", "days": ""})
+                                        "date": "2026-12-04", "days": "", "window": False, "from": "",
+                                        "until": ""})
         self.assertTrue(view["editable"])
         (job,) = self.engine.jobs("alice")
         self.assertIsNone(job["chat_id"])  # not c1
@@ -1472,6 +1595,38 @@ class SchedulerPanelTests(unittest.TestCase):
         changed = self._preview(id=job["id"], mode="relative", duration="2h", recurring="true")
         self.assertEqual(changed["next_run_text"], "Thu 03 Dec, 16:40")
 
+    def test_a_job_with_active_hours(self):
+        """fork: one job for 'every 2 hours from 07:00 to 21:00', quiet the rest of the day"""
+        # Thursday 14:00 in London
+        preview = self._preview(mode="relative", recurring="true", duration="2h", window="true", **{"from": "07:00"},
+                                until="21:00", days="weekdays")
+        self.assertEqual(preview["schedule"], "every 2 hours from 07:00 to 21:00, weekdays")
+        self.assertEqual(preview["next_run_text"], "Thu 03 Dec, 15:00")
+        self.assertEqual(preview["times"], ["07:00", "09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"])
+        self.assertNotIn("times", self._preview(mode="relative", recurring="true", duration="2h"))
+        missing = self._preview(mode="relative", recurring="true", duration="2h", window="true", until="21:00")
+        self.assertIn("hours it runs between", missing["content"])
+
+        job = self._create(kind="task", text="Check my inbox", mode="relative", recurring=True, duration="2h",
+                           window=True, until="21:00", days="weekdays", **{"from": "07:00"})
+        self.assertEqual(job["form"], {"mode": "relative", "recurring": True, "duration": "2h", "time": "",
+                                       "date": "", "days": "weekdays", "window": True, "from": "07:00",
+                                       "until": "21:00"})
+        self.assertEqual(job["next_run"], at("2026-12-03T15:00:00").isoformat())
+        # saving the same form keeps the job's timing; new hours change it
+        self.clock.now = at("2026-12-03T15:30:00")
+        same = self._update(job, title="Inbox")
+        self.assertEqual(same["next_run"], at("2026-12-03T15:00:00").isoformat())
+        later = self._update(job, until="16:00")
+        self.assertEqual(later["schedule"], "every 2 hours from 07:00 to 16:00, weekdays")
+        self.assertEqual(later["next_run"], at("2026-12-04T07:00:00").isoformat())
+        # switched off: around the clock again (a one-off ignores the switch)
+        plain = self._update(later, window=False)
+        self.assertEqual(plain["schedule"], "every 2 hours")
+        once = self._create(kind="reminder", text="x", mode="relative", duration="2h", window=True,
+                            **{"from": "07:00", "until": "21:00"})
+        self.assertEqual(once["schedule"][:5], "once,")
+
     def test_starters_follow_the_modules_that_are_on(self):
         self.manager.modules = {"scheduler": self.module}
         answer = run(self.module._route_starters())
@@ -1489,8 +1644,9 @@ class SchedulerPanelTests(unittest.TestCase):
         brief, watch = by_label["Morning brief"], by_label["Inbox watch"]
         self.assertEqual((brief["time"], brief["days"], brief["recurring"]), ("07:30", "", True))
         self.assertEqual(brief["text"], "Go through my email and today's calendar, and tell me what needs me today.")
-        # every 3 hours, quiet unless something needs the user
+        # every 3 hours in the day, quiet unless something needs the user
         self.assertEqual((watch["mode"], watch["duration"], watch["recurring"]), ("relative", "3h", True))
+        self.assertEqual((watch["window"], watch["from"], watch["until"]), (True, "08:00", "20:00"))
         self.assertIn("only tell me if something does", watch["text"])
         # a brief from what this server can read
         self.manager.modules.pop("mail")
@@ -1559,14 +1715,16 @@ class SchedulerPanelTests(unittest.TestCase):
         self.assertEqual(view["next_run"], at("2026-12-03T15:30:00").isoformat())
         # a one-off edits as a date and time (the duration is gone once it's set)
         self.assertEqual(view["form"], {"mode": "clock", "recurring": False, "duration": "", "time": "15:30",
-                                        "date": "2026-12-03", "days": ""})
+                                        "date": "2026-12-03", "days": "", "window": False, "from": "",
+                                        "until": ""})
 
     def test_repeating_jobs(self):
         daily = self._create(kind="task", title="Inbox", text="Check my inbox", mode="clock", time="07:30",
                              days="weekdays", recurring=True)
         self.assertEqual((daily["title"], daily["schedule"]), ("Inbox", "weekdays at 07:30"))
         self.assertEqual(daily["form"], {"mode": "clock", "recurring": True, "duration": "", "time": "07:30",
-                                         "date": "", "days": "weekdays"})
+                                         "date": "", "days": "weekdays", "window": False, "from": "",
+                                         "until": ""})
         some = self._create(kind="reminder", text="Bins", mode="clock", time="19:00", days="mon,thu",
                             recurring=True)
         self.assertEqual(some["form"]["days"], "mon,thu")

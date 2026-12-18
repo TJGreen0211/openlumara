@@ -241,13 +241,72 @@ def user_timezone(owner):
 #   {"type": "once", "at": <iso utc>}
 #   {"type": "daily", "time": "HH:MM", "days": [0..6]}   (0 = monday)
 #   {"type": "every", "seconds": n, "start": <iso utc>}
+#   fork: an "every" schedule may also have active hours, quiet the rest of the day:
+#   {"type": "every", "seconds": n, "start": ..., "window": {"from": "HH:MM", "to": "HH:MM"},
+#    "days": [0..6]}. It runs at `from` on each of `days` and every n seconds after it,
+#   up to and including `to` (to <= from: the window ends the next day). `start` is unused
 # ---------------------------------------------------------------------------
+def _clock_minutes(text: str) -> int:
+    hour, minute = (int(part) for part in text.split(":"))
+    return hour * 60 + minute
+
+
+def _window_bounds(when: dict, day: datetime.date, tz):
+    """the window that opens on `day`, in utc: (start, end)"""
+    window = when["window"]
+    start_min, end_min = _clock_minutes(window["from"]), _clock_minutes(window["to"])
+    start = datetime.datetime(day.year, day.month, day.day, start_min // 60, start_min % 60, tzinfo=tz)
+    end_day = day + datetime.timedelta(days=1) if end_min <= start_min else day
+    end = datetime.datetime(end_day.year, end_day.month, end_day.day, end_min // 60, end_min % 60, tzinfo=tz)
+    return start.astimezone(datetime.timezone.utc), end.astimezone(datetime.timezone.utc)
+
+
+def _next_in_window(when: dict, after: datetime.datetime, tz):
+    seconds = int(when["seconds"])
+    days = when.get("days") or EVERY_DAY
+    local_day = after.astimezone(tz).date()
+    # from yesterday: a window across midnight may still be open
+    for offset in range(-1, 8):
+        day = local_day + datetime.timedelta(days=offset)
+        if day.weekday() not in days:
+            continue
+        start, end = _window_bounds(when, day, tz)
+        if after < start:
+            return start
+        steps = int((after - start).total_seconds() // seconds) + 1
+        candidate = start + datetime.timedelta(seconds=steps * seconds)
+        if candidate <= end:
+            return candidate
+    return None
+
+
+def window_times(when: dict, limit: int = 48) -> list:
+    """fork: the clock times a windowed "every" schedule runs at in one window, eg.
+    ['07:00', '09:00', ..., '21:00'] ([] for any other schedule)"""
+    window = when.get("window") if when.get("type") == "every" else None
+    if not window:
+        return []
+    start, end = _clock_minutes(window["from"]), _clock_minutes(window["to"])
+    if end <= start:
+        end += 24 * 60
+    step = max(1, int(when["seconds"]) // 60)
+    times = []
+    minute = start
+    while minute <= end and len(times) < limit:
+        times.append(f"{(minute // 60) % 24:02d}:{minute % 60:02d}")
+        minute += step
+    return times
+
+
 def next_run(when: dict, after: datetime.datetime, tz):
     """the first time strictly after `after` the schedule fires (aware, utc), or None"""
     kind = when.get("type")
     if kind == "once":
         at = _parse_time(when["at"])
         return at if at > after else None
+
+    if kind == "every" and when.get("window"):
+        return _next_in_window(when, after, tz)
 
     if kind == "every":
         start = _parse_time(when["start"])
@@ -281,23 +340,32 @@ def describe(when: dict, tz) -> str:
         return "once, " + local.strftime("%a %d %b at %H:%M")
     if kind == "every":
         seconds = int(when["seconds"])
+        label = f"every {seconds} seconds"
         for unit, size in (("week", 604800), ("day", 86400), ("hour", 3600), ("minute", 60)):
             if seconds % size == 0:
                 count = seconds // size
-                return f"every {unit}" if count == 1 else f"every {count} {unit}s"
-        return f"every {seconds} seconds"
+                label = f"every {unit}" if count == 1 else f"every {count} {unit}s"
+                break
+        window = when.get("window")
+        if not window:
+            return label
+        label += f" from {window['from']} to {window['to']}"
+        days = _days_label(when.get("days"))
+        return label if days == "every day" else f"{label}, {days}"
     if kind == "daily":
-        days = sorted(when.get("days") or EVERY_DAY)
-        if days == EVERY_DAY:
-            label = "every day"
-        elif days == WEEKDAYS:
-            label = "weekdays"
-        elif days == [5, 6]:
-            label = "weekends"
-        else:
-            label = ", ".join(DAY_NAMES[d].capitalize() for d in days)
-        return f"{label} at {when['time']}"
+        return f"{_days_label(when.get('days'))} at {when['time']}"
     return "unknown schedule"
+
+
+def _days_label(days) -> str:
+    days = sorted(days or EVERY_DAY)
+    if days == EVERY_DAY:
+        return "every day"
+    if days == WEEKDAYS:
+        return "weekdays"
+    if days == [5, 6]:
+        return "weekends"
+    return ", ".join(DAY_NAMES[d].capitalize() for d in days)
 
 
 def parse_duration(text: str) -> int:
@@ -344,10 +412,14 @@ def parse_clock(text: str):
 
 
 def build_when(now: datetime.datetime, tz, in_duration: str = "", at_time: str = "", on_date: str = "",
-               days: str = "", repeat: bool = False) -> dict:
-    """turns the AI tool's arguments into a schedule. exactly one of in_duration / at_time"""
+               days: str = "", repeat: bool = False, from_time: str = "", until_time: str = "") -> dict:
+    """turns the AI tool's arguments into a schedule. exactly one of in_duration / at_time.
+    fork: from_time and until_time give a repeating interval active hours (and then `days`)"""
     if bool(in_duration) == bool(at_time):
         raise ScheduleError("Give either in_duration (eg. '2h') or at_time (eg. '07:30'), not both.")
+    windowed = bool((from_time or "").strip() or (until_time or "").strip())
+    if windowed and not (in_duration and repeat):
+        raise ScheduleError("Active hours (from_time, until_time) are for a job that repeats every in_duration.")
 
     if in_duration:
         seconds = parse_duration(in_duration)
@@ -355,7 +427,23 @@ def build_when(now: datetime.datetime, tz, in_duration: str = "", at_time: str =
             if seconds < MIN_INTERVAL_SECONDS:
                 raise ScheduleError("A repeating job can run at most once a minute.")
             start = now + datetime.timedelta(seconds=seconds)
-            return {"type": "every", "seconds": seconds, "start": start.isoformat()}
+            when = {"type": "every", "seconds": seconds, "start": start.isoformat()}
+            if not windowed:
+                if days and parse_days(days) != EVERY_DAY:
+                    raise ScheduleError("To repeat on some days only, give the hours too (from_time and "
+                                        "until_time), eg. 07:00 to 21:00.")
+                return when
+            if not (from_time or "").strip() or not (until_time or "").strip():
+                raise ScheduleError("Give both ends of the active hours, eg. from 07:00 until 21:00.")
+            if seconds >= 86400:
+                raise ScheduleError("With active hours, repeat more often than once a day (or use a time of day).")
+            start_h, start_m = parse_clock(from_time)
+            end_h, end_m = parse_clock(until_time)
+            if (start_h, start_m) == (end_h, end_m):
+                raise ScheduleError("The active hours start and end at the same time.")
+            when["window"] = {"from": f"{start_h:02d}:{start_m:02d}", "to": f"{end_h:02d}:{end_m:02d}"}
+            when["days"] = parse_days(days)
+            return when
         return {"type": "once", "at": (now + datetime.timedelta(seconds=seconds)).isoformat()}
 
     hour, minute = parse_clock(at_time)
