@@ -930,6 +930,33 @@ test('with repeating jobs turned off, Repeats stays off', async () => {
     assert.equal(panel.form.recurring, true);
 });
 
+test('the job form scrolls with Save visible and stacks fields on mobile', () => {
+    const css = readCss(path.join('modules', 'scheduler', 'webui', 'assets', 'css', 'scheduler.css'));
+    const modal = css.match(/\.sched-job-modal\s*\{([\s\S]*?)\}/);
+    const body = css.match(/\.sched-job-modal \.sched-job-body\s*\{([\s\S]*?)\}/);
+    const footer = css.match(/\.sched-job-footer\s*\{([\s\S]*?)\}/);
+    const mobile = css.match(/@media \(max-width:\s*768px\)\s*\{([\s\S]*?)\n\}/);
+
+    assert.ok(modal && /display:\s*flex/.test(modal[1])
+        && /flex-direction:\s*column/.test(modal[1]),
+    'the modal should lay its header and scrollable body out in a column');
+    assert.ok(body && /min-height:\s*0/.test(body[1]) && /overflow-y:\s*auto/.test(body[1]),
+        'the form body should scroll instead of pushing fields below the viewport');
+    assert.ok(footer && /position:\s*sticky/.test(footer[1]) && /bottom:\s*0/.test(footer[1]),
+        'the error and Save actions should stay together while the form scrolls');
+    assert.ok(mobile && /\.sched-job-modal \.sched-field-row\s*\{[\s\S]*?flex-direction:\s*column/.test(mobile[1]),
+        'paired fields should stack on a phone');
+    assert.match(mobile[1], /\.sched-job-modal \.sched-input[\s\S]*?font-size:\s*16px/,
+        'time and date fields should not zoom the page on iOS');
+
+    const template = modalTemplate();
+    const footerStart = template.indexOf('class="sched-job-footer"');
+    const errorStart = template.indexOf('class="sched-footer"', footerStart);
+    const actionsStart = template.indexOf('class="sched-job-actions"', footerStart);
+    assert.ok(footerStart !== -1 && errorStart > footerStart && actionsStart > errorStart,
+        'a save error and the Save actions should share one sticky footer');
+});
+
 (async () => {
     let failed = 0;
     for (const { name, fn } of tests) {

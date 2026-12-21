@@ -161,6 +161,15 @@
 
 /* ---- job modal (rendered in the core modal area, outside .sched-panel) ---- */
 
+.sched-job-modal {
+    display: flex;
+    flex-direction: column;
+}
+
+.sched-job-modal > .header {
+    flex: 0 0 auto;
+}
+
 .sched-job-modal .sched-job-body {
     /* fork: core's .modal::before backdrop sits inside the modal's stacking context and
        dimmed a body without a background of its own (unreadable in light themes) */
@@ -170,6 +179,12 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    /* fork: a full-screen modal on mobile has to let the long form scroll, or the
+       lower fields and Save sit below the viewport */
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .sched-field-label {
@@ -222,6 +237,16 @@
     cursor: pointer;
 }
 
+/* fork: keep the error and Save together; a sticky action bar alone overlapped the
+   error just above it at the bottom of a scrolled mobile form */
+.sched-job-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 8px 0;
+    background: var(--bg-secondary);
+}
+
 .sched-job-actions {
     display: flex;
     justify-content: flex-end;
@@ -233,6 +258,20 @@
     font-size: 12px;
     color: var(--error);
     text-align: center;
+    margin-bottom: 6px;
+}
+
+@media (max-width: 768px) {
+    /* paired fields are too narrow side by side on a phone, and iOS zooms any
+       focused field smaller than 16px (including time and date inputs) */
+    .sched-job-modal .sched-field-row {
+        flex-direction: column;
+    }
+
+    .sched-job-modal .sched-input,
+    .sched-job-modal .sched-textarea {
+        font-size: 16px;
+    }
 }
 
 /* fork: the last run's error and a paused card; hints now live in the header menu */

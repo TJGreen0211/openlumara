@@ -154,22 +154,26 @@
                :class="{ 'sched-error': $store.schedulerPanel.preview && $store.schedulerPanel.preview.error }"
                x-text="$store.schedulerPanel.preview ? ($store.schedulerPanel.preview.error || $store.schedulerPanel.preview.text) : ''"></p>
 
-            <div class="sched-job-actions">
-                <button type="button" class="sched-action" @click="$store.schedulerPanel.closeModal()">cancel</button>
-                <button type="button" class="sched-action"
-                        x-show="$store.schedulerPanel.form.kind === 'task'"
-                        :disabled="!$store.schedulerPanel.canSave()"
-                        @click="$store.schedulerPanel.save({ runNow: true })">save &amp; run now</button>
-                <button
-                    type="button"
-                    class="sched-action primary"
-                    :disabled="!$store.schedulerPanel.canSave()"
-                    @click="$store.schedulerPanel.save()"
-                    x-text="$store.schedulerPanel.saving ? 'saving..' : 'save'"
-                ></button>
-            </div>
+            {# fork: error and buttons share one sticky footer so neither overlays the
+               other at the bottom of a scrolled mobile form #}
+            <div class="sched-job-footer">
+                <div class="sched-footer" x-show="$store.schedulerPanel.error" x-text="$store.schedulerPanel.error"></div>
 
-            <div class="sched-footer" x-show="$store.schedulerPanel.error" x-text="$store.schedulerPanel.error"></div>
+                <div class="sched-job-actions">
+                    <button type="button" class="sched-action" @click="$store.schedulerPanel.closeModal()">cancel</button>
+                    <button type="button" class="sched-action"
+                            x-show="$store.schedulerPanel.form.kind === 'task'"
+                            :disabled="!$store.schedulerPanel.canSave()"
+                            @click="$store.schedulerPanel.save({ runNow: true })">save &amp; run now</button>
+                    <button
+                        type="button"
+                        class="sched-action primary"
+                        :disabled="!$store.schedulerPanel.canSave()"
+                        @click="$store.schedulerPanel.save()"
+                        x-text="$store.schedulerPanel.saving ? 'saving..' : 'save'"
+                    ></button>
+                </div>
+            </div>
         </div>
     </div>
 </template>
