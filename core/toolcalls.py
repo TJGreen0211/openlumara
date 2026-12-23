@@ -463,7 +463,8 @@ class ToolcallManager:
             "source": "estimation",
         }
 
-        if await self.channel.context.is_over_threshold():
+        # fork: not again in a turn whose compression failed (Context.should_compress)
+        if await self.channel.context.should_compress():
             # fork: tell the channel, and hand it the summary as its own segment
             yield {"type": "compressing", "content": ""}
             summary = await self.channel.context.compress()
@@ -477,7 +478,7 @@ class ToolcallManager:
 
         try:
             async for token in self.channel.manager.API.send_stream(
-                await self.channel.context.get(system_prompt=True, end_prompt=False),
+                await self.channel.context.get(system_prompt=True, end_prompt=False, trim_mark="move"),
                 tools=self.channel.manager.tools
             ):
                 token_type = token.get("type")
@@ -495,6 +496,8 @@ class ToolcallManager:
                     usage = token.get("content")
                     if token.get("source") == "API" and isinstance(usage, int) and usage > 0:
                         await self.channel.context.record_api_usage(usage)
+                        # fork: the chat's size, with what a trim mark leaves out (measured_tokens)
+                        token = dict(token, content=await self.channel.context.get_total_tokens())
                     yield token
 
                 if token_type == "tool_calls":

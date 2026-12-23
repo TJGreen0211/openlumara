@@ -7,6 +7,7 @@ adaptations and the upstream-style aliases are marked "fork:".
 """
 
 import asyncio
+import copy
 import os
 import zoneinfo
 
@@ -162,14 +163,18 @@ def register(app, channel):
             keys[0] == "core" and keys[-1] in core.config.PER_USER_CORE_KEYS
         )
         if username and is_user_key:
-            user_cfg = core.config.load_user_config(username)
+            # a copy: the loaded dict is load_user_config's cached one
+            user_cfg = copy.deepcopy(core.config.load_user_config(username))
             target = user_cfg
             for key in keys[:-1]:
                 if not isinstance(target.get(key), dict):
                     target[key] = {}
                 target = target[key]
             target[keys[-1]] = value
-            core.config.save_user_config(username, user_cfg)
+            try:
+                core.config.save_user_config(username, user_cfg)
+            except core.config.UserConfigError as e:
+                return utils.api_result(str(e), success=False)
         else:
             if username and not security.require_admin(request):
                 return utils.api_result("Unauthorized", success=False)
@@ -223,10 +228,14 @@ def register(app, channel):
                     global_data[key] = value
 
             if per_user_data:
-                user_cfg = core.config.load_user_config(username)
+                user_cfg = copy.deepcopy(core.config.load_user_config(username))
                 user_cfg = core.config._deep_merge(user_cfg, per_user_data)
                 settings_structure._apply_replace_paths(user_cfg, per_user_data, replace_paths)
-                core.config.save_user_config(username, user_cfg)
+                try:
+                    core.config.save_user_config(username, user_cfg)
+                except core.config.UserConfigError as e:
+                    # before anything global is saved: the user sees the error and retries
+                    return utils.api_result(str(e), success=False)
 
             # only admins can persist global (instance-wide) settings, which includes all
             # module settings; for non-admins, global_data is dropped (UX gating is in the
@@ -395,7 +404,10 @@ def register(app, channel):
                 admin_cfg = core.config.load_user_config(admin_username)
                 inherited = {key: admin_cfg[key] for key in ("api", "model") if key in admin_cfg}
                 if inherited:
-                    core.config.save_user_config(username, inherited)
+                    try:
+                        core.config.save_user_config(username, copy.deepcopy(inherited))
+                    except core.config.UserConfigError as e:
+                        channel.log(channel.name, f"couldn't give {username} the admin's connection settings: {e}")
 
             return utils.api_result({"username": username, "role": role})
         return utils.api_result("Failed to create user", success=False)

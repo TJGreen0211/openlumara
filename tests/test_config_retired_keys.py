@@ -39,7 +39,7 @@ SCHEMA = {
     },
 }
 
-RETIRED = {"slot_cache": True, "slot_id": 0, "slot_save_path": ""}
+RETIRED = {"slot_cache": True, "slot_id": 0, "slot_save_path": "", "max_messages": 200}
 
 
 class RetiredKeysTest(unittest.TestCase):
@@ -73,33 +73,104 @@ class RetiredKeysTest(unittest.TestCase):
         self.assertEqual(saved["api"]["url"], "http://example:5002/v1")
         self.assertEqual(saved["api"]["key"], "k")
 
-    def test_per_user_config_retired_keys_are_hidden_then_persisted(self):
-        user_dir = os.path.join(self.tmp, "alice")
+    def _user_config(self, content, name="alice"):
+        user_dir = os.path.join(self.tmp, name)
         os.makedirs(user_dir)
-        user_cfg = os.path.join(user_dir, "config.json")
-        with open(user_cfg, "w", encoding="utf-8") as f:
-            json.dump({"api": dict(RETIRED, url="http://example:5002/v1"), "model": {"name": "m"}}, f)
+        path = os.path.join(user_dir, "config.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(content, f)
+        return path
 
-        def fake_data_path(subpath=None, user=None):
-            base = os.path.join(self.tmp, user) if user else self.tmp
-            return os.path.join(base, subpath) if subpath else base
+    def _fake_data_path(self, subpath=None, user=None):
+        base = os.path.join(self.tmp, user) if user else self.tmp
+        return os.path.join(base, subpath) if subpath else base
 
-        with mock.patch.object(core, "get_data_path", side_effect=fake_data_path):
+    def _load_user(self, name="alice"):
+        with mock.patch.object(core, "get_data_path", side_effect=self._fake_data_path):
             if hasattr(core.config.load_user_config, "_cache"):
                 core.config.load_user_config._cache.clear()
-            loaded = core.config.load_user_config("alice")
-            for key in RETIRED:
-                self.assertNotIn(key, loaded["api"])
-            self.assertEqual(loaded["api"]["url"], "http://example:5002/v1")
-            self.assertEqual(loaded["model"]["name"], "m")
+            return core.config.load_user_config(name)
 
-            # the file is only rewritten by a normal save, which then drops them
-            core.config.save_user_config("alice", loaded)
+    def test_per_user_config_retired_keys_are_removed_from_the_file_at_load(self):
+        # fork: at once, not at the user's next settings save
+        user_cfg = self._user_config({"api": dict(RETIRED, url="http://example:5002/v1"), "model": {"name": "m"}})
+
+        loaded = self._load_user()
+        for key in RETIRED:
+            self.assertNotIn(key, loaded["api"])
+        self.assertEqual(loaded["api"]["url"], "http://example:5002/v1")
+        self.assertEqual(loaded["model"]["name"], "m")
 
         with open(user_cfg, encoding="utf-8") as f:
             on_disk = json.load(f)
         for key in RETIRED:
             self.assertNotIn(key, on_disk["api"])
+        self.assertEqual(on_disk["api"]["url"], "http://example:5002/v1")
+        self.assertEqual(on_disk["model"], {"name": "m"})
+
+        # loaded again, from the file and from the cache, it stays the same
+        self.assertEqual(self._load_user(), loaded)
+
+    def test_a_user_config_without_retired_keys_is_not_rewritten(self):
+        user_cfg = self._user_config({"api": {"url": "http://example:5002/v1"}})
+        os.utime(user_cfg, (1000000000, 1000000000))
+        self._load_user()
+        self.assertEqual(os.path.getmtime(user_cfg), 1000000000)
+
+    def test_temporary_mode_leaves_the_user_file_alone(self):
+        user_cfg = self._user_config({"api": {"url": "u", "max_messages": 200}})
+        with mock.patch.object(core.storage, "TEMPORARY", True):
+            loaded = self._load_user()
+        self.assertNotIn("max_messages", loaded["api"])
+        with open(user_cfg, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["api"]["max_messages"], 200)
+
+    def test_startup_cleans_every_users_file(self):
+        alice = self._user_config({"api": {"url": "a", "max_messages": 200}}, name="alice")
+        bob = self._user_config({"api": {"url": "b", "max_messages": 50}, "model": {"name": "m"}},
+                                name="bob")
+        clean = self._user_config({"api": {"url": "c"}}, name="carol")
+        os.utime(clean, (1000000000, 1000000000))
+        os.makedirs(os.path.join(self.tmp, "chats"))  # a data folder that isn't a user's
+
+        with mock.patch.object(core, "get_data_path", side_effect=self._fake_data_path):
+            if hasattr(core.config.load_user_config, "_cache"):
+                core.config.load_user_config._cache.clear()
+            core.config.strip_retired_user_keys()
+
+        for path, url in ((alice, "a"), (bob, "b")):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["api"], {"url": url})
+        with open(bob, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["model"], {"name": "m"})
+        self.assertEqual(os.path.getmtime(clean), 1000000000)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "chats", "config.json")))
+
+    def test_a_broken_user_file_does_not_stop_startup(self):
+        broken = os.path.join(self.tmp, "bob")
+        os.makedirs(broken)
+        with open(os.path.join(broken, "config.json"), "wb") as f:
+            f.write(b'{"api": {"url": "caf\xe9"}}')  # Latin-1, not UTF-8
+        alice = self._user_config({"api": {"url": "a", "max_messages": 200}}, name="alice")
+        with open(os.path.join(self.tmp, "carol.json"), "w"):
+            pass
+        os.makedirs(os.path.join(self.tmp, "carol", "config.json"))  # a folder, not a file
+
+        with mock.patch.object(core, "get_data_path", side_effect=self._fake_data_path):
+            if hasattr(core.config.load_user_config, "_cache"):
+                core.config.load_user_config._cache.clear()
+            core.config.strip_retired_user_keys()
+            # never read as empty: a settings save would then write over the file
+            with self.assertRaises(UnicodeDecodeError):
+                core.config.load_user_config("bob")
+
+        with open(alice, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["api"], {"url": "a"})
+        with open(os.path.join(broken, "config.json"), "rb") as f:
+            self.assertEqual(f.read(), b'{"api": {"url": "caf\xe9"}}')
+
+    def test_max_messages_is_no_longer_a_setting(self):
+        self.assertNotIn("max_messages", core.config.default_config["api"])
 
     def test_old_docs_folder_is_renamed_and_saved(self):
         # upstream moved the docs module's folder from openlumara_docs/ to docs/

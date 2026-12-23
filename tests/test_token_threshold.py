@@ -43,11 +43,14 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 
-def _make(token_usage):
+def _make(token_usage, measured=None):
     module = mod.TokenThreshold()
-    module.channel = types.SimpleNamespace(
-        context=types.SimpleNamespace(chat={"token_usage": token_usage})
-    )
+    context = types.SimpleNamespace(chat={"token_usage": token_usage})
+    if measured is not None:
+        async def measured_tokens():
+            return measured
+        context.measured_tokens = measured_tokens
+    module.channel = types.SimpleNamespace(context=context)
     return module
 
 
@@ -61,6 +64,15 @@ class TokenThresholdTests(unittest.TestCase):
         CONFIG["model"] = {"automatically_compress_context": False}
         result = asyncio.run(_make(850).on_end_prompt())
         self.assertIn("/compress", result)
+
+    def test_reads_the_chats_size_not_only_what_was_sent(self):
+        # fork: a chat that outgrew its context is trimmed to 75% of it: the stored count
+        # (what was sent) is under the warning, the chat's size (measured_tokens) is not
+        CONFIG["model"] = {"automatically_compress_context": False}
+        result = asyncio.run(_make(750, measured=1300).on_end_prompt())
+        self.assertIn("100.0%", result)
+        self.assertIn("0.0% remaining", result)
+        self.assertIsNone(asyncio.run(_make(750, measured=700).on_end_prompt()))
 
     def test_no_warning_below_threshold(self):
         CONFIG["model"] = {"automatically_compress_context": False}

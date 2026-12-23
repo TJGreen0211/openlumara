@@ -22,19 +22,28 @@ SCHEMA_CACHE_FILE = ".module_cache.json"
 # adds missing keys, so without this the old values would linger in config
 # files and keep showing up (undescribed) in the webui settings
 RETIRED_KEYS = {
-    "api": ("slot_cache", "slot_id", "slot_save_path"),
+    # fork: max_messages capped the history at a number of entries (tool calls and results
+    # included), so a chat with tools passed it after about 17 questions and the cut slid
+    # on every request: the server processed the whole chat again at each tool call
+    # (2026-12-22). max_context and compression already bound the context
+    "api": ("slot_cache", "slot_id", "slot_save_path", "max_messages"),
 }
 
 
 def strip_retired_keys(config_dict):
-    """remove retired settings from a (global or per-user) config dict in place"""
+    """remove retired settings from a (global or per-user) config dict in place.
+    -> whether any were removed"""
     if not isinstance(config_dict, dict):
-        return
+        return False
+    removed = False
     for section, keys in RETIRED_KEYS.items():
         section_dict = config_dict.get(section)
         if isinstance(section_dict, dict):
             for key in keys:
-                section_dict.pop(key, None)
+                if key in section_dict:
+                    del section_dict[key]
+                    removed = True
+    return removed
 
 
 # fork: settings that moved between sections need a key move, not just a value
@@ -248,10 +257,6 @@ core_settings_schema = {
         "max_output_tokens": {
             "default": 8192,
             "description": "Maximum number of tokens for model output. This controls how much text your AI is allowed to generate. If you like short and sweet responses, set this to a low amount! But if you're coding or having it write entire books or something, you may want to up this value."
-        },
-        "max_messages": {
-            "default": 200,
-            "description": "Maximum number of messages to keep in conversation history. If this amount of messages is exceeded, it will trim the context window even if the token limit hasn't been reached!"
         },
         "use_developer_role": {
             "default": False,
@@ -1303,8 +1308,19 @@ def _merge_user_config_over(global_config, username):
 
     return merged
 
+class UserConfigError(Exception):
+    """fork: a user's config.json wasn't saved. the message says why, for the user"""
+
+
+# fork: users whose config.json existed but couldn't be read at their last load (and had
+# no last good copy), so a dict the caller built from that empty read must not be saved
+_unreadable_user_configs = set()
+
+
 def load_user_config(username):
-    """Load per-user config from {data_folder}/{username}/config.json, with caching."""
+    """Load per-user config from {data_folder}/{username}/config.json, with caching.
+    fork: a file that can't be read gives the last good copy, or {}; never raises for it,
+    except for a file that isn't UTF-8 (UnicodeDecodeError)"""
     cache_key = f"uc_{username}"
     if hasattr(load_user_config, '_cache') and cache_key in load_user_config._cache:
         cached_data, cached_mtime = load_user_config._cache[cache_key]
@@ -1323,40 +1339,137 @@ def load_user_config(username):
     try:
         with open(user_config_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        # dropped from what we hand out; the next save_user_config() persists it
-        strip_retired_keys(data)
+        if not isinstance(data, dict):
+            raise ValueError("config.json is not a JSON object")
+        # dropped from what we hand out. fork: and from the file, at once, so a retired
+        # setting doesn't wait on disk for the user's next settings save
+        retired = strip_retired_keys(data)
         upgrade_default_values(data)
+        if retired and not core.storage.TEMPORARY:
+            try:
+                core.storage.atomic_write(user_config_path, json.dumps(data, indent=2))
+                core.log("config", f"Removed retired settings from {username}'s config")
+            except OSError as e:
+                core.log("config", f"Couldn't remove retired settings from {username}'s config: {e}")
         mtime = os.path.getmtime(user_config_path)
         if not hasattr(load_user_config, '_cache'):
             load_user_config._cache = {}
         load_user_config._cache[cache_key] = (data, mtime)
+        _unreadable_user_configs.discard(username)
         return data
-    except (json.JSONDecodeError, OSError):
+    except UnicodeDecodeError:
+        # a file that isn't UTF-8 is not read as empty: a settings save would then
+        # write over it. strip_retired_user_keys() catches it per user
+        raise
+    except (ValueError, OSError) as e:
+        # fork: bad JSON, not a JSON object, or can't be opened right now. the last good
+        # copy, if there is one, rather than nothing; otherwise {} and the user is marked,
+        # so save_user_config() won't write a dict built from this empty read over the file
+        cached = getattr(load_user_config, "_cache", {}).get(cache_key)
+        if cached is not None and cached[1]:
+            return cached[0]
+        if username not in _unreadable_user_configs:
+            core.log("config", f"Couldn't read {username}'s config.json, using the defaults: "
+                               f"{core.detail_error(e)}")
+        _unreadable_user_configs.add(username)
         return {}
+
+def strip_retired_user_keys():
+    """fork, at startup: remove retired settings from every user's config.json now
+    (load_user_config writes the cleaned file back), not at each user's first request"""
+    folder = core.get_data_path()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    for name in names:
+        if not os.path.isfile(os.path.join(folder, name, "config.json")):
+            continue
+        # one broken file must not stop the server from starting
+        try:
+            load_user_config(name)
+        except Exception as e:
+            core.log("config", f"Couldn't check {name}'s config for retired settings: {core.detail_error(e)}")
+
 
 def user_config_path_for_cache(username):
     """Helper to get user config path for mtime check."""
     return core.get_data_path("config.json", user=username)
 
+def _corrupt_backup_path(path):
+    """a free name to move an unreadable file aside to: <path>.corrupt-<time>[-n]
+    (os.rename would replace an existing backup on Linux)"""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = f"{path}.corrupt-{stamp}"
+    n = 1
+    while os.path.lexists(backup):
+        n += 1
+        backup = f"{path}.corrupt-{stamp}-{n}"
+    return backup
+
+
+def _check_user_config_overwrite(username, path):
+    """fork: before a save, make sure it can't replace settings that couldn't be read.
+    raises UserConfigError to refuse. an unparseable file is moved aside first
+    (config.json.corrupt-<time>), except under --tmp, where the save is refused"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        if not isinstance(existing, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        core.log("config", f"Not saving {username}'s config: config.json can't be read: {core.detail_error(e)}")
+        raise UserConfigError("Your settings file couldn't be read, so nothing was saved. Try again.")
+    except ValueError as e:  # bad JSON, not UTF-8, or not an object
+        if core.storage.TEMPORARY:
+            core.log("config", f"Not saving {username}'s config: config.json is unreadable "
+                               f"({core.detail_error(e)}) and --tmp leaves it in place")
+            raise UserConfigError("Your settings file is damaged, so nothing was saved. "
+                                  "An admin needs to fix or remove it.")
+        backup = _corrupt_backup_path(path)
+        try:
+            os.replace(path, backup)
+        except OSError as move_error:
+            core.log("config", f"Not saving {username}'s config: config.json is unreadable and couldn't be "
+                               f"moved aside: {core.detail_error(move_error)}")
+            raise UserConfigError("Your settings file is damaged, so nothing was saved. "
+                                  "An admin needs to fix or remove it.")
+        core.log("config", f"{username}'s config.json was unreadable ({core.detail_error(e)}), "
+                           f"moved it to {os.path.basename(backup)}")
+        return
+    if username in _unreadable_user_configs:
+        # readable now, but what the caller is saving was built from a failed read
+        core.log("config", f"Not saving {username}'s config: it couldn't be read a moment ago")
+        raise UserConfigError("Your settings couldn't be read a moment ago, so nothing was saved. Try again.")
+
+
 def save_user_config(username, config_dict):
-    """Save per-user config to {data_folder}/{username}/config.json."""
+    """Save per-user config to {data_folder}/{username}/config.json.
+    fork: written atomically; raises UserConfigError when nothing was saved, and never
+    replaces a file that couldn't be read (see _check_user_config_overwrite)"""
     data_folder = core.get_data_path(user=username)
     os.makedirs(data_folder, exist_ok=True)
     user_config_path = os.path.join(data_folder, "config.json")
+    _check_user_config_overwrite(username, user_config_path)
     try:
-        with open(user_config_path, "w", encoding="utf-8") as f:
-            json.dump(config_dict, f, indent=2)
-        if hasattr(load_user_config, '_cache'):
-            load_user_config._cache.pop(f"uc_{username}", None)
-        return True
-    except OSError:
-        return False
+        core.storage.atomic_write(user_config_path, json.dumps(config_dict, indent=2))
+    except OSError as e:
+        core.log("config", f"Couldn't save {username}'s config: {core.detail_error(e)}")
+        raise UserConfigError("Your settings couldn't be saved. Try again.")
+    if hasattr(load_user_config, '_cache'):
+        load_user_config._cache.pop(f"uc_{username}", None)
+    _unreadable_user_configs.discard(username)
+    return True
 
 def set_user_or_global(path, value):
-    """Write a config value to user config or global config based on PER_USER_KEYS."""
+    """Write a config value to user config or global config based on PER_USER_KEYS.
+    fork: raises UserConfigError when a per-user value couldn't be saved"""
     username = core.current_user.get()
     if username and len(path) >= 1 and path[0] in PER_USER_KEYS:
-        user_cfg = load_user_config(username)
+        # a copy: the loaded dict is the cache's, which must not change if the save fails
+        user_cfg = copy.deepcopy(load_user_config(username))
         _write_to_nested(user_cfg, path, value)
         save_user_config(username, user_cfg)
     else:
@@ -1528,7 +1641,11 @@ def migrate_to_multiuser():
         }
 
     if per_user_config:
-        save_user_config(webui_username, per_user_config)
+        # fork: before api/model leave config.yml below, or a failed save loses them
+        try:
+            save_user_config(webui_username, per_user_config)
+        except UserConfigError as e:
+            raise MigrationError(f"Multi-user migration failed: couldn't save {webui_username}'s config: {e}")
 
     raw = dict(config)
     for key in list(raw.keys()):

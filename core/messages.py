@@ -192,11 +192,13 @@ class Messages:
         context = getattr(self.channel, "context", None)
         # fork: only the history this run (or the view) sends from. Webui.context is the
         # current user's, and a background add to another chat must not compress this one
-        if context is None or not hasattr(context, "is_over_threshold") or context.chat.messages is not self:
+        if context is None or not hasattr(context, "should_compress") or context.chat.messages is not self:
             return
         try:
-            if await context.is_over_threshold():
-                await context.compress(active_request=self.channel._extract_content(message) or "")
+            # fork: the message starts a turn, so a compression that failed in the last one
+            # is tried again (Context.should_compress)
+            if await context.should_compress(pending=message):
+                await context.compress(active_request=self.channel._extract_content(message) or "", pending=message)
         except Exception as e:
             self.channel.log("context", f"Automatic compression failed: {core.detail_error(e)}")
 

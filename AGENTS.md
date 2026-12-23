@@ -47,8 +47,18 @@ row whenever you copy from upstream.
 
 - `config.yml` is gitignored and schema-synced on startup: missing keys are added,
   retired keys are pruned, and unchanged files are left alone (comments preserved).
+  Retired settings are `core.config.RETIRED_KEYS`; startup also removes them from every
+  user's `config.json` (`strip_retired_user_keys()`, and `load_user_config()` writes the
+  cleaned file back). Tests: `tests/test_config_retired_keys.py`.
   Define defaults in code (`core.config.default_config` or a module/channel `settings`
   dict), never only by editing `config.yml`.
+- A user's `config.json` that can't be read never gets a near-empty save over it.
+  `load_user_config()` gives the last good copy, or `{}` and marks the user;
+  `save_user_config()` writes atomically and raises `UserConfigError` when it saves nothing.
+  A file that is bad JSON, not an object or not UTF-8 is moved aside first
+  (`config.json.corrupt-<time>`, logged) and the save goes on. The save is refused under
+  `--tmp`, when the file can't be opened, and when what is saved came from a read that
+  failed. Settings routes report the refusal. Tests: `tests/test_user_config_save.py`.
 - `main.py` runs `core.config.migrate_to_multiuser()` before modules/channels start;
   migration failure aborts startup.
 - Never commit `config.yml`, `data/`, `data_backups/`, `user_modules/`, or `user_channels/`.
@@ -865,7 +875,7 @@ Known gaps, highest priority first:
   something outside the chat (`refresh_user_system_prompts(username)`: any write to a
   module panel route, `/api/ext/...`, and the Check-ins strip's `/api/schedule` actions,
   plus `memory_forget`). A rebuild that comes out the same costs the server nothing.
-  Compression, `/clear` and deleting the chat drop it. What the AI changes itself
+  Compression (once it worked; a failed one keeps it), `/clear` and deleting the chat drop it. What the AI changes itself
   (`docs_save`, `memory_remember`, a coder file) it already sees in the chat, so the
   snapshot catches up at the next day or compression; a rebuild between tool calls made the server process the whole
   conversation again on every call. Kept per chat id (one `Chat` serves all of a user's
@@ -921,9 +931,65 @@ Known gaps, highest priority first:
   previous one. The quoted active request is the incoming message (from `add()`), or
   the newest user message without a final reply; an answered one is never quoted, or
   the model summarizes it as still pending.
+- A failed compression (fork; the AI unreachable, a blank summary, a request that can't
+  fit, a stop) changes nothing: the chat, its system prompt snapshot and its measurement
+  stay (`forget_system_prompt()` and the recount run only once the summary is in), so the
+  server keeps its cache. Both automatic callers ask `Context.should_compress()` (the
+  threshold, and not already failed in this turn): a failure is kept per chat as the turn
+  it happened in (`_compress_failed`, `_turn_key()`: the index and text of the turn's user
+  message, or of the one `add()` is about to add, passed as `pending`), so it is tried at
+  most once per turn, and again at the next user message (or an edited one). Retrying
+  before every request ran the `on_before_compress` hooks' AI requests at every
+  agent-loop step. `/compress` always tries; a success clears the failure.
+  `_compresses_before()` asks the same. The summary request fits with its prompt: its
+  history is trimmed (`get(trim_mark="off", room=...)`) to leave room for the compress
+  prompt (the previous summary and the active request are in it) and the reply
+  (`SUMMARY_REPLY_SHARE`, a quarter of `api.max_context`, at most `api.max_output_tokens`,
+  sent as the request's `max_completion_tokens`); it is sent without tools, so they take
+  none (`with_tools=False`). When even that doesn't fit, nothing is sent and it counts as
+  a failure. It fails the same way when the trim leaves none of the conversation
+  (`get(report=...)`'s `history_kept` is 0, e.g. a long pasted request quoted in the
+  prompt): a summary of nothing would cut the whole chat off. Tests: `tests/test_compress_token_usage.py` (`TestFailedCompression`,
+  `TestSummaryRequestFits`).
 - `apply_cutoff()` sends the summary as a user message marked `_metadata.summary`, and
-  trimming (`_trim_start`) and `max_messages` never drop it. Without compression,
-  `get()` still trims the oldest messages at 95%.
+  trimming never drops it. Without compression (off for a user, or failing), `get()`
+  trims the oldest messages once the estimate passes `TRIM_AT_SHARE` (95%):
+  `_fit_history()` cuts once down to `TRIM_TO_SHARE` (75%), at a turn's start, never past
+  the question being answered (the start before that point instead, if it fits in 95% and
+  the one after would keep under half of 75%: a long turn there would otherwise be lost
+  whole), and keeps that start as the chat's `trim_from` (a history
+  index; `_prepare()`'s `origins` map sent messages to it; a scheduled run's approval
+  follow-up is never a cut). Later requests start there until the context is full again,
+  so the server keeps its cache. Dropping the fewest that fit (`_trim_start`, now only the
+  fallback for one turn too big for the context) moved the start at every tool call. Only
+  the requests sent to the AI move or drop it (`get(trim_mark="move")`: the turn's first
+  in `core/channel.py` and the agent loop's in `core/toolcalls.py`). `/history`,
+  `/context`, `/status` and estimates only read it (the default `"read"`), and the
+  summary request ignores it (`"off"`), so compression summarizes the dropped messages
+  too, as far as they fit. The mark is used only while its message's fingerprint
+  (`trim_check`: role, text and `_metadata.timestamp` as stored, other content parts by
+  kind only; computed only for the message it checks or sets) still matches, since a
+  delete can put another message at that index, and while the whole history is still
+  over 75%. Otherwise it is dropped. `/clear` and compressing clear it. Results before it
+  aren't sent, so `measured_tokens()` and `_shorten_batch()` don't count them as shortened.
+  `measured_tokens()` does add an estimate of what the mark left out (`_trimmed_tokens()`),
+  using the mark each measurement was taken with (`token_usage_trim`, like
+  `token_usage_through`), so a mark moved since counts nothing twice. The estimate is kept
+  per chat until the mark, the shortened results or a message's length before it changes.
+  Compressing stores an estimate of the compressed context (`_estimated_tokens()`), never
+  the old measurement. So the compression
+  threshold, the context ring and `token_threshold`'s warning read the chat's size, not the
+  75% a trim cut it to. The API's usage tokens reach channels as that size too
+  (`core/channel.py`, `core/toolcalls.py`).
+  Otherwise compression that failed once wouldn't be tried again for many turns, and with
+  it off the warning would go quiet just as messages start being dropped. Tests: `tests/test_compress_token_usage.py` (`TestTrimMark`),
+  `tests/test_chat_switch_hook.py` (`/clear`).
+- No cap on the number of messages (fork): upstream's `api.max_messages` is retired
+  (`RETIRED_KEYS`). It counted every entry, tool calls and results included, so a chat with
+  tools passed 200 after about 17 questions, and its cut slid on every request: the server
+  processed the whole chat again at each tool call (2026-12-22: 1-2 s replies became
+  15-86 s). `max_context` and compression bound the context. Don't add a count cap back.
+  Test: `tests/test_compress_token_usage.py` `test_no_cap_on_the_number_of_messages`.
 - Fork additions (not upstream's):
   - Both settings below are in `core` (admin-only), not the per-user `model` section.
   - **Kept turns.** `compress()` keeps the newest `core.context_compression_keep_turns`
@@ -950,7 +1016,8 @@ Known gaps, highest priority first:
     that overlap the range (one that began earlier and is still going on). Tests:
     `tests/test_compress_token_usage.py` (`TestShorteningBatches`).
   - **No /compress warning.** The `token_threshold` module adds its "warn the user, suggest
-    `/compress`" prompt only while auto-compress is off; with it on, compression is
+    `/compress`" prompt only while auto-compress is off (reading `measured_tokens()`, capped
+    at 100%); with it on, compression is
     invisible (its 0.8 warning would otherwise fire before the 0.9 compression).
     Test: `tests/test_token_threshold.py`.
   - **Memory first.** `compress()` runs the `on_before_compress(chat_id, messages,

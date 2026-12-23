@@ -651,7 +651,7 @@ class Channel:
 
         # build the context window. a turn's first request: the one that builds the
         # chat's system prompt, which the rest of the turn reuses (Chat.get_system_prompt)
-        context = await self.context.get(system_prompt=True, end_prompt=True, new_turn=True)
+        context = await self.context.get(system_prompt=True, end_prompt=True, new_turn=True, trim_mark="move")
 
         # and return the results for use in send() and send_stream()
         return {
@@ -839,7 +839,9 @@ class Channel:
                     return
 
                 # always yield the token to the caller
-                yield token
+                # (fork: a usage count after it is recorded, below, as the chat's size)
+                if token_type != "token_usage":
+                    yield token
 
                 if token_type == "content":
                     # this is a normal piece of streamed text
@@ -873,6 +875,10 @@ class Channel:
                         await self.context.record_api_usage(token_usage)
 
                         fetched_token_usage = True
+                        # fork: the chat's size (measured_tokens): the API counted only what
+                        # was sent, without what a trim mark leaves out
+                        token = dict(token, content=await self.context.get_total_tokens())
+                    yield token
         except asyncio.CancelledError:
             # if the stream is cancelled at this level, we need to handle the accumulated content in a special way
 
@@ -924,10 +930,11 @@ class Channel:
         prefix = str(core.config.get("core", "cmd_prefix") or "").strip().lower()
         if prefix and text.strip().lower().startswith(prefix):
             return None
-        if not hasattr(self.context, "is_over_threshold"):
+        if not hasattr(self.context, "should_compress"):
             return None
         try:
-            if not await self.context.is_over_threshold():
+            pending = message if isinstance(message, dict) else {"role": "user", "content": text}
+            if not await self.context.should_compress(pending=pending):
                 return None
         except Exception:
             return None

@@ -86,6 +86,7 @@ _config_mod.PER_USER_KEYS = {"api", "model", "appearance", "audio"}
 _config_mod.PER_USER_CORE_KEYS = {"auto_resume_chats", "cmd_prefix", "tool_timeout"}
 _config_mod.load_user_config = lambda username: _user_configs.get(username, {})
 _config_mod.save_user_config = lambda username, data: _user_configs.__setitem__(username, data)
+_config_mod.UserConfigError = type("UserConfigError", (Exception,), {})
 
 
 def _config_get(*keys, default=None):
@@ -507,6 +508,34 @@ class ExtensionAssetVersionTest(_SettingsTest):
             self.channel._sw_version,
         )
         self.assertNotEqual(self.channel._sw_assets, self.assets_before)
+
+
+class RefusedUserConfigSaveTest(_SettingsTest):
+    """save_user_config refuses when the user's config.json couldn't be read: the route says
+    so, and an admin's save with global changes in it saves nothing"""
+
+    def _refuse(self, username, data):
+        raise _config_mod.UserConfigError("Your settings file is damaged, so nothing was saved.")
+
+    async def test_the_refusal_is_reported_and_nothing_is_saved(self):
+        self._login("root")
+        with unittest.mock.patch.object(_config_mod, "save_user_config", side_effect=self._refuse):
+            resp = self.client.post("/api/settings/save", json={
+                "api": {"url": "http://mine"},
+                "modules": {"settings": {"coder": {"global_line_limit": 50}}},
+            })
+        self.assertFalse(resp.json()["success"])
+        self.assertIn("damaged", resp.json()["data"])
+        self.assertEqual(_config_mod.config, _global_config(), "the global part isn't saved either")
+        self.assertNotIn("root", _user_configs)
+
+    async def test_a_failed_save_leaves_the_loaded_config_unchanged(self):
+        _user_configs["bob"] = {"appearance": {"theme": "light"}}
+        self._login("bob")
+        with unittest.mock.patch.object(_config_mod, "save_user_config", side_effect=self._refuse):
+            resp = self.client.post("/api/settings/save", json={"appearance": {"theme": "dark"}})
+        self.assertFalse(resp.json()["success"])
+        self.assertEqual(_user_configs["bob"], {"appearance": {"theme": "light"}})
 
 
 class RegularUserSaveTest(_SettingsTest):

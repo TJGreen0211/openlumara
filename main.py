@@ -80,6 +80,10 @@ async def main_loop(arg_list):
         if not args.quiet:
             core.log("core", "Temporary mode activated. Loading/saving of data disabled. Anything you store will not persist!")
 
+    # fork: settings that were removed (core.config.RETIRED_KEYS) leave every user's
+    # config.json at startup. config.yml loses them in core.config.load() above
+    core.config.strip_retired_user_keys()
+
     if args.debug:
         core.debug = True
 

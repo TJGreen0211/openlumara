@@ -448,6 +448,8 @@ class Chat:
         # Reset token_usage since we're clearing the chat
         # API token usage is only valid for the exact context that was sent
         self.set_token_usage(0)
+        # fork: and the trim mark (core.context.Context._fit_history): its place is gone
+        self.set_trim_from(0)
 
         await self.save()
 
@@ -806,11 +808,11 @@ class Chat:
 
         raise Exception(f"{key} is not a valid chat property")
 
-    def set_token_usage(self, tokens, mark=0, index=None, through=0):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0, trim=0):
         """store a chat's token count, with the number of messages the API measured it
         over (0: an estimate, not a measurement; see Context.measured_tokens) and fork: the
-        shorten_through mark it was measured with. set() refuses token_usage_mark on chats
-        saved before it existed"""
+        shorten_through and trim_from marks it was measured with. set() refuses
+        token_usage_mark on chats saved before it existed"""
         if index is None:
             index = self.current
         if index is None:
@@ -818,11 +820,15 @@ class Chat:
 
         entry = self.data[index]
         if (entry.get("token_usage") == tokens and entry.get("token_usage_mark", 0) == mark
-                and entry.get("token_usage_through", 0) == through):
+                and entry.get("token_usage_through", 0) == through and entry.get("token_usage_trim", 0) == trim):
             return
         entry["token_usage"] = tokens
         entry["token_usage_mark"] = mark
         entry["token_usage_through"] = through
+        if trim:
+            entry["token_usage_trim"] = trim
+        else:
+            entry.pop("token_usage_trim", None)
         self._schedule_index_save()
 
     def set_shorten_through(self, value, index=None):
@@ -835,6 +841,27 @@ class Chat:
         if self.data[index].get("shorten_through") != value:
             self.data[index]["shorten_through"] = value
             self._schedule_index_save()
+
+    def set_trim_from(self, value, index=None, check=None):
+        """fork: where the history the AI is sent starts once a chat outgrew its context
+        (core.context.Context._fit_history): the index of the first message kept, and
+        `check`, a fingerprint of that message, so a mark whose message is gone (a clear,
+        a delete, an edit) is never used. 0 removes the mark"""
+        if index is None:
+            index = self.current
+        if index is None:
+            raise Exception("No chat is currently loaded!")
+        entry = self.data[index]
+        if not value:
+            check = None
+        if entry.get("trim_from") == (value or None) and entry.get("trim_check") == check:
+            return
+        if value:
+            entry["trim_from"], entry["trim_check"] = value, check
+        else:
+            entry.pop("trim_from", None)
+            entry.pop("trim_check", None)
+        self._schedule_index_save()
 
     def update_metadata(self, key, value, index = None):
         """set a single metadata entry on a chat and persist the index.

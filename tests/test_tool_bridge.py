@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 CONFIG = {
-    "api": {"max_context": 100000, "max_messages": 200},
+    "api": {"max_context": 100000},
     "model": {
         "automatically_compress_context": False,
         "context_compression_threshold": 0.9,
@@ -165,7 +165,7 @@ class FakeChat:
         self.prompt_turns = getattr(self, "prompt_turns", []) + [new_turn]
         return "system prompt"
 
-    def set_token_usage(self, tokens, mark=0, index=None, through=0):
+    def set_token_usage(self, tokens, mark=0, index=None, through=0, trim=0):
         self.data[0]["token_usage"] = tokens
 
 
@@ -220,6 +220,7 @@ class FakeChannel:
         context.using_api_token_data = False
         context.token_encoding = None
         context._compressing = set()
+        context._compress_failed = {}
         context._cancel_token = None
         context.chat = FakeChat(FakeHistory(messages))
         self.context = context

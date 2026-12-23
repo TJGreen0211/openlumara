@@ -180,6 +180,15 @@ class ChatSwitchHookTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rec.calls, [(a, a, ["one", "two"])])
         self.assertEqual(list(self.chat.messages.data), [])
 
+    async def test_clear_drops_the_trim_mark(self):
+        # fork: its place in the history is gone (core.context.Context._fit_history)
+        await self.new_chat_with("one", "two")
+        self.chat.set_trim_from(1, check="abc")
+        self.assertEqual(self.chat.data[self.chat.current]["trim_from"], 1)
+        await self.chat.clear()
+        self.assertNotIn("trim_from", self.chat.data[self.chat.current])
+        self.assertNotIn("trim_check", self.chat.data[self.chat.current])
+
     async def test_clearing_an_empty_chat_does_not_fire(self):
         await self.chat.new()
         self.rec.calls.clear()
