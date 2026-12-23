@@ -267,6 +267,11 @@ core_settings_schema = {
             "default": {},
             "description": "Additional custom fields to send with API requests. You can put anything in here that your chosen API supports!"
         },
+        "custom_headers": {
+            "type": "object",
+            "default": {},
+            "description": "Additional HTTP headers to send with API requests (for example X-Cache: on), for APIs, gateways or proxies that read them."
+        },
         "voice_enabled": {
             "default": True,
             "description": "Enable microphone voice input in the chat. Toggle off to hide the mic button."

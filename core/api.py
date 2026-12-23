@@ -6,6 +6,23 @@ import json
 import time
 import inspect
 
+def custom_headers():
+    """fork: api.custom_headers as HTTP header strings. a yaml true or 1 is sent as
+    "true" or "1"; entries with an empty name or no value are left out"""
+    configured = core.config.get("api", {}).get("custom_headers", {})
+    if not isinstance(configured, dict):
+        return {}
+    headers = {}
+    for key, value in configured.items():
+        name = str(key).strip()
+        if not name or value is None:
+            continue
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        headers[name] = str(value)
+    return headers
+
+
 class APIError:
     """Simple class that holds an error message, used for passing on to channels"""
     def __init__(self, message: str = None, exc = None):
@@ -233,6 +250,11 @@ class APIClient():
             for key, value in custom_fields.items():
                 req[key] = value
 
+        # fork: custom HTTP headers, sent through the SDK's extra_headers
+        headers = custom_headers()
+        if headers:
+            req["extra_headers"] = {**(req.get("extra_headers") or {}), **headers}
+
         if stream:
             # request token usage from the API
             req["stream_options"] = {"include_usage": True}
@@ -273,6 +295,8 @@ class APIClient():
                     "temperature": req.get("temperature"),
                     "reasoning_effort": req.get("reasoning_effort"),
                     "custom_field_keys": custom_field_keys,
+                    # names only: a header's value can be a key
+                    "custom_header_keys": sorted(headers),
                     "messages": message_summary,
                 }, ensure_ascii=True, sort_keys=True)
             )
